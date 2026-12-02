@@ -1,22 +1,19 @@
+# Секреты — не коммитить никогда
 .env
 .env.*
 !.env.example
-*.local
 secrets/
+
+# tgcloud CLI: учётные данные и состояние (секреты)
 .tgcloud/
+
+# Зависимости и сборка (vite пишет только в dist)
 node_modules/
 dist/
-build/
-out/
+
+# Мусор
 *.log
-npm-debug.log*
-logs/
-.DS_Store
+*.tmp
 Thumbs.db
 desktop.ini
-.idea/
-.vscode/
-*.tmp
 .cache/
-dist-test
-.playwright-mcp/
