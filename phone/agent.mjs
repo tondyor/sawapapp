@@ -58,6 +58,7 @@ const REGISTER_MODULE = [
 
 async function manageRun(args) {
   const appId = String(cfg.manageToken).split(":")[0];
+  const moduleName = "endpoints/phoneRegister";
   const res = await fetch(`${MANAGE_BASE}/${appId}/manage/run`, {
     method: "POST",
     headers: {
@@ -65,8 +66,8 @@ async function manageRun(args) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      module: "phoneRegister",
-      sources: { phoneRegister: REGISTER_MODULE },
+      module: moduleName,
+      sources: { [moduleName]: REGISTER_MODULE },
       args,
     }),
   });
