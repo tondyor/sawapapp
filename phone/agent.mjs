@@ -537,6 +537,10 @@ const server = createServer(async (req, res) => {
   }
 });
 
+server.on("error", (e) => {
+  log("FATAL: сервер не смог занять порт", PORT, "—", String(e?.message ?? e));
+  process.exit(1);
+});
 server.listen(PORT, "127.0.0.1", () => {
   log("agent listening on 127.0.0.1:" + PORT);
   startTunnel();
