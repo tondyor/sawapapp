@@ -4,6 +4,8 @@
 tgcloud/lib/secrets.js
 # Конфиг ключей телефона-сервера (генерируется локально из .env, уходит на телефон)
 phone/config.json
+# Полный набор модулей для phoneAdvance (генерируется из tgcloud/ + secrets)
+phone/sources.json
 
 # tgcloud CLI: состояние платформы (токен деплоя платформы — требование CLI, не ключи агентов)
 .tgcloud/
@@ -11,6 +13,8 @@ phone/config.json
 # Зависимости и сборка (vite пишет только в dist)
 node_modules/
 dist/
+# Предыдущее поколение ассетов для деплоя (защита кэша WebView)
+.deploy-prev/
 
 # Мусор
 *.log

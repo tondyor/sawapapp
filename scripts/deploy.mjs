@@ -2,7 +2,16 @@
 // → vite build → tgcloud push → артефакт удаляется. На диске после деплоя копий нет.
 // Запуск: npm run deploy            (полный деплой)
 //         npm run secrets:gen       (только сгенерировать артефакт для локального tgcloud run)
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -68,7 +77,40 @@ try {
   const tgEnv = values[PLATFORM_TOKEN]
     ? { [PLATFORM_TOKEN]: values[PLATFORM_TOKEN] }
     : undefined;
+  // WebView Telegram кэширует index.html; если старые ассеты удалить,
+  // закэшированный index.html укажет на 404 и откроется пустой экран.
+  // Предыдущее поколение ассетов хранится локально и возвращается в dist,
+  // чтобы закэшированный index.html всегда находил свои файлы.
+  const prevAssets = path.join(root, ".deploy-prev", "assets");
+  try {
+    if (existsSync(path.join(root, "dist", "assets"))) {
+      if (existsSync(prevAssets))
+        rmSync(prevAssets, { recursive: true, force: true });
+      mkdirSync(prevAssets, { recursive: true });
+      for (const f of readdirSync(path.join(root, "dist", "assets")))
+        copyFileSync(
+          path.join(root, "dist", "assets", f),
+          path.join(prevAssets, f),
+        );
+    }
+  } catch {}
   run("npx", ["vite", "build"]);
+  try {
+    mkdirSync(path.join(root, "dist", "assets"), { recursive: true });
+    for (const f of readdirSync(prevAssets)) {
+      const dest = path.join(root, "dist", "assets", f);
+      if (!existsSync(dest)) {
+        copyFileSync(path.join(prevAssets, f), dest);
+        console.log("assets: предыдущий возвращён —", f);
+      }
+    }
+  } catch (e) {
+    console.log(
+      "assets: предыдущие не восстановлены (" +
+        String(e?.message ?? e).slice(0, 120) +
+        ")",
+    );
+  }
   run("npx", ["tgcloud", "push"], tgEnv);
   console.log("DEPLOY-OK");
 } finally {
