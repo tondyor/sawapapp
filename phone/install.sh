@@ -31,9 +31,14 @@ chmod 700 "$HOME/.sawap"
 
 termux-wake-lock 2>/dev/null || true
 
-# остановить прежний экземпляр и старый туннель
-pkill -f "\.sawap/agent\.mjs" 2>/dev/null || true
-pkill -f cloudflared 2>/dev/null || true
+# остановить прежний экземпляр и старый туннель (надёжно даже без pkill)
+pkill -9 -f "\.sawap/agent\.mjs" 2>/dev/null || true
+pkill -9 -f cloudflared 2>/dev/null || true
+for d in /proc/[0-9]*; do
+  if grep -qa "sawap/agent" "$d/cmdline" 2>/dev/null || grep -qa "cloudflared" "$d/cmdline" 2>/dev/null; then
+    kill -9 "${d#/proc/}" 2>/dev/null || true
+  fi
+done
 sleep 1
 
 # автозапуск при загрузке телефона (если стоит Termux:Boot)
@@ -47,6 +52,8 @@ chmod +x "$HOME/.termux/boot/sawap.sh"
 
 nohup node "$HOME/.sawap/agent.mjs" >> "$HOME/.sawap/agent.log" 2>&1 &
 sleep 4
+grep "СТАРТ" "$HOME/.sawap/agent.log" | tail -n 1
+curl -s http://127.0.0.1:8787/health && echo ""
 tail -n 15 "$HOME/.sawap/agent.log"
 
 # ключи не остаются ни на /sdcard, ни во временной папке

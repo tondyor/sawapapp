@@ -33,6 +33,10 @@ for (const k of ["manageToken", "key", "nvidiaKey"]) {
   }
 }
 const PORT = Number(cfg.port) || 8787;
+// Версия видна в /health и в первых строках ~/.sawap/agent.log:
+// установщик по ней проверяет, что работает именно новый файл.
+const AGENT_VERSION = "sawap-agent-v3";
+log("СТАРТ", AGENT_VERSION);
 
 // Модуль саморегистрации (manage/run): адрес телефона в settings.
 const REGISTER_MODULE = [
@@ -416,7 +420,7 @@ const server = createServer(async (req, res) => {
   try {
     if (req.method === "GET" && req.url === "/health") {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, tunnel: state.tunnelUrl }));
+      res.end(JSON.stringify({ ok: true, v: AGENT_VERSION, tunnel: state.tunnelUrl }));
       return;
     }
     if (req.method === "POST" && req.url.startsWith("/cancel")) {
