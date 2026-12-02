@@ -303,14 +303,18 @@ async function stepTurn(turn) {
   }
   if (turn.llmPending) {
     const sentAt = turn.llmSentAt ? new Date(turn.llmSentAt).getTime() : 0;
-    if (sentAt && Date.now() - sentAt > STALE_MS) {
-      if (Number(ctx.resent ?? 0) >= 3) {
+    // Токены обновляют updatedAt: пока стрим идёт, перевыдача не нужна
+    // и не должна менять nonce у работающего задания.
+    const updatedAt = turn.updatedAt ? new Date(turn.updatedAt).getTime() : 0;
+    const activeAt = Math.max(sentAt, updatedAt);
+    if (activeAt && Date.now() - activeAt > STALE_MS) {
+      if (Number(ctx.resent ?? 0) >= 6) {
         const conv = await getConversationById(turn.conversationId, tgId);
         if (conv)
           await closeStuck(
             turn,
             conv,
-            "модель недоступна: задание не выполнено после 4 попыток",
+            "модель недоступна: задание не выполнено после 7 попыток",
           );
         return { ...base, status: "error", error: "модель недоступна" };
       }

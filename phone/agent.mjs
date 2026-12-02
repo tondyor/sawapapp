@@ -102,7 +102,7 @@ const INGEST_MODULE = [
   '  if (t.status === "stopped") return { skip: "stopped" };',
   "  if (input.done) {",
   "    const c0 = t.llmCtx ?? {};",
-  "    if (input.nonce && c0.nonce && String(c0.nonce) !== String(input.nonce)) return { skip: \"nonce\" };",
+  "    if (input.kind && c0.kind && String(c0.kind) !== String(input.kind)) return { skip: \"kind\" };",
   "    const c1 = { ...c0, stage: \"result_ready\", result: input.result ?? null, resultError: input.error ?? null };",
   "    await db.update(turns).set({ llmCtx: c1, updatedAt: new Date() }).where(eq(turns.turnId, t.turnId)).run();",
   "    return { ok: true, stored: true };",

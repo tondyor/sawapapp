@@ -1052,7 +1052,11 @@ export async function advanceTurn({
   if (kind === "synth") {
     const llmCtx = turn.llmCtx ?? {};
     const t0 = Number(startedAt) || Date.now();
-    const acc = String(turn.answerText ?? "");
+    // Финал может прийти от более раннего задания того же шага: берём
+    // более полный текст — поток токенов или готовый результат модели.
+    const streamed = String(turn.answerText ?? "");
+    const resultText = String(result?.content ?? "");
+    const acc = streamed.length >= resultText.length ? streamed : resultText;
     if (error) {
       if (acc.trim()) {
         const r = await buildSynthResend(ctx, llmCtx);
