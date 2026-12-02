@@ -9,7 +9,8 @@
   },
   "scripts": {
     "build": "vite build",
-    "deploy": "vite build && tgcloud push",
+    "deploy": "node scripts/deploy.mjs",
+    "secrets:gen": "node scripts/deploy.mjs --gen-only",
     "status": "tgcloud status",
     "run": "tgcloud run"
   },

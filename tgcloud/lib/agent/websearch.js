@@ -1,14 +1,15 @@
 import { fetch } from "sdk";
 import { getSettingOr } from "../nvidia.js";
+import { SERPER_API_KEY } from "../secrets.js";
 const SERPER_URL = "https://google.serper.dev/search";
 const JINA_READER = "https://r.jina.ai/";
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 export async function searchKeyAvailable() {
-  return Boolean(await getSettingOr("SERPER_API_KEY", ""));
+  return Boolean(SERPER_API_KEY);
 }
 export async function webSearch(query, { num = 8 } = {}) {
-  const key = await getSettingOr("SERPER_API_KEY", "");
+  const key = SERPER_API_KEY;
   if (!key) throw new Error("Поиск недоступен: не задан ключ SERPER_API_KEY");
   const q = String(query ?? "").trim();
   if (!q) throw new Error("Пустой поисковый запрос");

@@ -4,7 +4,6 @@ import { eq } from "sdk/db";
 import { settings } from "../schema.js";
 import {
   DEFAULT_MODEL,
-  KEY_SETTING,
   NVIDIA_BASE_URL,
   MAX_OUTPUT_TOKENS,
   TEMPERATURE,
@@ -17,18 +16,15 @@ import {
   STATUS_MODEL,
   PARSE_MODEL,
 } from "./config.js";
-export async function getApiKey() {
-  const row = await db
-    .select()
-    .from(settings)
-    .where(eq(settings.key, KEY_SETTING))
-    .get();
-  if (!row || !row.value) {
+import { NVIDIA_API_KEY } from "./secrets.js";
+
+export function getApiKey() {
+  if (!NVIDIA_API_KEY) {
     throw new Error(
-      "NVIDIA_API_KEY не задан. Сидируется через endpoints/adminSetSetting.",
+      "NVIDIA_API_KEY не задан в .env — единственном файле секретов. Заполните .env и повторите npm run deploy.",
     );
   }
-  return row.value;
+  return NVIDIA_API_KEY;
 }
 export async function getSettingOr(key, fallback) {
   try {

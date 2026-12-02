@@ -1,4 +1,5 @@
 import { getPlannerModel, streamChat, getSettingOr } from "../nvidia.js";
+import { SERPER_API_KEY } from "../secrets.js";
 export const STEP_TYPES = [
   "direct_answer",
   "vision",
@@ -281,8 +282,7 @@ ${fLines.join("\n")}`);
   return parts.join("\n\n");
 }
 export async function searchAvailable() {
-  const v = await getSettingOr("SERPER_API_KEY", "");
-  return Boolean(v);
+  return Boolean(SERPER_API_KEY);
 }
 export async function planTurn({
   question,

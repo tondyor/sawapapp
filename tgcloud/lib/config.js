@@ -1,6 +1,5 @@
 export const ADMIN_TG_IDS = [1707415385];
 export const ALLOWED_SETTING_KEYS = [
-  "NVIDIA_API_KEY",
   "VISION_MODEL",
   "DEFAULT_MODEL",
   "PLANNER_MODEL",
@@ -10,7 +9,6 @@ export const ALLOWED_SETTING_KEYS = [
   "DEEP_REASON_MODEL",
   "STATUS_MODEL",
   "PARSE_MODEL",
-  "SERPER_API_KEY",
   "READER_MODE",
 ];
 export const DEFAULT_MODEL = "mistralai/mistral-large-4-1t-a52b";
@@ -29,7 +27,6 @@ export const VISION_READER_PROMPT = [
   "Только факты с картинки. Ничего не додумывай. Без вступлений и выводов — только описание, 2-6 предложений.",
 ].join("\n");
 export const NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1";
-export const KEY_SETTING = "NVIDIA_API_KEY";
 export const MAX_HISTORY_MESSAGES = 20;
 export const MAX_MESSAGE_CHARS = 6e3;
 export const MAX_OUTPUT_TOKENS = 8192;
