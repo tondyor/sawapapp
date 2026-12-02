@@ -222,7 +222,7 @@ export default function App() {
   }, []);
   const driveTurn = useCallback(async (turnId, convId) => {
     let fails = 0;
-    for (let iter = 0; iter < 150; iter++) {
+    for (let iter = 0; iter < 3000; iter++) {
       let r = null;
       try {
         r = await apiRunTurnStep(turnId);
@@ -233,7 +233,10 @@ export default function App() {
         await sleep(3e3);
         continue;
       }
-      if (r.status === "executing") continue;
+      if (r.status === "executing") {
+        await sleep(1200);
+        continue;
+      }
       if (r.status === "synthesizing") {
         let f = null;
         try {
@@ -257,6 +260,7 @@ export default function App() {
           };
         if (f.status === "stopped")
           return { turnId, stopped: true, conversationId: convId };
+        await sleep(1200);
         continue;
       }
       if (r.status === "done" && r.message)
@@ -271,6 +275,7 @@ export default function App() {
         };
       if (r.status === "stopped")
         return { turnId, stopped: true, conversationId: convId };
+      await sleep(1200);
       continue;
     }
     return {
@@ -602,30 +607,21 @@ export default function App() {
       const poll = runTurnPolling(turnId);
       try {
         const res = await editMsg({ messageId, content, turnId });
-        stopPolling();
         setConversationId(res.conversationId ?? conversationId);
         setAgentId(res.agentId ?? agentId);
-        if (res.reply) {
-          setMessages((prev) => {
-            const cut = prev.findIndex((m) => m.id === messageId);
-            return [
-              ...prev.slice(0, cut + 1),
-              {
-                id: `a-${Date.now()}`,
-                role: "assistant",
-                content: res.reply,
-                agentId: res.agentId,
-                meta: res.meta,
-              },
-            ];
-          });
+        setMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, content } : m)),
+        );
+        if (res.turnId) {
+          // Правка перегенерируется ходом на телефоне — доводим его.
+          await finishPipelineCall(res.turnId, poll, res.conversationId);
+          setEditingId(null);
+          setEditContent("");
         } else {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === messageId ? { ...m, content } : m)),
-          );
+          stopPolling();
+          setEditingId(null);
+          setEditContent("");
         }
-        setEditingId(null);
-        setEditContent("");
         refreshConversations();
       } catch (e) {
         const doneRes = await Promise.race([

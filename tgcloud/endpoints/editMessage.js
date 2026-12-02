@@ -4,8 +4,8 @@ import { conversations, messages } from "../schema.js";
 import {
   getConversationById,
   deleteMessagesAfter,
-  regenerateTurn,
 } from "../lib/chat.js";
+import { startTurn } from "../lib/agent/turn.js";
 import { MAX_MESSAGE_CHARS } from "../lib/config.js";
 import { sanitizeTurnId } from "../lib/turnEvents.js";
 export default async function (input, ctx) {
@@ -48,28 +48,26 @@ export default async function (input, ctx) {
       .where(eq(conversations.id, conv.id));
   }
   await deleteMessagesAfter(conv.id, messageId);
+  // Отредактированное сообщение перегенерируется цепочкой на телефоне:
+  // тот же механизм, что и обычный ход (без стрима в изоляте).
   try {
-    const result = await regenerateTurn({
+    const st = await startTurn({
       tgUser,
       conversationId: conv.id,
+      fromMessageId: messageId,
       turnId,
     });
     return {
       conversationId: conv.id,
-      agentId: result.agent.id,
-      agentName: result.agent.name,
-      reply: result.reply,
-      meta: result.meta,
+      agentId: st.agentId,
+      agentName: st.agentName,
+      turnId: st.turnId,
+      status: st.status,
     };
   } catch (e) {
     const msg = String(e?.message ?? e);
     if (msg.includes("слишком длинное"))
       throw new EndpointError(msg, { code: "TOO_LONG" });
-    if (msg.includes("NVIDIA_API_KEY"))
-      throw new EndpointError(
-        "Сервис настраивается, ключ модели ещё не задан",
-        { code: "KEY_MISSING" },
-      );
     if (msg.includes("Изображение слишком большое"))
       throw new EndpointError(msg, { code: "IMAGE_TOO_BIG" });
     if (msg.includes("Файл изображения недоступен"))
@@ -77,22 +75,9 @@ export default async function (input, ctx) {
         "Не удалось прочитать изображение — попробуйте отправить его заново.",
         { code: "IMAGE_UNAVAILABLE" },
       );
-    if (msg.includes("Vision-модель"))
-      throw new EndpointError(
-        "Не удалось разобрать изображение, попробуйте ещё раз.",
-        { code: "VISION_FAILED" },
-      );
-    if (msg.includes("пустой ответ"))
-      throw new EndpointError(
-        "Модель вернула пустой ответ — переформулируйте запрос.",
-        { code: "EMPTY_REPLY" },
-      );
-    if (msg.startsWith("NVIDIA API")) {
-      throw new EndpointError(
-        `Модель вернула ошибку: ${msg.replace("NVIDIA API", "").trim().slice(0, 200)}`,
-        { code: "MODEL_ERROR" },
-      );
-    }
+    if (msg.includes("Вложение не найдено"))
+      throw new EndpointError("Вложение не найдено", { code: "FILE_NOT_FOUND" });
+    if (e?.code) throw new EndpointError(msg, { code: e.code });
     throw e;
   }
 }

@@ -284,6 +284,57 @@ ${fLines.join("\n")}`);
 export async function searchAvailable() {
   return Boolean(SERPER_API_KEY);
 }
+// Сборка задания планировщика без выполнения: сообщения + модель.
+// Выполнение — на телефоне (стрим), результат обрабатывает processPlanText.
+export async function buildPlanTask({
+  question,
+  history = [],
+  hasImages = false,
+  skills = [],
+  priorSteps = [],
+  findings = [],
+  checkpoint = null,
+}) {
+  const replan = Boolean(priorSteps.length);
+  const search = await searchAvailable();
+  const model = await getPlannerModel();
+  const promptText = [
+    plannerSystemPrompt({
+      hasImages,
+      search,
+      readUrl: search,
+      replan,
+      skills,
+    }),
+    plannerUserPrompt({
+      question,
+      history,
+      hasImages,
+      priorSteps,
+      findings,
+      checkpoint,
+    }),
+  ].join("\n\n");
+  return {
+    kind: replan ? "replan" : "plan",
+    model,
+    messages: [{ role: "user", content: promptText }],
+    opts: { temperature: 0.2, maxTokens: 8192 },
+  };
+}
+// Обработка текста плана из результата телефона (без вызовов LLM).
+export function processPlanText(planText, { replan, hasImages, executedKeys = [] }) {
+  const { value, repaired } = extractPlanJson(planText);
+  let steps = normalizeSteps(value, { executedKeys });
+  if (replan && steps.length) {
+    steps = steps.filter((s) => s.type !== "synthesize");
+  }
+  if (!replan && !steps.length) {
+    steps = fallbackPlan({ hasImages, executedKeys });
+  }
+  if (replan && !steps.length) steps = [];
+  return { steps, repaired };
+}
 export async function planTurn({
   question,
   history = [],

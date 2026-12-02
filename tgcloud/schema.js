@@ -132,6 +132,10 @@ export const turns = table(
   error: text("error"),
     answerText: text("answer_text"),
     answerDone: integer("answer_done", { mode: "boolean" }),
+    answerMessageId: integer("answer_message_id"),
+    llmPending: text("llm_pending"),
+    llmCtx: json("llm_ctx"),
+    llmSentAt: integer("llm_sent_at", { mode: "timestamp_ms" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).default(
       sql`(unixepoch() * 1000)`,
     ),

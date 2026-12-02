@@ -72,3 +72,51 @@ export async function relayJson(path, body = {}) {
     throw new Error(`relay ${path}: некорректный JSON в ответе`);
   }
 }
+
+// АСИНХРОННАЯ отправка задания на телефон: телефон отвечает «принято» сразу,
+// стрим модели живёт на телефоне сколько угодно; куски приходят обратно
+// короткими колбэками manage/run (phoneIngest), финал — phoneAdvance.
+// Изолят НИКОГДА не ждёт модель — нарезки размышлений больше нет.
+export async function sendTaskAsync(payload) {
+  const url = await getRelayUrl();
+  if (!url) {
+    const e = new Error(
+      "relay: телефон-сервер не зарегистрирован (PHONE_RELAY_URL пуст) — запросы к нейросетям выполняет только телефон",
+    );
+    e.code = "RELAY_NOT_CONFIGURED";
+    throw e;
+  }
+  const res = await fetch(`${url}/task`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-SAWAP-KEY": BOT_TOKEN || "",
+      "X-Swap-Key": BOT_TOKEN || "",
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(
+      `relay: телефон ответил ${res.status}: ${String(text).slice(0, 200)}`,
+    );
+  }
+  return res;
+}
+
+// Отмена текущей генерации на телефоне (пользователь остановил ход).
+export async function sendCancel(turnId) {
+  try {
+    const url = await getRelayUrl();
+    if (!url) return;
+    await fetch(`${url}/cancel`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-SAWAP-KEY": BOT_TOKEN || "",
+        "X-Swap-Key": BOT_TOKEN || "",
+      },
+      body: JSON.stringify({ turnId }),
+    });
+  } catch (_) {}
+}

@@ -11,6 +11,7 @@ if [ -n "$BASE" ]; then
   SRCDIR="$(mktemp -d)"
   curl -fsSL "$BASE/agent.mjs" -o "$SRCDIR/agent.mjs"
   curl -fsSL "$BASE/config.json" -o "$SRCDIR/config.json"
+  curl -fsSL "$BASE/sources.json" -o "$SRCDIR/sources.json"
 fi
 
 command -v node >/dev/null 2>&1 || pkg install -y nodejs
@@ -24,13 +25,15 @@ fi
 mkdir -p "$HOME/.sawap"
 cp "$SRCDIR/agent.mjs" "$HOME/.sawap/agent.mjs"
 cp "$SRCDIR/config.json" "$HOME/.sawap/config.json"
+cp "$SRCDIR/sources.json" "$HOME/.sawap/sources.json"
 chmod 600 "$HOME/.sawap/config.json"
 chmod 700 "$HOME/.sawap"
 
 termux-wake-lock 2>/dev/null || true
 
-# остановить прежний экземпляр
+# остановить прежний экземпляр и старый туннель
 pkill -f "\.sawap/agent\.mjs" 2>/dev/null || true
+pkill -f cloudflared 2>/dev/null || true
 sleep 1
 
 # автозапуск при загрузке телефона (если стоит Termux:Boot)

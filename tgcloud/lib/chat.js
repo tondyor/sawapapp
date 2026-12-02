@@ -22,6 +22,7 @@ import {
   getVisionModel,
   getCompressModel,
 } from "./nvidia.js";
+import { sendTaskAsync } from "./relay.js";
 import { readFileBytes, bytesToBase64 } from "./files.js";
 import {
   createRecorder,
@@ -91,13 +92,34 @@ export async function compactIfNeeded(conv) {
   const estimate = estimateHistoryTokens(rows);
   base.estimate = estimate;
   if (estimate <= COMPACT_TOKEN_LIMIT) return base;
-  const checkpoint = await buildCheckpoint(conv.id);
-  if (!checkpoint) return base;
-  await db
-    .update(conversations)
-    .set({ checkpoint })
-    .where(eq(conversations.id, conv.id));
-  return { checkpoint, compacted: true, estimate };
+  // Сжатие истории выполняет телефон (модель не вызывается из изолята):
+  // задание уходит вебхуком, результат телефон вернёт колбэком, чекпоинт
+  // сохранится к следующему ходу.
+  try {
+    const model = await getCompressModel();
+    const body = rows
+      .map(
+        (m) =>
+          `${m.role === "user" ? "Пользователь" : "Агент"}: ${String(m.content ?? "").slice(0, 1500)}`,
+      )
+      .join("\n");
+    await sendTaskAsync({
+      type: "llm",
+      turnId: null,
+      kind: "checkpoint",
+      ingest: "none",
+      convId: conv.id,
+      model,
+      messages: [
+        { role: "system", content: CHECKPOINT_PROMPT },
+        { role: "user", content: body.slice(0, 120e3) },
+      ],
+      opts: { temperature: 0.2, maxTokens: 3e3 },
+    });
+    return { ...base, compacted: "queued" };
+  } catch (_) {
+    return base;
+  }
 }
 export async function ensureUser(tgUser) {
   if (!tgUser || !tgUser.id) throw new Error("Нет пользователя Telegram");
