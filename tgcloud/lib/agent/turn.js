@@ -21,7 +21,7 @@ import {
 } from "../chat.js";
 import { sendFinal } from "../chatDraft.js";
 import { getAgentOrDefault } from "../agents.js";
-import { lastUserImages, resendStalled } from "./chain.js";
+import { lastUserImages, resendStalled, firstTaskForTurn } from "./chain.js";
 import { sendThinkingDraft } from "../chatDraft.js";
 import { sendTaskAsync, sendCancel } from "../relay.js";
 
