@@ -20,10 +20,8 @@ import Intro from "./components/Intro.jsx";
 import { eventsFromMeta } from "./lib/trace.js";
 import {
   startTurn as apiStartTurn,
-  runTurnStep as apiRunTurnStep,
-  finishTurn as apiFinishTurn,
   regenerateFrom as apiRegenerateFrom,
-  getTurnState,
+  sweepTurns as apiSweepTurns,
   stopTurn as apiStopTurn,
 } from "./lib/api.js";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -40,7 +38,9 @@ export default function App() {
   const [agentId, setAgentId] = useState("chat");
   const [conversationId, setConversationId] = useState(null);
   const [messages, setMessages] = useState([]);
-  const [sending, setSending] = useState(false);
+  // Ход хранится по чату: параллельные диалоги не делят состояние.
+  // Продвижение идёт на сервере (sweepTurns), а не в UI открытого чата.
+  const [turnMap, setTurnMap] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -49,12 +49,13 @@ export default function App() {
   const [conversations, setConversations] = useState([]);
   const [editingId, setEditingId] = useState(null);
   const [editContent, setEditContent] = useState("");
-  const [liveTurn, setLiveTurn] = useState(null);
-  const [resumeTurn, setResumeTurn] = useState(null);
   const [introDone, setIntroDone] = useState(false);
   const [introExit, setIntroExit] = useState(false);
   const lastSent = useRef(null);
-  const pollCancel = useRef(null);
+  const turnMapRef = useRef({});
+  const convIdRef = useRef(null);
+  const agentIdRef = useRef(agentId);
+  const evAfterRef = useRef({});
   useEffect(() => {
     initTelegram();
     logEvent("app_opened");
@@ -85,252 +86,125 @@ export default function App() {
       setConversations(res.conversations ?? []);
     } catch (_) {}
   }, []);
+  const updateTurnMap = useCallback((fn) => {
+    setTurnMap((prev) => {
+      const next = fn(prev);
+      turnMapRef.current = next;
+      return next;
+    });
+  }, []);
   const handleIntroExit = useCallback(() => {
     setAgentId("chat");
     setMessages([]);
     setConversationId(null);
     setError(null);
-    setLiveTurn(null);
-    setResumeTurn(null);
     lastSent.current = null;
+    updateTurnMap((m) => {
+      const next = { ...m };
+      delete next.new;
+      return next;
+    });
     setIntroExit(true);
-  }, []);
+  }, [updateTurnMap]);
   const agent = agents.find((a) => a.id === agentId) || agents[0];
-  const runTurnPolling = useCallback((turnId) => {
-    let cancelled = false;
-    pollCancel.current = () => {
-      cancelled = true;
-    };
-    const promise = (async () => {
-      let afterId = 0;
-      let stallMs = 0;
-      for (;;) {
-        if (cancelled) return null;
+  useEffect(() => {
+    convIdRef.current = conversationId;
+  }, [conversationId]);
+  useEffect(() => {
+    agentIdRef.current = agentId;
+  }, [agentId]);
+  // Один фоновый цикл на все чаты: сервер продвигает ВСЕ ходы пользователя,
+  // UI только показывает трассу открытого чата и забирает готовые ответы.
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      while (alive) {
         try {
-          const res = await getTurnEvents(turnId, afterId);
-          stallMs = 0;
-          if (res.events.length) {
-            afterId = res.lastId;
-            setLiveTurn((t) =>
-              t && t.turnId === turnId
-                ? { ...t, events: [...t.events, ...res.events] }
-                : t,
-            );
-          } else {
-            setLiveTurn((t) =>
-              t && t.turnId === turnId ? { ...t, tick: Date.now() } : t,
-            );
+          const res = await apiSweepTurns();
+          if (!alive) break;
+          const list = Array.isArray(res?.turns) ? res.turns : [];
+          for (const t of list) {
+            const cidKey = String(t.conversationId);
+            const current = turnMapRef.current[cidKey];
+            if (
+              t.status === "done" ||
+              t.status === "error" ||
+              t.status === "stopped"
+            ) {
+              updateTurnMap((m) => {
+                const next = { ...m };
+                delete next[cidKey];
+                return next;
+              });
+              if (String(convIdRef.current) === cidKey) {
+                if (t.message?.id) {
+                  setMessages((prev) =>
+                    prev.some((x) => String(x.id) === String(t.message.id))
+                      ? prev
+                      : [
+                          ...prev,
+                          {
+                            id: t.message.id,
+                            role: "assistant",
+                            content: t.message.content,
+                            agentId:
+                              t.message.meta?.agentId ?? agentIdRef.current,
+                            meta: t.message.meta ?? null,
+                          },
+                        ],
+                  );
+                }
+                if (t.status === "error")
+                  setError(t.error ?? "Ход завершился ошибкой");
+              }
+              refreshConversations();
+            } else if (String(convIdRef.current) === cidKey && !current) {
+              // Ход из прошлой сессии — подхватываем в открытом чате.
+              updateTurnMap((m) => ({
+                ...m,
+                [cidKey]: {
+                  turnId: t.turnId,
+                  status: t.status,
+                  events: [],
+                  startedAt: Date.now(),
+                },
+              }));
+            } else if (current) {
+              updateTurnMap((m) => ({
+                ...m,
+                [cidKey]: { ...current, status: t.status },
+              }));
+            }
           }
-          if (res.done) return res;
-        } catch (_) {
-          stallMs += 800;
-        }
-        await sleep(stallMs > 6e4 ? 3e3 : 800);
+          const openKey = String(convIdRef.current ?? "new");
+          const openTurn = turnMapRef.current[openKey];
+          if (openTurn?.turnId) {
+            const after = evAfterRef.current[openTurn.turnId] ?? 0;
+            const ev = await getTurnEvents(openTurn.turnId, after);
+            if (alive && ev?.events?.length) {
+              evAfterRef.current[openTurn.turnId] = ev.lastId ?? after;
+              updateTurnMap((m) => {
+                const e = m[openKey];
+                if (!e || e.turnId !== openTurn.turnId) return m;
+                return {
+                  ...m,
+                  [openKey]: { ...e, events: [...e.events, ...ev.events] },
+                };
+              });
+            }
+          }
+        } catch (_) {}
+        if (alive) await sleep(1500);
       }
     })();
-    return {
-      promise,
-      cancel: () => {
-        cancelled = true;
-      },
+    return () => {
+      alive = false;
     };
-  }, []);
-  const stopPolling = useCallback(() => {
-    if (pollCancel.current) {
-      pollCancel.current();
-      pollCancel.current = null;
-    }
-  }, []);
-  const applyAssistant = useCallback((turnId, res, convIdFromRes) => {
-    setConversationId((cur) => res.conversationId ?? convIdFromRes ?? cur);
-    setAgentId((cur) => res.agentId ?? cur);
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `a-${res.conversationId ?? "x"}-${Date.now()}`,
-        role: "assistant",
-        content: res.reply,
-        agentId: res.agentId,
-        meta: res.meta ?? null,
-      },
-    ]);
-    setLiveTurn((t) =>
-      t && t.turnId === turnId
-        ? {
-            ...t,
-            events: [
-              ...t.events,
-              {
-                id: "d-local",
-                type: "done",
-                payload: { meta: res.meta ?? null },
-              },
-            ],
-          }
-        : null,
-    );
-  }, []);
-  const applyPipelineMessage = useCallback(
-    (turnId, message, convId) => {
-      if (convId) setConversationId((cur) => convId ?? cur);
-      if (message) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: message.id ?? `a-${Date.now()}`,
-            role: "assistant",
-            content: message.content,
-            agentId: message.meta?.agentId ?? agentId,
-            meta: message.meta ?? null,
-          },
-        ]);
-      }
-      setLiveTurn((t) =>
-        t && t.turnId === turnId
-          ? {
-              ...t,
-              events: [
-                ...t.events,
-                {
-                  id: "d-local",
-                  type: "done",
-                  payload: { meta: message?.meta ?? null },
-                },
-              ],
-            }
-          : null,
-      );
-    },
-    [agentId],
-  );
-  const checkResumeTurn = useCallback(async (cid) => {
-    if (!cid) return;
-    try {
-      const res = await getTurnState({ conversationId: cid });
-      const t = res?.turn;
-      if (
-        t &&
-        (t.status === "executing" ||
-          t.status === "synthesizing" ||
-          t.status === "planning")
-      ) {
-        setResumeTurn(t);
-      } else {
-        setResumeTurn(null);
-      }
-    } catch (_) {}
-  }, []);
-  const driveTurn = useCallback(async (turnId, convId) => {
-    let fails = 0;
-    for (let iter = 0; iter < 3000; iter++) {
-      let r = null;
-      try {
-        r = await apiRunTurnStep(turnId);
-        fails = 0;
-      } catch (e) {
-        fails += 1;
-        if (fails >= 8) throw e;
-        await sleep(3e3);
-        continue;
-      }
-      if (r.status === "executing") {
-        await sleep(1200);
-        continue;
-      }
-      if (r.status === "synthesizing") {
-        let f = null;
-        try {
-          f = await apiFinishTurn(turnId);
-          fails = 0;
-        } catch (e2) {
-          fails += 1;
-          if (fails >= 8) throw e2;
-          await sleep(3e3);
-          continue;
-        }
-        if (f.status === "done" && f.message)
-          return { turnId, message: f.message, conversationId: convId };
-        if (f.status === "done")
-          return { turnId, already: true, conversationId: convId };
-        if (f.status === "error")
-          return {
-            turnId,
-            error: f.error ?? "Не удалось собрать ответ",
-            conversationId: convId,
-          };
-        if (f.status === "stopped")
-          return { turnId, stopped: true, conversationId: convId };
-        await sleep(1200);
-        continue;
-      }
-      if (r.status === "done" && r.message)
-        return { turnId, message: r.message, conversationId: convId };
-      if (r.status === "done")
-        return { turnId, already: true, conversationId: convId };
-      if (r.status === "error")
-        return {
-          turnId,
-          error: r.error ?? "Ход завершился ошибкой",
-          conversationId: convId,
-        };
-      if (r.status === "stopped")
-        return { turnId, stopped: true, conversationId: convId };
-      await sleep(1200);
-      continue;
-    }
-    return {
-      turnId,
-      error:
-        "Ход не завершился за отведённое время — открой диалог заново, чтобы продолжить",
-      conversationId: convId,
-    };
-  }, []);
-  const finishPipelineCall = useCallback(
-    async (turnId, poll, convId) => {
-      try {
-        const res = await driveTurn(turnId, convId);
-        if (res.message || res.stopped) {
-          await Promise.race([
-            poll.promise.catch(() => null),
-            sleep(5e3).then(() => null),
-          ]);
-        }
-        stopPolling();
-        if (res.error) setError(res.error);
-        else if (res.message)
-          applyPipelineMessage(turnId, res.message, res.conversationId);
-        else if (res.stopped || res.already) setLiveTurn(null);
-        else setLiveTurn(null);
-      } catch (e) {
-        const doneRes = poll
-          ? await Promise.race([poll.promise, sleep(2e4).then(() => null)])
-          : null;
-        stopPolling();
-        const doneEv = doneRes?.events?.find?.((ev) => ev.type === "done");
-        if (doneEv?.payload?.content) {
-          applyPipelineMessage(
-            turnId,
-            {
-              content: doneEv.payload.content,
-              meta: doneEv.payload.meta ?? null,
-            },
-            convId,
-          );
-        } else {
-          setError(errorText(e));
-          setLiveTurn(null);
-        }
-      } finally {
-        stopPolling();
-        setSending(false);
-        refreshConversations();
-      }
-    },
-    [driveTurn, stopPolling, applyPipelineMessage, refreshConversations],
-  );
+  }, [updateTurnMap, refreshConversations]);
   const handleSend = useCallback(
     async (text, attachment = null, fileObj = null) => {
-      if (sending) return;
+      const key = String(conversationId ?? "new");
+      if (turnMapRef.current[key]) return; // этот чат уже считает
       lastSent.current = { text, agentId, conversationId, attachment, fileObj };
       const localAtt = attachment
         ? [attachment]
@@ -354,15 +228,16 @@ export default function App() {
           attachments: localAtt,
         },
       ]);
-      setSending(true);
       setError(null);
-      setLiveTurn({
-        turnId: null,
-        startedAt: Date.now(),
-        events: [],
-        pipeline: true,
-      });
-      let poll = null;
+      updateTurnMap((m) => ({
+        ...m,
+        [key]: {
+          turnId: null,
+          status: "starting",
+          events: [],
+          startedAt: Date.now(),
+        },
+      }));
       let turnId = null;
       try {
         const st = await apiStartTurn({
@@ -372,139 +247,64 @@ export default function App() {
           attachmentIds: attachment ? [attachment.fileId] : void 0,
         });
         turnId = st.turnId;
-        setConversationId((cur) => st.conversationId ?? cur);
-        setLiveTurn((t) => (t ? { ...t, turnId } : t));
-        poll = runTurnPolling(turnId);
+        updateTurnMap((m) => {
+          const e = m[key] ?? {
+            turnId: null,
+            status: "starting",
+            events: [],
+            startedAt: Date.now(),
+          };
+          const next = { ...m };
+          delete next[key];
+          return {
+            ...next,
+            [String(st.conversationId)]: {
+              ...e,
+              turnId,
+              status: st.status ?? "planning",
+            },
+          };
+        });
+        setConversationId(st.conversationId ?? conversationId);
         setMessages((prev) =>
           prev.map((m) =>
             String(m.id).startsWith("tmp-") ? { ...m, id: `u-${turnId}` } : m,
           ),
         );
-        await finishPipelineCall(turnId, poll, st.conversationId);
       } catch (e) {
-        const doneRes = poll
-          ? await Promise.race([poll.promise, sleep(2e4).then(() => null)])
-          : null;
-        stopPolling();
-        const doneEv = doneRes?.events?.find?.((ev) => ev.type === "done");
-        if (doneEv?.payload?.content) {
-          applyPipelineMessage(
-            turnId,
-            {
-              content: doneEv.payload.content,
-              meta: doneEv.payload.meta ?? null,
-            },
-            null,
-          );
-        } else if (turnId) {
-          try {
-            const t = await getTurnState({ turnId });
-            if (
-              t?.turn &&
-              (t.turn.status === "executing" ||
-                t.turn.status === "synthesizing")
-            ) {
-              setResumeTurn(t.turn);
-            }
-          } catch (_) {}
-          setError(errorText(e));
-          setMessages((prev) =>
-            prev.filter((m) => !String(m.id).startsWith("tmp-")),
-          );
-          setLiveTurn(null);
-        } else {
-          setError(errorText(e));
-          setMessages((prev) =>
-            prev.filter((m) => !String(m.id).startsWith("tmp-")),
-          );
-          setLiveTurn(null);
-        }
-      } finally {
-        stopPolling();
-        setSending(false);
-        refreshConversations();
+        updateTurnMap((m) => {
+          const next = { ...m };
+          delete next[key];
+          return next;
+        });
+        setError(errorText(e));
+        setMessages((prev) =>
+          prev.filter((m) => !String(m.id).startsWith("tmp-")),
+        );
       }
     },
-    [
-      sending,
-      agentId,
-      conversationId,
-      refreshConversations,
-      runTurnPolling,
-      stopPolling,
-      applyPipelineMessage,
-      finishPipelineCall,
-    ],
+    [agentId, conversationId, updateTurnMap],
   );
-  const handleResumeTurn = useCallback(async () => {
-    const t = resumeTurn;
-    if (!t || sending) return;
-    setResumeTurn(null);
-    setSending(true);
-    setError(null);
-    setLiveTurn({
-      turnId: t.turnId,
-      startedAt: Date.now(),
-      events: [],
-      pipeline: true,
-    });
-    const poll = runTurnPolling(t.turnId);
-    await finishPipelineCall(t.turnId, poll, t.conversationId);
-  }, [resumeTurn, sending, runTurnPolling, finishPipelineCall]);
-  const handleDiscardTurn = useCallback(async () => {
-    const t = resumeTurn;
-    if (!t) return;
-    setResumeTurn(null);
-    try {
-      const res = await apiStopTurn(t.turnId);
-      if (res?.summary) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `s-${t.turnId}`,
-            role: "assistant",
-            content: res.summary,
-            agentId,
-            meta: null,
-          },
-        ]);
-      }
-    } catch (e) {
-      setNotice(errorText(e));
-    }
-  }, [resumeTurn, agentId]);
   const handleStopTurn = useCallback(async () => {
-    const tid = liveTurn?.turnId;
+    const key = String(convIdRef.current ?? "new");
+    const tid = turnMapRef.current[key]?.turnId;
     if (!tid) return;
     try {
-      const res = await apiStopTurn(tid);
-      if (res?.summary) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `s-${tid}`,
-            role: "assistant",
-            content: res.summary,
-            agentId,
-            meta: null,
-          },
-        ]);
+      await apiStopTurn(tid);
+      updateTurnMap((m) => {
+        const next = { ...m };
+        delete next[key];
+        return next;
+      });
+      const cid = convIdRef.current;
+      if (cid) {
+        const hist = await fetchHistory(null, cid);
+        setMessages(hist.messages ?? []);
       }
-      setLiveTurn((t) =>
-        t && t.turnId === tid
-          ? {
-              ...t,
-              events: [
-                ...t.events,
-                { id: "stop-local", type: "stop", payload: {} },
-              ],
-            }
-          : null,
-      );
     } catch (e) {
       setNotice(errorText(e));
     }
-  }, [liveTurn, agentId]);
+  }, [updateTurnMap]);
   const handleRetry = useCallback(() => {
     if (lastSent.current) {
       const {
@@ -536,11 +336,15 @@ export default function App() {
     haptic();
     setMessages([]);
     setError(null);
-    setLiveTurn(null);
-    setResumeTurn(null);
     lastSent.current = null;
     setConversationId(null);
-  }, []);
+    // Фоновые ходы других чатов НЕ трогаем: они идут параллельно.
+    updateTurnMap((m) => {
+      const next = { ...m };
+      delete next.new;
+      return next;
+    });
+  }, [updateTurnMap]);
   const handleOpenConversation = useCallback(
     async (id) => {
       setDrawerOpen(false);
@@ -550,12 +354,11 @@ export default function App() {
         setConversationId(hist.conversationId ?? id);
         setAgentId(hist.agentId || agentId);
         setMessages(hist.messages ?? []);
-        checkResumeTurn(hist.conversationId ?? id);
       } catch (e) {
         setNotice(errorText(e));
       }
     },
-    [agentId, checkResumeTurn],
+    [agentId],
   );
   const handleDeleteConversation = useCallback(
     async (id) => {
@@ -563,6 +366,11 @@ export default function App() {
       try {
         await deleteConversation(id);
         setConversations((prev) => prev.filter((c) => c.id !== id));
+        updateTurnMap((m) => {
+          const next = { ...m };
+          delete next[String(id)];
+          return next;
+        });
         if (conversationId === id) {
           setConversationId(null);
           setMessages([]);
@@ -573,7 +381,7 @@ export default function App() {
         setNotice(errorText(e));
       }
     },
-    [conversationId],
+    [conversationId, updateTurnMap],
   );
   const handleForkConversation = useCallback(
     async (id) => {
@@ -600,69 +408,50 @@ export default function App() {
   }, [conversationId, agentId, refreshConversations]);
   const handleEditSave = useCallback(
     async (messageId, content) => {
-      setSending(true);
+      const key = String(conversationId ?? "new");
+      if (turnMapRef.current[key]) return;
       setError(null);
-      const turnId = newTurnId();
-      setLiveTurn({ turnId, startedAt: Date.now(), events: [] });
-      const poll = runTurnPolling(turnId);
+      updateTurnMap((m) => ({
+        ...m,
+        [key]: {
+          turnId: null,
+          status: "starting",
+          events: [],
+          startedAt: Date.now(),
+        },
+      }));
       try {
-        const res = await editMsg({ messageId, content, turnId });
-        setConversationId(res.conversationId ?? conversationId);
-        setAgentId(res.agentId ?? agentId);
+        const res = await editMsg({ messageId, content, turnId: newTurnId() });
+        const cid = String(res.conversationId ?? conversationId);
+        updateTurnMap((m) => {
+          const e = m[key] ?? {
+            turnId: null,
+            status: "starting",
+            events: [],
+            startedAt: Date.now(),
+          };
+          const next = { ...m };
+          delete next[key];
+          if (res.turnId)
+            next[cid] = { ...e, turnId: res.turnId, status: "planning" };
+          return next;
+        });
         setMessages((prev) =>
           prev.map((m) => (m.id === messageId ? { ...m, content } : m)),
         );
-        if (res.turnId) {
-          // Правка перегенерируется ходом на телефоне — доводим его.
-          await finishPipelineCall(res.turnId, poll, res.conversationId);
-          setEditingId(null);
-          setEditContent("");
-        } else {
-          stopPolling();
-          setEditingId(null);
-          setEditContent("");
-        }
+        setEditingId(null);
+        setEditContent("");
         refreshConversations();
       } catch (e) {
-        const doneRes = await Promise.race([
-          poll.promise,
-          sleep(2e4).then(() => null),
-        ]);
-        stopPolling();
-        const doneEv = doneRes?.events?.find?.((ev) => ev.type === "done");
-        if (doneEv?.payload?.content) {
-          setMessages((prev) => {
-            const cut = prev.findIndex((m) => m.id === messageId);
-            return [
-              ...prev.slice(0, cut + 1),
-              {
-                id: `a-${Date.now()}`,
-                role: "assistant",
-                content: doneEv.payload.content,
-                agentId,
-                meta: doneEv.payload.meta ?? null,
-              },
-            ];
-          });
-          setEditingId(null);
-          setEditContent("");
-        } else {
-          setError(errorText(e));
-          setLiveTurn(null);
-        }
-      } finally {
-        stopPolling();
-        setSending(false);
-        refreshConversations();
+        updateTurnMap((m) => {
+          const next = { ...m };
+          delete next[key];
+          return next;
+        });
+        setError(errorText(e));
       }
     },
-    [
-      conversationId,
-      agentId,
-      refreshConversations,
-      runTurnPolling,
-      stopPolling,
-    ],
+    [conversationId, updateTurnMap, refreshConversations],
   );
   const handleForkMessage = useCallback(
     async (messageId) => {
@@ -682,81 +471,56 @@ export default function App() {
   );
   const handleRegenerate = useCallback(
     async (messageId) => {
-      if (sending || !conversationId) return;
-      setSending(true);
+      const key = String(conversationId ?? "new");
+      if (!conversationId || turnMapRef.current[key]) return;
       setError(null);
-      setLiveTurn({
-        turnId: null,
-        startedAt: Date.now(),
-        events: [],
-        pipeline: true,
-      });
-      let poll = null;
-      let turnId = null;
+      updateTurnMap((m) => ({
+        ...m,
+        [key]: {
+          turnId: null,
+          status: "starting",
+          events: [],
+          startedAt: Date.now(),
+        },
+      }));
       try {
         const st = await apiRegenerateFrom({
           conversationId,
           messageId,
           agentId,
         });
-        turnId = st.turnId;
-        setConversationId((cur) => st.conversationId ?? cur);
-        setLiveTurn((t) => (t ? { ...t, turnId } : t));
+        const cid = String(st.conversationId ?? conversationId);
+        updateTurnMap((m) => {
+          const e = m[key] ?? {
+            turnId: null,
+            status: "starting",
+            events: [],
+            startedAt: Date.now(),
+          };
+          const next = { ...m };
+          delete next[key];
+          if (st.turnId)
+            next[cid] = { ...e, turnId: st.turnId, status: "planning" };
+          return next;
+        });
+        setConversationId(st.conversationId ?? conversationId);
         setMessages((prev) => {
           const cut = prev.findIndex((m) => String(m.id) === String(messageId));
           return cut >= 0 ? prev.slice(0, cut + 1) : prev;
         });
-        poll = runTurnPolling(turnId);
-        await finishPipelineCall(turnId, poll, st.conversationId);
-      } catch (e) {
-        const doneRes = poll
-          ? await Promise.race([poll.promise, sleep(2e4).then(() => null)])
-          : null;
-        stopPolling();
-        const doneEv = doneRes?.events?.find?.((ev) => ev.type === "done");
-        if (doneEv?.payload?.content) {
-          applyPipelineMessage(
-            turnId,
-            {
-              content: doneEv.payload.content,
-              meta: doneEv.payload.meta ?? null,
-            },
-            conversationId,
-          );
-        } else if (turnId) {
-          try {
-            const t = await getTurnState({ turnId });
-            if (
-              t?.turn &&
-              (t.turn.status === "executing" ||
-                t.turn.status === "synthesizing")
-            ) {
-              setResumeTurn(t.turn);
-            }
-          } catch (_) {}
-          setError(errorText(e));
-          setLiveTurn(null);
-        } else {
-          setError(errorText(e));
-          setLiveTurn(null);
-        }
-      } finally {
-        stopPolling();
-        setSending(false);
         refreshConversations();
+      } catch (e) {
+        updateTurnMap((m) => {
+          const next = { ...m };
+          delete next[key];
+          return next;
+        });
+        setError(errorText(e));
       }
     },
-    [
-      sending,
-      conversationId,
-      agentId,
-      refreshConversations,
-      runTurnPolling,
-      stopPolling,
-      applyPipelineMessage,
-      finishPipelineCall,
-    ],
+    [conversationId, agentId, updateTurnMap, refreshConversations],
   );
+  const openTurn = turnMap[conversationId ?? "new"] ?? null;
   return (
     <div className="app" style={{ "--accent": agent?.color ?? "#7C8CF8" }}>
       <Background />
@@ -805,7 +569,7 @@ export default function App() {
             agentId={agentId}
             conversationId={conversationId}
             messages={messages}
-            sending={sending}
+            sending={Boolean(openTurn)}
             error={error}
             onSend={handleSend}
             onRetry={handleRetry}
@@ -833,11 +597,8 @@ export default function App() {
               setSheetOpen(true);
             }}
             onNotice={setNotice}
-            liveTurn={liveTurn}
+            liveTurn={openTurn}
             onEnsureConversation={ensureConversationForUpload}
-            resumeTurn={resumeTurn}
-            onResumeTurn={handleResumeTurn}
-            onDiscardTurn={handleDiscardTurn}
             onStopTurn={handleStopTurn}
           />
         )}

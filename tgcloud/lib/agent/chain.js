@@ -134,16 +134,13 @@ async function synthTransition(ctx, findings) {
         )
         .join("\n\n")
     : "(шаги не дали находок)";
-  const acc = turn.answerText ?? "";
   base.push({
     role: "user",
     content: [
       `Вопрос пользователя: ${turn.question}`,
       "Результаты выполненных шагов хода:",
       findingsText,
-      acc
-        ? `Вот как ты уже писал ответ:\n${acc}\nИспользуй это как контекст. Пиши ответ дальше, не повторяя написанное.`
-        : "Составь финальный ответ пользователю на основе находок. Если инструмент не сработал — скажи об этом честно и ответь тем, что есть. Отвечай на языке вопроса.",
+      "Составь финальный ответ пользователю на основе находок. Если инструмент не сработал — скажи об этом честно и ответь тем, что есть. Отвечай на языке вопроса.",
     ].join("\n\n"),
   });
   const model = await getAnswerModel();
@@ -649,9 +646,11 @@ export async function advanceTurn({
   if (!ctx) return { stop: true, skip: "no_turn" };
   const { turn, conv, agent, history, recorder } = ctx;
   let findings = ctx.findings;
-  if (turn.status === "stopped") {
+  if (["done", "error", "stopped"].includes(turn.status)) {
+    // Ход уже завершён (в т.ч. параллельным продвижением) — второй раз
+    // финализировать нельзя: задвоило бы сообщение в чате.
     await touch(turn.turnId, { llmPending: null });
-    return { stop: true };
+    return { stop: true, skip: turn.status };
   }
   const ctxNonce = turn.llmCtx?.nonce;
   const chainKinds = ["plan", "replan", "step", "compress", "synth", "vision"];
@@ -830,6 +829,14 @@ export async function advanceTurn({
         content.trim() || "[пустой ответ]",
         meta,
       );
+      await touch(turn.turnId, {
+        status: "done",
+        currentStep: idx + 1,
+        answerDone: true,
+        answerText: content,
+        answerMessageId: message.id,
+        llmPending: null,
+      });
       await recorder.event("done", {
         messageId: message.id,
         content: message.content,
@@ -841,23 +848,9 @@ export async function advanceTurn({
         text: content.trim() || "[пустой ответ]",
         recorder,
       });
-      await touch(turn.turnId, {
-        status: "done",
-        currentStep: idx + 1,
-        answerDone: true,
-        answerText: content,
-        answerMessageId: message.id,
-        llmPending: null,
-      });
       return { done: true };
     }
     const ms = Date.now() - t0;
-    if (result?.finish === "length") {
-      // Лимит токенов модели (не время): продолжение тем же шагом.
-      const r = await taskForStep(ctx, idx);
-      const next = await dispatch(turn, r.task, { ...llmCtx, ...(r.extra ?? {}), startedAt: t0 });
-      return { next };
-    }
     if (step.type === "reason") {
       const acc = String(turn.stepText ?? "");
       if (!acc.trim()) {
@@ -1075,11 +1068,6 @@ export async function advanceTurn({
       const next = await dispatch(turn, r.task, { ...llmCtx, ...(r.extra ?? {}) });
       return { next };
     }
-    if (result?.finish === "length") {
-      const r = await buildSynthResend(ctx, llmCtx);
-      const next = await dispatch(turn, r.task, { ...llmCtx, ...(r.extra ?? {}) });
-      return { next };
-    }
     if (!acc.trim() && (turn.stepAttempts ?? 0) < 3) {
       await touch(turn.turnId, { stepAttempts: (turn.stepAttempts ?? 0) + 1 });
       const r = await buildSynthResend(ctx, llmCtx);
@@ -1104,6 +1092,14 @@ export async function advanceTurn({
       acc.trim() || "[пустой ответ]",
       meta,
     );
+    await touch(turn.turnId, {
+      status: "done",
+      answerDone: true,
+      answerText: acc,
+      answerMessageId: message.id,
+      currentStep: findings.length + 1,
+      llmPending: null,
+    });
     await recorder.event("done", {
       messageId: message.id,
       content: message.content,
@@ -1114,14 +1110,6 @@ export async function advanceTurn({
       turnId: turn.turnId,
       text: acc.trim() || "[пустой ответ]",
       recorder,
-    });
-    await touch(turn.turnId, {
-      status: "done",
-      answerDone: true,
-      answerText: acc,
-      answerMessageId: message.id,
-      currentStep: findings.length + 1,
-      llmPending: null,
     });
     return { done: true };
   }
@@ -1146,14 +1134,13 @@ async function buildSynthResend(ctx, llmCtx) {
         )
         .join("\n\n")
     : "(шаги не дали находок)";
-  const acc = String(turn.answerText ?? "");
   base.push({
     role: "user",
     content: [
       `Вопрос пользователя: ${turn.question}`,
       "Результаты выполненных шагов хода:",
       findingsText,
-      `Вот как ты уже писал ответ:\n${acc}\nИспользуй это как контекст. Пиши ответ дальше, не повторяя написанное.`,
+      "Составь финальный ответ пользователю на основе находок. Отвечай на языке вопроса.",
     ].join("\n\n"),
   });
   const model = await getAnswerModel();
@@ -1241,7 +1228,11 @@ export async function resendStalled({ turnId, tgId }) {
   const { turn } = ctx;
   const kind = turn.llmPending;
   if (!kind) return null;
-  const llmCtx = turn.llmCtx ?? {};
+  // Каждая перевыдача считается попыткой: после 4х ход закрывается ошибкой.
+  const llmCtx = {
+    ...(turn.llmCtx ?? {}),
+    resent: Number(turn.llmCtx?.resent ?? 0) + 1,
+  };
   if (kind === "plan") {
     const hasImages = lastUserImages(history0(ctx)).length > 0;
     const skills =
@@ -1253,7 +1244,11 @@ export async function resendStalled({ turnId, tgId }) {
       skills,
       checkpoint: ctx.conv?.checkpoint ?? null,
     });
-    return dispatch(turn, { ...task, ingest: "reasoning-only" }, { startedAt: Date.now() });
+    return dispatch(
+      turn,
+      { ...task, ingest: "reasoning-only" },
+      { startedAt: Date.now(), resent: llmCtx.resent },
+    );
   }
   if (kind === "synth") {
     const r = await buildSynthResend(ctx, llmCtx);

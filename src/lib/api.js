@@ -46,6 +46,9 @@ export async function regenerateFrom({ conversationId, messageId, agentId }) {
     { timeoutMs: 45e3 },
   );
 }
+export async function sweepTurns() {
+  return callEndpoint("sweepTurns", {}, { timeoutMs: 3e4 });
+}
 export async function runTurnStep(turnId) {
   return callEndpoint(
     "runTurnStep",

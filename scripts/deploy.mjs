@@ -84,8 +84,6 @@ try {
   const prevAssets = path.join(root, ".deploy-prev", "assets");
   try {
     if (existsSync(path.join(root, "dist", "assets"))) {
-      if (existsSync(prevAssets))
-        rmSync(prevAssets, { recursive: true, force: true });
       mkdirSync(prevAssets, { recursive: true });
       for (const f of readdirSync(path.join(root, "dist", "assets")))
         copyFileSync(
