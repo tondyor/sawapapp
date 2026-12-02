@@ -8,11 +8,10 @@
 // задание — телефон выполняет его сам. Изолят нигде не ждёт модель.
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync } from "node:fs";
 
 const HOME = process.env.HOME || "/data/data/com.termux/files/home";
 const CFG_PATH = `${HOME}/.sawap/config.json`;
-const SOURCES_PATH = `${HOME}/.sawap/sources.json`;
 const NVIDIA_BASE = "https://integrate.api.nvidia.com/v1";
 const MANAGE_BASE = "https://cloud.telegram.org";
 
@@ -92,6 +91,13 @@ const INGEST_MODULE = [
   "  const t = await db.select().from(turns).where(eq(turns.turnId, String(input.turnId))).get();",
   '  if (!t) return { skip: "no_turn" };',
   '  if (t.status === "stopped") return { skip: "stopped" };',
+  "  if (input.done) {",
+  "    const c0 = t.llmCtx ?? {};",
+  "    if (input.nonce && c0.nonce && String(c0.nonce) !== String(input.nonce)) return { skip: \"nonce\" };",
+  "    const c1 = { ...c0, stage: \"result_ready\", result: input.result ?? null, resultError: input.error ?? null };",
+  "    await db.update(turns).set({ llmCtx: c1, updatedAt: new Date() }).where(eq(turns.turnId, t.turnId)).run();",
+  "    return { ok: true, stored: true };",
+  "  }",
   "  const ctxN = t.llmCtx ? t.llmCtx.nonce : null;",
   "  if (input.nonce && ctxN && String(ctxN) !== String(input.nonce)) return { skip: \"nonce\" };",
   "  const now = new Date();",
@@ -125,36 +131,15 @@ const INGEST_MODULE = [
   "}",
 ].join("\n");
 
-const ADVANCE_MODULE = [
-  'import { advanceTurn } from "../lib/agent/chain.js";',
-  "export default async function (input) { return advanceTurn(input); }",
-].join("\n");
-
-let SOURCES = null;
-try {
-  if (existsSync(SOURCES_PATH)) SOURCES = JSON.parse(readFileSync(SOURCES_PATH, "utf8"));
-} catch (e) {
-  log("sources.json повреждён:", String(e?.message ?? e));
-}
-if (!SOURCES) log("ПРЕДУПРЕЖДЕНИЕ: sources.json не найден — финалы шагов не смогут обработаться");
-
-async function manageRun(moduleName, moduleSrc, args, { fullSources = false } = {}) {
+async function manageRun(moduleName, moduleSrc, args) {
   const appId = String(cfg.manageToken).split(":")[0];
-  const body = { module: moduleName, args };
-  if (fullSources) {
-    const sources = { ...(SOURCES ?? {}) };
-    sources[moduleName] = moduleSrc;
-    body.sources = sources;
-  } else {
-    body.sources = { [moduleName]: moduleSrc };
-  }
   const res = await fetch(`${MANAGE_BASE}/${appId}/manage/run`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${cfg.manageToken}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ module: moduleName, sources: { [moduleName]: moduleSrc }, args }),
   });
   const text = await res.text();
   if (!res.ok) throw new Error(`manage/run ${res.status}: ${text.slice(0, 200)}`);
@@ -249,9 +234,9 @@ function buildNvidiaBody(task) {
   return body;
 }
 
-async function ingest(task, { content, reasoning }) {
-  if (task.ingest === "none") return;
-  if (!content && !reasoning) return;
+async function ingest(task, { content, reasoning, done, result, error }) {
+  if (task.ingest === "none" && !done) return;
+  if (!done && !content && !reasoning) return;
   try {
     await manageRun(
       "endpoints/phoneIngest",
@@ -263,36 +248,11 @@ async function ingest(task, { content, reasoning }) {
         kind: task.kind,
         content: content || "",
         reasoning: reasoning || "",
+        ...(done ? { done: true, result: result ?? null, error: error ?? null } : {}),
       },
     );
   } catch (e) {
     log("ingest error:", String(e?.message ?? e).slice(0, 150));
-  }
-}
-
-async function advance(task, result, error) {
-  if (!SOURCES) {
-    log("ADVANCE SKIP: нет sources.json");
-    return { stop: true };
-  }
-  try {
-    const r = await manageRun(
-      "endpoints/phoneAdvance",
-      ADVANCE_MODULE,
-      {
-        turnId: task.turnId,
-        tgId: task.tgId,
-        nonce: task.nonce,
-        kind: task.kind,
-        result,
-        error: error ?? null,
-      },
-      { fullSources: true },
-    );
-    return r ?? { stop: true };
-  } catch (e) {
-    log("advance error:", String(e?.message ?? e).slice(0, 200));
-    return { stop: true };
   }
 }
 
@@ -343,7 +303,7 @@ async function runTask(task) {
     if (!up.ok || !up.body) {
       const errText = await up.text().catch(() => "");
       log("task", task.kind, "nvidia error", up.status, errText.slice(0, 150));
-      await advance(task, null, `NVIDIA API ${up.status}: ${errText.slice(0, 200)}`);
+      await ingest(task, { done: true, result: null, error: `NVIDIA API ${up.status}: ${errText.slice(0, 200)}` });
       return;
     }
     const reader = up.body.getReader();
@@ -419,21 +379,19 @@ async function runTask(task) {
     };
     if (cancelled) {
       // Ход остановлен пользователем: сервер уже всё закрыл.
-      log("task", task.kind, "cancelled — advance пропущен");
+      log("task", task.kind, "cancelled — результат не сохраняется");
       return;
     }
-    const r = await advance(task, result, null);
-    if (r?.next && r.next.type === "llm") {
-      log("chain ->", r.next.kind);
-      runTask(r.next).catch((e) => log("chain task error:", String(e?.message ?? e).slice(0, 200)));
-    }
+    // Финал: результат складывается в ход коротким колбэком; продвижение
+    // делает сервер при следующем опросе клиента (phoneAdvance не нужен).
+    await ingest(task, { done: true, result, error: null });
   } catch (e) {
     if (cancelled) {
       log("task", task.kind, "cancelled");
       return;
     }
     log("task error:", String(e?.message ?? e).slice(0, 200));
-    await advance(task, null, String(e?.message ?? e).slice(0, 300));
+    await ingest(task, { done: true, result: null, error: String(e?.message ?? e).slice(0, 300) });
   } finally {
     if (controllers.get(task.turnId) === ac) controllers.delete(task.turnId);
   }

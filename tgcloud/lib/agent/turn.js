@@ -21,7 +21,7 @@ import {
 } from "../chat.js";
 import { sendFinal } from "../chatDraft.js";
 import { getAgentOrDefault } from "../agents.js";
-import { lastUserImages, resendStalled, firstTaskForTurn } from "./chain.js";
+import { lastUserImages, resendStalled, firstTaskForTurn, advanceTurn } from "./chain.js";
 import { sendThinkingDraft } from "../chatDraft.js";
 import { sendTaskAsync, sendCancel } from "../relay.js";
 
@@ -255,6 +255,46 @@ export async function runTurnStep({ turnId, tgId }) {
     };
   }
   if (turn.status === "executing" || turn.status === "synthesizing") {
+    if (turn.llmPending && turn.llmCtx?.stage === "result_ready") {
+      // Телефон закончил стрим: результат уже в ходе — продвигаем ход
+      // коротким серверным вызовом и отправляем следующее задание.
+      const r = await advanceTurn({
+        turnId: tid,
+        tgId,
+        nonce: turn.llmCtx.nonce,
+        kind: turn.llmCtx.kind,
+        result: turn.llmCtx.result ?? null,
+        error: turn.llmCtx.resultError ?? null,
+      });
+      const fresh = await loadOwnedTurn(tid, tgId);
+      if (r?.next) {
+        try {
+          await sendTaskAsync(r.next);
+        } catch (_) {}
+      }
+      if (fresh && TERMINAL.includes(fresh.status)) {
+        if (fresh.status === "done") return await donePayload(fresh);
+        return { status: fresh.status, error: fresh.error ?? undefined };
+      }
+      if (fresh?.status === "synthesizing") {
+        return {
+          status: "synthesizing",
+          currentStep: fresh.currentStep,
+          plan: fresh.plan,
+          findings: fresh.findings,
+          partial: true,
+          appended: 0,
+          totalChars: (fresh.answerText ?? "").length,
+        };
+      }
+      return {
+        status: "executing",
+        currentStep: fresh?.currentStep ?? turn.currentStep,
+        plan: fresh?.plan ?? turn.plan,
+        findings: fresh?.findings ?? turn.findings,
+        waiting: true,
+      };
+    }
     if (!turn.llmPending) {
       // Восстановление после сбоя: pending потерян — перевыдача задания.
       const payload = await resendStalled({ turnId: tid, tgId });
