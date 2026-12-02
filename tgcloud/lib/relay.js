@@ -48,6 +48,7 @@ export async function relayChat(
     headers: {
       "Content-Type": "application/json",
       "X-SAWAP-KEY": BOT_TOKEN || "",
+      "X-Swap-Key": BOT_TOKEN || "",
       Accept: "text/event-stream",
     },
     body: JSON.stringify({ path, body }),

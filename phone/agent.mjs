@@ -155,7 +155,10 @@ const server = createServer(async (req, res) => {
       res.end();
       return;
     }
-    if (String(req.headers["x-swap-key"] ?? "") !== cfg.key) {
+    const gotKey =
+      String(req.headers["x-sawap-key"] ?? "") ||
+      String(req.headers["x-swap-key"] ?? "");
+    if (gotKey !== cfg.key) {
       log("task: 401 (неверный ключ)");
       res.writeHead(401);
       res.end("unauthorized");
