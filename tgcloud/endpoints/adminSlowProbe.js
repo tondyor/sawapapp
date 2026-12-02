@@ -1,6 +1,6 @@
 import { fetch, EndpointError } from "sdk";
-import { ADMIN_TG_IDS, NVIDIA_BASE_URL } from "../lib/config.js";
-import { getApiKey } from "../lib/nvidia.js";
+import { ADMIN_TG_IDS } from "../lib/config.js";
+import { relayJson } from "../lib/relay.js";
 
 /**
  * Slow-probe: test tgcloud fetch with known-slow endpoints.
@@ -8,8 +8,7 @@ import { getApiKey } from "../lib/nvidia.js";
  *   "delay5"   — httpbin.org/delay/5 (5s delay)
  *   "delay15"  — httpbin.org/delay/15 (15s delay)
  *   "delay25"  — httpbin.org/delay/25 (25s delay)
- *   "ds_head"  — HEAD request to NVIDIA (no body)
- *   "ds_models"— GET /v1/models (fast, for comparison)
+ *   "ds_models"— GET /v1/models через телефон-релей
  */
 export default async function (input, ctx) {
   const uid = ctx.initData?.user?.id;
@@ -29,27 +28,15 @@ export default async function (input, ctx) {
       return { ok: res.ok, status: res.status, ms: Date.now() - t0, mode, raw: text.slice(0, 200) };
     }
 
-    if (mode === "ds_head") {
-      const key = await getApiKey();
-      const res = await fetch(`${NVIDIA_BASE_URL}/chat/completions`, {
-        method: "OPTIONS",
-        headers: {
-          Authorization: `Bearer ${key}`,
-          Origin: "https://example.com",
-        },
-      });
-      const text = await res.text();
-      return { ok: res.ok, status: res.status, ms: Date.now() - t0, mode, raw: text.slice(0, 200) };
-    }
-
     if (mode === "ds_models") {
-      const key = await getApiKey();
-      const res = await fetch(`${NVIDIA_BASE_URL}/models`, {
-        method: "GET",
-        headers: { Authorization: `Bearer ${key}` },
-      });
-      const text = await res.text();
-      return { ok: res.ok, status: res.status, ms: Date.now() - t0, mode, raw: text.slice(0, 200) };
+      const data = await relayJson("/models");
+      return {
+        ok: true,
+        status: 200,
+        ms: Date.now() - t0,
+        mode,
+        raw: `models: ${data?.data?.length ?? 0}`,
+      };
     }
 
     return { error: "unknown mode", mode };

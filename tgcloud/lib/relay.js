@@ -1,0 +1,73 @@
+// ЕДИНСТВЕННЫЙ путь к нейросетям — телефон-сервер (Android + Termux).
+// Задание уходит вебхуком POST /task на туннельный адрес телефона
+// (settings -> PHONE_RELAY_URL, телефон прописывает его сам через manage/run).
+// SSE-стрим модели возвращается в ответе того же вебхука — отдельного
+// обратного канала нет: эндпоинты платформы принимают только Telegram initData.
+// Прямых обращений сервера к NVIDIA не существует: ключ NVIDIA на сервере
+// не хранится и в задеплоенный код не попадает.
+// Аутентификация вебхука — заголовок X-SAWAP-KEY с BOT_TOKEN из secrets.js.
+import { fetch } from "sdk";
+import { db } from "sdk";
+import { eq } from "sdk/db";
+import { settings } from "../schema.js";
+import { BOT_TOKEN } from "./secrets.js";
+
+export const RELAY_SETTING_KEY = "PHONE_RELAY_URL";
+
+export async function getRelayUrl() {
+  try {
+    const row = await db
+      .select()
+      .from(settings)
+      .where(eq(settings.key, RELAY_SETTING_KEY))
+      .get();
+    const v = String(row?.value ?? "").trim();
+    return v ? v.replace(/\/+$/, "") : "";
+  } catch (_) {
+    return "";
+  }
+}
+
+// Отправляет задание на телефон и возвращает Response (SSE-стрим модели
+// либо JSON для служебных путей). Телефон не зарегистрирован — жёсткая
+// ошибка: обходного пути к нейросетям нет и не должно быть.
+export async function relayChat(
+  body,
+  path = "/chat/completions",
+) {
+  const url = await getRelayUrl();
+  if (!url) {
+    const e = new Error(
+      "relay: телефон-сервер не зарегистрирован (PHONE_RELAY_URL пуст) — запросы к нейросетям выполняет только телефон",
+    );
+    e.code = "RELAY_NOT_CONFIGURED";
+    throw e;
+  }
+  const res = await fetch(`${url}/task`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-SAWAP-KEY": BOT_TOKEN || "",
+      Accept: "text/event-stream",
+    },
+    body: JSON.stringify({ path, body }),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(
+      `relay: телефон ответил ${res.status}: ${String(text).slice(0, 200)}`,
+    );
+  }
+  return res;
+}
+
+// Служебные JSON-запросы через телефон (например, список моделей /models).
+export async function relayJson(path, body = {}) {
+  const res = await relayChat(body, path);
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch (_) {
+    throw new Error(`relay ${path}: некорректный JSON в ответе`);
+  }
+}

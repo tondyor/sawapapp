@@ -1,7 +1,6 @@
-import { getApiKey } from "../lib/nvidia.js";
 import { completeChat, streamChat } from "../lib/nvidia.js";
-import { fetch } from "sdk";
-import { ADMIN_TG_IDS, DEFAULT_MODEL, NVIDIA_BASE_URL } from "../lib/config.js";
+import { relayChat } from "../lib/relay.js";
+import { ADMIN_TG_IDS, DEFAULT_MODEL } from "../lib/config.js";
 import { EndpointError } from "sdk";
 export default async function (input, ctx) {
   const uid = ctx.initData.user?.id;
@@ -16,7 +15,6 @@ export default async function (input, ctx) {
     { role: "user", content: "Скажи, что связь работает." },
   ];
   const started = Date.now();
-  await getApiKey();
   const full = await completeChat(msgs, {
     model: input?.model ?? DEFAULT_MODEL,
     maxTokens: 128,
@@ -37,6 +35,7 @@ export default async function (input, ctx) {
   const streamMs = Date.now() - streamStarted;
   return {
     ok: true,
+    path: "phone-relay",
     model: input?.model ?? DEFAULT_MODEL,
     complete: { ms: completeMs, len: full.content.length },
     stream: {
@@ -48,15 +47,68 @@ export default async function (input, ctx) {
     },
   };
 }
+// SSE-стрим (телефон всегда отвечает стримом) -> агрегированный результат.
+function sseAggregate(text) {
+  let content = "";
+  let reasoning = "";
+  let finish = null;
+  let model = null;
+  let usage = null;
+  let toolAcc = null;
+  for (const line of String(text).split("\n")) {
+    const t = line.trim();
+    if (!t.startsWith("data:")) continue;
+    const payload = t.slice(5).trim();
+    if (payload === "[DONE]") break;
+    let j;
+    try {
+      j = JSON.parse(payload);
+    } catch (_) {
+      continue;
+    }
+    if (j?.usage) usage = j.usage;
+    const ch = j?.choices?.[0];
+    if (!ch) continue;
+    const d = ch.delta ?? {};
+    if (typeof d.content === "string") content += d.content;
+    if (typeof d.reasoning_content === "string") reasoning += d.reasoning_content;
+    if (ch.finish_reason) finish = ch.finish_reason;
+    if (j?.model && !model) model = j.model;
+    if (Array.isArray(d.tool_calls)) {
+      toolAcc = toolAcc ?? new Map();
+      for (const tc of d.tool_calls) {
+        const idx = tc.index ?? 0;
+        const prev = toolAcc.get(idx) ?? {
+          id: tc.id ?? null,
+          type: "function",
+          function: { name: "", arguments: "" },
+        };
+        if (tc.id) prev.id = tc.id;
+        if (tc.function?.name) prev.function.name = tc.function.name;
+        if (tc.function?.arguments)
+          prev.function.arguments += tc.function.arguments;
+        toolAcc.set(idx, prev);
+      }
+    }
+  }
+  return {
+    content,
+    reasoning,
+    finish,
+    model,
+    usage,
+    toolCalls: toolAcc ? [...toolAcc.values()] : null,
+  };
+}
 async function probe(kind, model) {
-  const apiKey = await getApiKey();
   const body = {
     model,
     messages: [
       { role: "user", content: "Сколько будет 17 * 23? Ответь коротко." },
     ],
     max_tokens: 1024,
-    stream: false,
+    stream: true,
+    stream_options: { include_usage: true },
   };
   if (kind === "chat_template_on")
     body.chat_template_kwargs = { thinking: true };
@@ -135,36 +187,31 @@ async function probe(kind, model) {
     ];
   }
   const started = Date.now();
-  const res = await fetch(`${NVIDIA_BASE_URL}/chat/completions`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify(body),
-  });
+  let res;
+  try {
+    res = await relayChat(body);
+  } catch (e) {
+    return {
+      kind,
+      status: 0,
+      ms: Date.now() - started,
+      error: String(e?.message ?? e).slice(0, 300),
+    };
+  }
   const text = await res.text();
   const ms = Date.now() - started;
   if (!res.ok) {
     return { kind, status: res.status, ms, error: text.slice(0, 300) };
   }
-  let j;
-  try {
-    j = JSON.parse(text);
-  } catch (_) {
-    return { kind, status: res.status, ms, error: "bad json" };
-  }
-  const choice = j?.choices?.[0] ?? {};
-  const msg = choice.message ?? {};
+  const agg = sseAggregate(text);
   if (kind === "tool_required" || kind === "tool_auto") {
     return {
       kind,
       status: res.status,
       ms,
-      toolCalls: msg.tool_calls ?? null,
-      content: String(msg.content ?? "").slice(0, 100),
-      finish: choice.finish_reason ?? null,
+      toolCalls: agg.toolCalls,
+      content: String(agg.content ?? "").slice(0, 100),
+      finish: agg.finish,
     };
   }
   if (kind === "dump_on" || kind === "dump_sys") {
@@ -172,21 +219,21 @@ async function probe(kind, model) {
       kind,
       status: res.status,
       ms,
-      messageKeys: Object.keys(msg),
-      choiceKeys: Object.keys(choice),
-      finish: choice.finish_reason ?? null,
-      completionTokens: j?.usage?.completion_tokens ?? null,
-      raw: JSON.stringify(choice).slice(0, 600),
+      completionTokens: agg.usage?.completion_tokens ?? null,
+      contentLen: agg.content.length,
+      reasoningLen: agg.reasoning.length,
+      reasoningSample: String(agg.reasoning ?? "").slice(0, 150),
+      finish: agg.finish,
     };
   }
   return {
     kind,
     status: res.status,
     ms,
-    model: j?.model,
-    content: String(msg.content ?? "").slice(0, 120),
-    reasoningLen: String(msg.reasoning_content ?? "").length,
-    reasoningSample: String(msg.reasoning_content ?? "").slice(0, 150),
-    completionTokens: j?.usage?.completion_tokens ?? null,
+    model: agg.model,
+    content: String(agg.content ?? "").slice(0, 120),
+    reasoningLen: String(agg.reasoning ?? "").length,
+    reasoningSample: String(agg.reasoning ?? "").slice(0, 150),
+    completionTokens: agg.usage?.completion_tokens ?? null,
   };
 }

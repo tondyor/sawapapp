@@ -10,6 +10,7 @@ export const ALLOWED_SETTING_KEYS = [
   "STATUS_MODEL",
   "PARSE_MODEL",
   "READER_MODE",
+  "PHONE_RELAY_URL",
 ];
 export const DEFAULT_MODEL = "mistralai/mistral-large-4-1t-a52b";
 export const PLANNER_MODEL = "meta/muse-glimmer-30b";
@@ -26,7 +27,6 @@ export const VISION_READER_PROMPT = [
   "Опиши: тип изображения (фото/скриншот/документ/диаграмма/рисунок), все объекты и людей, цвета, расположение элементов, надписи и числа ДОСЛОВНО, таблицы — построчно.",
   "Только факты с картинки. Ничего не додумывай. Без вступлений и выводов — только описание, 2-6 предложений.",
 ].join("\n");
-export const NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1";
 export const MAX_HISTORY_MESSAGES = 20;
 export const MAX_MESSAGE_CHARS = 6e3;
 export const MAX_OUTPUT_TOKENS = 8192;

@@ -1,7 +1,6 @@
-import { fetch } from "sdk";
 import { EndpointError } from "sdk";
-import { ADMIN_TG_IDS, NVIDIA_BASE_URL } from "../lib/config.js";
-import { getApiKey, streamChat } from "../lib/nvidia.js";
+import { ADMIN_TG_IDS } from "../lib/config.js";
+import { streamChat, listModels } from "../lib/nvidia.js";
 const PLANNER_PROMPT = [
   "Ты — планировщик AI-агента. Доступные инструменты: vision (описать картинки), search (веб-поиск), read_url (прочитать страницу), reason (размышление по подзадаче), direct_answer (прямой ответ без инструментов).",
   "Вопрос пользователя: «Сравни iPhone 17 и Galaxy S26: что актуальнее на 2026 год?»",
@@ -178,25 +177,19 @@ async function benchOnce(model, kind, maxTokens, reasoningEffort) {
       : validateCompressRun(content, reasoningLen)),
   };
 }
-async function listModels() {
-  const apiKey = await getApiKey();
-  const res = await fetch(`${NVIDIA_BASE_URL}/models`, {
-    headers: { Authorization: `Bearer ${apiKey}` },
-  });
-  const text = await res.text();
-  if (!res.ok) throw new Error(`models ${res.status}: ${text.slice(0, 200)}`);
-  const data = JSON.parse(text);
-  return {
-    count: data?.data?.length ?? 0,
-    ids: (data?.data ?? []).map((m) => m.id).sort(),
-  };
+async function listModelsSafe() {
+  try {
+    return await listModels();
+  } catch (e) {
+    throw new Error(`models: ${String(e?.message ?? e).slice(0, 200)}`);
+  }
 }
 export default async function (input, ctx) {
   const uid = ctx.initData.user?.id;
   if (!ADMIN_TG_IDS.includes(uid))
     throw new EndpointError("Доступ запрещён", { code: "FORBIDDEN" });
   const mode = input?.mode ?? "list";
-  if (mode === "list") return listModels();
+  if (mode === "list") return listModelsSafe();
   if (mode === "bench") {
     const model = String(input.model ?? "");
     if (!model)

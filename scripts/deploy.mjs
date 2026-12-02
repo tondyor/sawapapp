@@ -7,8 +7,12 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 
 const GEN_ONLY = process.argv.includes("--gen-only");
-const REQUIRED = ["NVIDIA_API_KEY"];
-const EXPORTS = ["NVIDIA_API_KEY", "SERPER_API_KEY"];
+// Ключ NVIDIA на сервер не попадает: запросы к нейросетям выполняет ТОЛЬКО
+// телефон-сервер (ключ лежит на телефоне). Серверу нужен только BOT_TOKEN —
+// секрет аутентификации вебхука «задание на телефон» (заголовок X-SAWAP-KEY).
+// SERPER_API_KEY всегда пуст (поиск отключён), экспортируется для websearch.js.
+const REQUIRED = ["BOT_TOKEN"];
+const EXPORTS = ["BOT_TOKEN", "SERPER_API_KEY"];
 // TGCLOUD_TOKEN — платформенный токен деплоя: живёт только в .env, CLI-процессу
 // передаётся через окружение, на диск и в код не попадает.
 const PLATFORM_TOKEN = "TGCLOUD_TOKEN";

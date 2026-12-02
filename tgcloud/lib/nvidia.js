@@ -1,10 +1,11 @@
-import { fetch } from "sdk";
+// Вызовы нейросетей. ЗАКОН ПРОЕКТА: любой запрос к NVIDIA выполняет ТОЛЬКО
+// телефон-сервер (phone/agent.mjs). Сервер не хранит ключ NVIDIA и не умеет
+// обращаться к нейросетям напрямую — все вызовы уходят релеем (lib/relay.js).
 import { db } from "sdk";
 import { eq } from "sdk/db";
 import { settings } from "../schema.js";
 import {
   DEFAULT_MODEL,
-  NVIDIA_BASE_URL,
   MAX_OUTPUT_TOKENS,
   TEMPERATURE,
   ANSWER_MODEL,
@@ -16,16 +17,8 @@ import {
   STATUS_MODEL,
   PARSE_MODEL,
 } from "./config.js";
-import { NVIDIA_API_KEY } from "./secrets.js";
+import { relayChat, relayJson } from "./relay.js";
 
-export function getApiKey() {
-  if (!NVIDIA_API_KEY) {
-    throw new Error(
-      "NVIDIA_API_KEY не задан в .env — единственном файле секретов. Заполните .env и повторите npm run deploy.",
-    );
-  }
-  return NVIDIA_API_KEY;
-}
 export async function getSettingOr(key, fallback) {
   try {
     const row = await db
@@ -122,57 +115,47 @@ function apiError(status, bodyText) {
   );
 }
 export async function completeChat(messages, opts = {}) {
-  const apiKey = opts.apiKey ?? (await getApiKey());
-  const res = await fetch(`${NVIDIA_BASE_URL}/chat/completions`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify(buildBody(messages, { ...opts, apiKey })),
-  });
-  const text = await res.text();
-  if (!res.ok) throw apiError(res.status, text);
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch (_) {
-    throw new Error("NVIDIA API: некорректный JSON в ответе");
+  let content = "";
+  let reasoning = "";
+  let finish = "";
+  let model = null;
+  let usage = null;
+  let toolCalls = null;
+  for await (const ev of streamChat(messages, opts)) {
+    if (ev.delta) content += ev.delta;
+    if (ev.reasoning) reasoning += ev.reasoning;
+    if (ev.finish) finish = ev.finish;
+    if (ev.model && !model) model = ev.model;
+    if (ev.usage) usage = ev.usage;
+    if (ev.toolCalls) toolCalls = ev.toolCalls;
   }
-  const choice = data?.choices?.[0];
-  const msg = choice?.message ?? {};
-  const content = msg.content ?? "";
-  const finish = choice?.finish_reason ?? "";
-  const reasoning =
-    typeof msg.reasoning_content === "string" ? msg.reasoning_content : "";
-  if (!content && !reasoning && !msg.tool_calls?.length && finish !== "length") {
+  if (!content && !reasoning && !toolCalls?.length && finish !== "length") {
     throw new Error(`NVIDIA API: пустой ответ (finish_reason=${finish})`);
   }
   return {
     content,
     reasoning,
-    toolCalls: msg.tool_calls ?? null,
-    model: normalizeModelId(data?.model) ?? opts.model ?? DEFAULT_MODEL,
-    usage: data?.usage ?? null,
+    toolCalls,
+    model: model ?? opts.model ?? DEFAULT_MODEL,
+    usage,
+  };
+}
+// Список моделей — служебный JSON-запрос, тоже только через телефон.
+export async function listModels() {
+  const data = await relayJson("/models");
+  return {
+    count: data?.data?.length ?? 0,
+    ids: (data?.data ?? []).map((m) => m.id).sort(),
   };
 }
 export function normalizeModelId(m) {
   return typeof m === "string" && m ? m.replace(/^private\//, "") : null;
 }
 export async function* streamChat(messages, opts = {}) {
-  const apiKey = opts.apiKey ?? (await getApiKey());
-  const res = await fetch(`${NVIDIA_BASE_URL}/chat/completions`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-    },
-    body: JSON.stringify(
-      buildBody(messages, { ...opts, apiKey, stream: true }),
-    ),
-  });
+  // Задание вебхуком на телефон, SSE-стрим модели — в ответе вебхука.
+  const res = await relayChat(
+    buildBody(messages, { ...opts, stream: true }),
+  );
   if (!res.ok) throw apiError(res.status, await res.text());
   const toolAcc = new Map();
   let usage = null;
@@ -216,7 +199,7 @@ export async function* streamChat(messages, opts = {}) {
           function: { name: "", arguments: "" },
         };
         if (tc.id) prev.id = tc.id;
-        if (tc.function?.name) prev.function.name = tc.function.name;
+        if (tc.function?.name) prev.function.name = tc.function?.name;
         if (tc.function?.arguments)
           prev.function.arguments += tc.function.arguments;
         toolAcc.set(idx, prev);
@@ -251,12 +234,15 @@ function utf8Decode(bytes) {
     if (b < 128) {
       cp = b;
       i += 1;
+      out += String.fromCodePoint(cp);
     } else if (b < 224) {
       cp = ((b & 31) << 6) | (bytes[i + 1] & 63);
       i += 2;
+      out += String.fromCodePoint(cp);
     } else if (b < 240) {
       cp = ((b & 15) << 12) | ((bytes[i + 1] & 63) << 6) | (bytes[i + 2] & 63);
       i += 3;
+      out += String.fromCodePoint(cp);
     } else {
       cp =
         ((b & 7) << 18) |
@@ -264,8 +250,8 @@ function utf8Decode(bytes) {
         ((bytes[i + 2] & 63) << 6) |
         (bytes[i + 3] & 63);
       i += 4;
+      out += String.fromCodePoint(cp);
     }
-    out += String.fromCodePoint(cp);
   }
   return out;
 }
