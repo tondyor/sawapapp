@@ -3,12 +3,15 @@
 // Чистый node:assert, без фреймворка и без сети.
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdtempSync,
+  mkdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -76,12 +79,17 @@ test("agentUrlForSha собирает URL по SHA коммита, а не по 
 
 // --- тексты служебных скриптов ---
 
-test("supervisorScript содержит бесконечный цикл, запуск агента и откат", () => {
+test("supervisorScript содержит цикл, гейт по rc, откат и crash-список", () => {
   const src = supervisorScript();
   assert.ok(src.includes("while true"), src);
   assert.ok(src.includes("agent.mjs"), src);
   assert.ok(src.includes("agent.prev.mjs"), src);
-  assert.ok(src.includes("agent.failed"), src);
+  assert.ok(src.includes("agent.crash"), src);
+  // Откат gated по коду выхода: rc != 0 — аварийный, rc = 0 — штатный
+  // выход после обновления, откатывать нельзя.
+  assert.ok(src.includes('[ "$rc" -ne 0 ]'), src);
+  // Свежая версия определяется сравнением файлов, а не строкой версии.
+  assert.ok(src.includes("cmp -s"), src);
 });
 
 test("bootScript запускает супервизор", () => {
@@ -282,6 +290,74 @@ test("applyAgentUpdate: сетевая ошибка — error, файл не т�
   }
 });
 
+test("applyAgentUpdate: файл на диске уже целевой версии — no_change, prev не затирается", async () => {
+  const dir = tmpDir();
+  try {
+    const agentPath = path.join(dir, "agent.mjs");
+    const prevPath = path.join(dir, "agent.prev.mjs");
+    // Процесс ещё работает на v4, но файл на диске уже заменён на v6
+    // (обновление применилось, перезапуск отложен до конца генерации).
+    writeFileSync(agentPath, V6_SRC);
+    writeFileSync(prevPath, V5_SRC);
+    const fetchImpl = fakeFetch(V6_SRC);
+    const res = await applyAgentUpdate({
+      sha: "abc1234",
+      version: "sawap-agent-v6",
+      currentVersion: "sawap-agent-v4",
+      agentPath,
+      failedPath: path.join(dir, "agent.failed"),
+      fetchImpl,
+    });
+    assert.equal(res.status, "no_change");
+    assert.equal(fetchImpl.calls.length, 0, "повторная закачка не нужна");
+    assert.equal(readFileSync(agentPath, "utf8"), V6_SRC);
+    assert.equal(readFileSync(prevPath, "utf8"), V5_SRC, "откатная точка должна остаться старой");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("applyAgentUpdate: версия с тремя записями в agent.crash блокируется", async () => {
+  const dir = tmpDir();
+  try {
+    const agentPath = path.join(dir, "agent.mjs");
+    writeFileSync(agentPath, CURRENT_SRC);
+    writeFileSync(path.join(dir, "agent.crash"), "sawap-agent-v6\nsawap-agent-v6\nsawap-agent-v6\n");
+    const res = await applyAgentUpdate({
+      sha: "abc1234",
+      version: "sawap-agent-v6",
+      currentVersion: "sawap-agent-v4",
+      agentPath,
+      failedPath: path.join(dir, "agent.failed"),
+      fetchImpl: fakeFetch(V6_SRC),
+    });
+    assert.equal(res.status, "blocked");
+    assert.equal(readFileSync(agentPath, "utf8"), CURRENT_SRC);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("applyAgentUpdate: две записи в agent.crash ещё не блокируют", async () => {
+  const dir = tmpDir();
+  try {
+    const agentPath = path.join(dir, "agent.mjs");
+    writeFileSync(agentPath, CURRENT_SRC);
+    writeFileSync(path.join(dir, "agent.crash"), "sawap-agent-v6\nsawap-agent-v6\n");
+    const res = await applyAgentUpdate({
+      sha: "abc1234",
+      version: "sawap-agent-v6",
+      currentVersion: "sawap-agent-v4",
+      agentPath,
+      failedPath: path.join(dir, "agent.failed"),
+      fetchImpl: fakeFetch(V6_SRC),
+    });
+    assert.equal(res.status, "applied");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("AGENT_VERSION агента соответствует формату", () => {
   assert.match(AGENT_VERSION, /^sawap-agent-v\d+$/);
 });
@@ -390,6 +466,35 @@ test("handleUpdateCommand: сетевая ошибка НЕ блокирует �
   }
 });
 
+test("handleUpdateCommand: отказ уровня запроса (bad_sha) НЕ блокирует версию", async () => {
+  const dir = tmpDir();
+  try {
+    const failedPath = path.join(dir, "agent.failed");
+    const deps = updateDeps({ apply: async () => ({ status: "rejected_invalid", detail: "bad_sha" }), failedPath });
+    const res = await handleUpdateCommand({ sha: "abc1234", version: "sawap-agent-v6" }, deps);
+    assert.equal(res.status, "rejected_invalid");
+    assert.ok(!existsSync(failedPath), "bad_sha не должен попадать в чёрный список");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("handleUpdateCommand: чёрный список ограничен пятью последними версиями", async () => {
+  const dir = tmpDir();
+  try {
+    const failedPath = path.join(dir, "agent.failed");
+    writeFileSync(failedPath, "sawap-agent-v1\nsawap-agent-v2\nsawap-agent-v3\nsawap-agent-v4\nsawap-agent-v5\n");
+    const deps = updateDeps({ apply: async () => ({ status: "rejected_invalid", detail: "syntax" }), failedPath });
+    await handleUpdateCommand({ sha: "abc1234", version: "sawap-agent-v6" }, deps);
+    const lines = readFileSync(failedPath, "utf8").trim().split("\n");
+    assert.equal(lines.length, 5, "в файле должно остаться 5 строк");
+    assert.equal(lines[4], "sawap-agent-v6", "новая версия — последней");
+    assert.ok(!lines.includes("sawap-agent-v1"), "самая старая вытеснена");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // --- подхват релиза из heartbeat-ответа ---
 
 test("maybeApplyRelease: релиз новее текущей версии применяется", async () => {
@@ -431,6 +536,99 @@ test("installScripts создаёт супервизор и boot-скрипт с
 function dirOf(p) {
   return p;
 }
+
+// --- поведенческие тесты супервизора (реальный bash, фейковый node) ---
+
+function bashPath() {
+  const candidates =
+    process.platform === "win32"
+      ? ["C:\\Program Files\\Git\\bin\\bash.exe", "bash"]
+      : ["bash"];
+  for (const c of candidates) {
+    try {
+      const r = spawnSync(c, ["-c", "echo ok"], { encoding: "utf8" });
+      if (r.status === 0) return c;
+    } catch (_) {}
+  }
+  return null;
+}
+
+function toMsysPath(p) {
+  const fwd = String(p).replace(/\\/g, "/");
+  return fwd.replace(/^([A-Za-z]):\/?/, (_, d) => `/${d.toLowerCase()}/`);
+}
+
+// Запускает настоящий run.sh с фейковым node (выходит с кодом FAKE_RC
+// мгновенно) и возвращает состояние файлов после ~2 итераций.
+function runSupervisor({ curSrc, prevSrc, rc, seconds = 7 }) {
+  const bash = bashPath();
+  if (!bash) return { skipped: true };
+  const dir = tmpDir();
+  const binDir = path.join(dir, "bin");
+  mkdirSync(binDir);
+  const fakeNode = path.join(binDir, "node");
+  writeFileSync(fakeNode, "#!/usr/bin/env bash\nexit ${FAKE_RC:-0}\n");
+  chmodSync(fakeNode, 0o755);
+  writeFileSync(path.join(dir, "agent.mjs"), curSrc);
+  if (prevSrc) writeFileSync(path.join(dir, "agent.prev.mjs"), prevSrc);
+  writeFileSync(path.join(dir, "run.sh"), supervisorScript());
+  chmodSync(path.join(dir, "run.sh"), 0o755);
+  const dirPosix = toMsysPath(dir);
+  const binPosix = toMsysPath(binDir);
+  const runner = [
+    `export PATH="${binPosix}:$PATH"`,
+    `export FAKE_RC=${rc}`,
+    `cd "${dirPosix}"`,
+    "bash run.sh >/dev/null 2>&1 &",
+    "sup=$!",
+    `sleep ${seconds}`,
+    'kill -9 "$sup" 2>/dev/null',
+    "true",
+  ].join("\n");
+  const r = spawnSync(bash, ["-c", runner], { encoding: "utf8", timeout: (seconds + 15) * 1000 });
+  const read = (name) => {
+    const p = path.join(dir, name);
+    return existsSync(p) ? readFileSync(p, "utf8") : null;
+  };
+  const out = {
+    agent: read("agent.mjs"),
+    prev: read("agent.prev.mjs"),
+    crash: read("agent.crash"),
+    failed: read("agent.failed"),
+    log: read("agent.log"),
+    runError: r.error ? String(r.error) : null,
+  };
+  try { rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+  return out;
+}
+
+const V5_SRC = 'export const AGENT_VERSION = "sawap-agent-v5";\n';
+const V6_SRC = 'export const AGENT_VERSION = "sawap-agent-v6";\n';
+
+test("супервизор: штатный выход (rc=0) после обновления — откат не делается", () => {
+  const r = runSupervisor({ curSrc: V6_SRC, prevSrc: V5_SRC, rc: 0 });
+  if (r.skipped) return;
+  assert.equal(r.agent, V6_SRC, "файл v6 не должен откатываться при rc=0");
+  assert.equal(r.crash, null, "crash-файл не должен создаваться");
+  assert.equal(r.failed, null, "failed-файл не должен создаваться");
+});
+
+test("супервизор: крах свежей версии (rc!=0) — откат на prev и запись в agent.crash", () => {
+  const r = runSupervisor({ curSrc: V6_SRC, prevSrc: V5_SRC, rc: 1 });
+  if (r.skipped) return;
+  assert.equal(r.agent, V5_SRC, "должен быть откат на предыдущую версию");
+  assert.ok(r.crash && r.crash.includes("sawap-agent-v6"), "версия-крашер должна попасть в agent.crash");
+  assert.ok((r.crash.match(/sawap-agent-v6/g) || []).length === 1, "ровно одна запись краха");
+  assert.equal(r.failed, null, "agent.failed не используется супервизором");
+});
+
+test("супервизор: крах текущей версии (cur==prev) — файлы не трогаются", () => {
+  const r = runSupervisor({ curSrc: V5_SRC, prevSrc: V5_SRC, rc: 1 });
+  if (r.skipped) return;
+  assert.equal(r.agent, V5_SRC, "файл не должен подменяться");
+  assert.equal(r.crash, null, "без обновления crash-список не пишется");
+  assert.equal(r.failed, null, "без обновления failed-список не пишется");
+});
 
 // --- детект релиза по исходникам агента (до/после пуша) ---
 

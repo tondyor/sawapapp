@@ -81,12 +81,18 @@ export function agentUrlForSha(sha) {
   return `${RAW_BASE}/${sha}/phone/agent.mjs`;
 }
 
-export function supervisorScript() {
+export function supervisorScript(port = 8787) {
   return `#!/data/data/com.termux/files/usr/bin/bash
 # Супервизор SAWAP: держит агента живым и применяет обновления.
 # Перезаписывается агентом при старте (атомарно), поэтому правь агента, а не этот файл.
-SAWAP_DIR="$HOME/.sawap"
+# Каталог берётся из расположения самого скрипта — без привязки к $HOME.
+SAWAP_DIR="$(cd "$(dirname "$0")" && pwd)"
+SAWAP_PORT="${port}"
 cd "$SAWAP_DIR" || exit 1
+
+version_of() {
+  grep -ao 'AGENT_VERSION = "[^"]*"' "$1" 2>/dev/null | head -n 1 | tr -d '"' | sed 's/AGENT_VERSION *= *//'
+}
 
 kill_stale() {
   for d in /proc/[0-9]*; do
@@ -95,12 +101,14 @@ kill_stale() {
       p="\${d#/proc/}"
       [ "$p" != "$$" ] && kill -9 "$p" 2>/dev/null
     fi
-    if grep -qa "cloudflared" "$d/cmdline" 2>/dev/null; then
+    # Чужие туннели cloudflared не трогаем — только наш (по порту агента).
+    if grep -qa "cloudflared" "$d/cmdline" 2>/dev/null && grep -qa "127.0.0.1:$SAWAP_PORT" "$d/cmdline" 2>/dev/null; then
       kill -9 "\${d#/proc/}" 2>/dev/null
     fi
   done
 }
 
+fast_fails=0
 while true; do
   kill_stale
   start=$(date +%s)
@@ -108,15 +116,28 @@ while true; do
   rc=$?
   now=$(date +%s)
   ran=$((now - start))
-  if [ "$ran" -lt 20 ] && [ -f "$SAWAP_DIR/agent.prev.mjs" ]; then
-    bad=$(grep -ao 'AGENT_VERSION = "[^"]*"' "$SAWAP_DIR/agent.mjs" 2>/dev/null | head -n 1 | sed 's/.*= "//; s/"$//')
-    if [ -n "$bad" ]; then
-      printf '%s\\n' "$bad" >> "$SAWAP_DIR/agent.failed"
-    fi
+  # Откат — только при аварийном выходе (rc != 0) на свежей версии, т.е. когда
+  # файл на диске отличается от agent.prev.mjs. Штатный выход после обновления
+  # (rc = 0) откатом не считается, рабочая версия в чёрный список не попадает.
+  if [ "$ran" -lt 20 ] && [ "$rc" -ne 0 ] && [ -f "$SAWAP_DIR/agent.prev.mjs" ] && ! cmp -s "$SAWAP_DIR/agent.mjs" "$SAWAP_DIR/agent.prev.mjs"; then
+    bad=$(version_of "$SAWAP_DIR/agent.mjs")
     cp "$SAWAP_DIR/agent.prev.mjs" "$SAWAP_DIR/agent.mjs"
+    if [ -n "$bad" ]; then
+      printf '%s\\n' "$bad" >> "$SAWAP_DIR/agent.crash"
+    fi
     echo "$(date -Iseconds) FAILED-FAST rc=$rc -> откат на предыдущую версию" >> "$SAWAP_DIR/agent.log"
   fi
-  sleep 3
+  if [ "$ran" -lt 20 ] && [ "$rc" -ne 0 ]; then
+    fast_fails=$((fast_fails + 1))
+  else
+    fast_fails=0
+  fi
+  # Залипание в краш-лупе: после пяти быстрых падений подряд пауза минуту.
+  if [ "$fast_fails" -ge 5 ]; then
+    sleep 60
+  else
+    sleep 3
+  fi
 done
 `;
 }
@@ -146,6 +167,18 @@ function readFailedVersions(failedPath) {
   }
 }
 
+// Сколько раз супервизор откатывал именно эту версию (строк с ней в файле).
+function crashStrikes(crashPath, version) {
+  try {
+    if (!existsSync(crashPath)) return 0;
+    return readFileSync(crashPath, "utf8")
+      .split(/\r?\n/)
+      .filter((s) => s.trim() === version).length;
+  } catch (_) {
+    return 0;
+  }
+}
+
 function replaceFile(src, dest) {
   try {
     renameSync(src, dest);
@@ -165,21 +198,36 @@ export async function applyAgentUpdate({
   blockedVersions = [],
   fetchImpl = fetch,
   checkImpl = defaultNodeCheck,
-}) {  const s = String(sha ?? "");
+}) {
+  const s = String(sha ?? "");
   const v = String(version ?? "");
   if (!/^[0-9a-f]{7,40}$/.test(s)) return { status: "rejected_invalid", detail: "bad_sha" };
   if (!/^sawap-agent-v\d+$/.test(v)) return { status: "rejected_invalid", detail: "bad_version" };
   const cmp = compareAgentVersions(v, String(currentVersion ?? ""));
   if (cmp === 0) return { status: "no_change" };
   if (cmp < 0) return { status: "downgrade" };
+  const dir = path.dirname(agentPath);
+  const crashPath = path.join(dir, "agent.crash");
   const blocked = new Set([...(blockedVersions ?? []), ...readFailedVersions(failedPath)]);
-  if (blocked.has(v)) return { status: "blocked" };
+  // Версия, трижды откаченная супервизором, не ретраится: разово упавший
+  // релиз доедет при следующем bump, а не на каждом heartbeat.
+  if (blocked.has(v) || crashStrikes(crashPath, v) >= 3) {
+    return { status: "blocked" };
+  }
+  // Файл на диске уже целевой версии — обновление применено, процесс просто
+  // ещё не перезапущен. Повторная закачка затёрла бы откатную точку prev.
+  try {
+    if (parseAgentVersion(readFileSync(agentPath, "utf8")) === v) {
+      return { status: "no_change", detail: "already_on_disk" };
+    }
+  } catch (_) {}
 
   // Временный файл обязан сохранять расширение .mjs: иначе node --check
-  // разбирает его как CommonJS и спотыкается на export.
-  const tmpPath = path.join(path.dirname(agentPath), "agent.new.mjs");
+  // разбирает его как CommonJS и спотыкается на export. Имя уникально,
+  // чтобы /update и heartbeat не переплелись на одном файле.
+  const tmpPath = path.join(dir, `agent.new.${process.pid}.${Date.now().toString(36)}.mjs`);
   try {
-    const res = await fetchImpl(agentUrlForSha(s));
+    const res = await fetchImpl(agentUrlForSha(s), { signal: AbortSignal.timeout(15000) });
     if (!res || !res.ok) {
       return { status: "error", detail: `http_${res?.status ?? "?"}` };
     }
@@ -195,7 +243,7 @@ export async function applyAgentUpdate({
       rmSync(tmpPath, { force: true });
       return { status: "rejected_invalid", detail: "version_mismatch" };
     }
-    const prevPath = path.join(path.dirname(agentPath), "agent.prev.mjs");
+    const prevPath = path.join(dir, "agent.prev.mjs");
     if (existsSync(agentPath)) copyFileSync(agentPath, prevPath);
     replaceFile(tmpPath, agentPath);
     return { status: "applied", detail: v };
@@ -230,11 +278,17 @@ export async function handleUpdateCommand(body, deps) {
   });
   if (!res || res.status !== "applied") {
     const status = res?.status ?? "error";
-    // Отвергнутую версию запоминаем, чтобы не качать её на каждом heartbeat.
-    // Сетевые ошибки не блокируют: релиз доедет, когда связь вернётся.
-    if (status === "rejected_invalid" && deps.failedPath) {
+    // В чёрный список попадает только битый контент (не прошёл node --check
+    // или версия в файле не совпала): такой файл при повторной закачке тем же
+    // SHA не изменится. Сетевые сбои и отказы уровня запроса не блокируют.
+    const contentReject = status === "rejected_invalid" && (res?.detail === "syntax" || res?.detail === "version_mismatch");
+    if (contentReject && deps.failedPath) {
       try {
-        appendFileSync(deps.failedPath, `${version}\n`);
+        const lines = existsSync(deps.failedPath)
+          ? readFileSync(deps.failedPath, "utf8").split(/\r?\n/).filter(Boolean)
+          : [];
+        lines.push(version);
+        writeFileSync(deps.failedPath, lines.slice(-5).join("\n") + "\n");
       } catch (_) {}
     }
     return { status, restart: false };
@@ -268,14 +322,14 @@ function writeFileAtomic(filePath, content, mode) {
   replaceFile(tmp, filePath);
 }
 
-export function installScripts(home) {
+export function installScripts(home, port = 8787) {
   const sawapDir = path.join(home, ".sawap");
   const bootDir = path.join(home, ".termux", "boot");
   mkdirSync(sawapDir, { recursive: true });
   mkdirSync(bootDir, { recursive: true });
   const run = path.join(sawapDir, "run.sh");
   const boot = path.join(bootDir, "sawap.sh");
-  writeFileAtomic(run, supervisorScript(), 0o700);
+  writeFileAtomic(run, supervisorScript(port), 0o700);
   writeFileAtomic(boot, bootScript(), 0o700);
   return { run, boot };
 }
@@ -640,7 +694,7 @@ function createAgentServer() {
   try {
     if (req.method === "GET" && req.url === "/health") {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, v: AGENT_VERSION, tunnel: state.tunnelUrl }));
+      res.end(JSON.stringify({ ok: true, v: AGENT_VERSION, tunnel: state.tunnelUrl, updatePending: pendingRestart }));
       return;
     }
     if (req.method === "POST" && req.url.startsWith("/update")) {
@@ -785,9 +839,14 @@ function isDirectRun() {
 }
 
 function main() {
-  // Режим установщика: только служебные скрипты, конфиг не нужен.
+  // Режим установщика: только служебные скрипты, конфиг не обязателен.
   if (process.argv.includes("--install")) {
-    const paths = installScripts(HOME);
+    let installPort = 8787;
+    try {
+      const raw = JSON.parse(readFileSync(CFG_PATH, "utf8"));
+      installPort = Number(raw?.port) || 8787;
+    } catch (_) {}
+    const paths = installScripts(HOME, installPort);
     log("установлены служебные скрипты:", paths.run, paths.boot);
     process.exit(0);
   }
@@ -801,9 +860,9 @@ function main() {
     );
   }
 
-  // Скрипты супервизора всегда соответствуют коду агента.
+  // Скрипты супервизора всегда соответствуют коду агента (и порту из конфига).
   try {
-    const paths = installScripts(HOME);
+    const paths = installScripts(HOME, port());
     log("scripts:", paths.run, paths.boot);
   } catch (e) {
     log("install scripts error:", String(e?.message ?? e).slice(0, 120));
@@ -829,12 +888,19 @@ function main() {
   setTimeout(checkRelease, 3000).unref();
   setInterval(checkRelease, 60000).unref();
 
-  process.on("uncaughtException", (e) =>
-    log("uncaughtException:", String(e?.stack ?? e).slice(0, 400)),
-  );
-  process.on("unhandledRejection", (e) =>
-    log("unhandledRejection:", String(e?.stack ?? e).slice(0, 400)),
-  );
+  // Fail-fast: неожиданная ошибка убивает процесс — супервизор перезапускает
+  // агента (и откатывает свежую версию, если она крашится на старте).
+  // Зомби-процесс «жив, но не работает» для этого рантайма хуже паузы в 3 с.
+  process.on("uncaughtException", (e) => {
+    log("uncaughtException:", String(e?.stack ?? e).slice(0, 400));
+    shutdown();
+    process.exit(1);
+  });
+  process.on("unhandledRejection", (e) => {
+    log("unhandledRejection:", String(e?.stack ?? e).slice(0, 400));
+    shutdown();
+    process.exit(1);
+  });
   process.on("exit", () => {
     shutdown();
   });
