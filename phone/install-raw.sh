@@ -8,8 +8,11 @@ mkdir -p "$HOME/.sawap"
 echo "[1/5] скачиваю agent.mjs из репозитория..."
 curl -fsSL "$BASE/agent.mjs" -o "$HOME/.sawap/agent.mjs"
 chmod 700 "$HOME/.sawap"
-if ! grep -q "sawap-agent-v3" "$HOME/.sawap/agent.mjs"; then
-  echo "ОШИБКА: скачался не тот файл"; exit 1
+if ! grep -q "sawap-agent-v" "$HOME/.sawap/agent.mjs"; then
+  echo "ОШИБКА: скачался не тот файл (нет метки sawap-agent-v)"; exit 1
+fi
+if ! node --check "$HOME/.sawap/agent.mjs"; then
+  echo "ОШИБКА: скачанный agent.mjs не является валидным JS"; exit 1
 fi
 echo "[2/5] останавливаю старый агент и туннель..."
 pkill -9 -f "\.sawap/agent\.mjs" 2>/dev/null || true
