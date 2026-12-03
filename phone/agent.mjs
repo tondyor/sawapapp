@@ -763,6 +763,17 @@ function createAgentServer() {
   return server;
 }
 
+function isUnderSupervisor() {
+  // Родитель агента — bash ~/.sawap/run.sh. Вне Linux (/proc нет) считаем,
+  // что супервизора нет: локальная отладка на ПК получит честное предупреждение.
+  try {
+    const cmd = readFileSync(`/proc/${process.ppid}/cmdline`, "utf8");
+    return cmd.includes("run.sh");
+  } catch (_) {
+    return false;
+  }
+}
+
 function isDirectRun() {
   const entry = process.argv[1];
   if (!entry) return false;
@@ -783,6 +794,12 @@ function main() {
 
   loadConfig();
   log("СТАРТ", AGENT_VERSION);
+  if (!isUnderSupervisor()) {
+    log(
+      "ВНИМАНИЕ: агент запущен без супервизора (~/.sawap/run.sh) —",
+      "после обновления он не перезапустится. Запускайте через run.sh.",
+    );
+  }
 
   // Скрипты супервизора всегда соответствуют коду агента.
   try {
