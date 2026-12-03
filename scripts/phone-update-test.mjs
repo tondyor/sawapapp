@@ -362,11 +362,11 @@ test("AGENT_VERSION агента соответствует формату", () 
   assert.match(AGENT_VERSION, /^sawap-agent-v\d+$/);
 });
 
-test("версия агента в репо и фейковые исходники тестов согласованы", () => {
-  const n = Number(AGENT_VERSION.match(/v(\d+)$/)[1]);
-  // Тесты обновления используют v4 -> v6; текущая версия репо должна быть
-  // между ними, чтобы сценарии сравнения оставались осмысленными.
-  assert.ok(n >= 5 && n <= 6, `AGENT_VERSION=${AGENT_VERSION}, тесты рассчитаны на v5/v6`);
+test("версия агента в репо согласована с утилитами сравнения", () => {
+  // Сценарии сравнения в тестах используют литералы (v4 -> v6), поэтому
+  // актуальная версия репо может быть любой — проверяем связность утилит.
+  assert.ok(compareAgentVersions(AGENT_VERSION, "sawap-agent-v1") > 0, AGENT_VERSION);
+  assert.equal(compareAgentVersions(AGENT_VERSION, AGENT_VERSION), 0);
   assert.ok(V7_SRC.includes("v7"));
 });
 
