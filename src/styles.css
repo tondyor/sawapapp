@@ -997,6 +997,33 @@ button {
   font-family: inherit;
   cursor: pointer;
 }
+/* Индикатор контекста: тонкая полоска под шапкой на всю ширину.
+   Заполнение = токены сессии / окно модели (1M). */
+.ctx-bar {
+  height: 3px;
+  background: rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+.ctx-bar-fill {
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  opacity: 0.85;
+  transition: width 0.4s ease, background 0.3s;
+}
+.ctx-bar-fill.warn {
+  background: #f5b34c;
+}
+.ctx-bar-fill.crit {
+  background: var(--danger);
+}
+/* Строка контекста в шторке «S» */
+.model-sheet-ctx {
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
 .composer textarea {
   flex: 1;
   border: none;

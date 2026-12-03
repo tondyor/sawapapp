@@ -83,3 +83,24 @@ export function shortModelName(options, id) {
   if (fb) return fb.short || fb.title;
   return id.replace(/^[^/]+\//, "");
 }
+
+// Окно контекста выбранной модели (из MODEL_OPTIONS; у всех — 1M).
+export function contextWindowOf(options, modelId) {
+  const opt =
+    options.find((m) => m.id === modelId) ??
+    options[0] ??
+    FALLBACK_OPTIONS[0];
+  return opt?.contextWindow ?? 1e6;
+}
+
+// 12400 -> "12.4k", 1200000 -> "1.2M", 999 -> "999"
+export function fmtTokens(n) {
+  const v = Number(n) || 0;
+  if (v >= 1e6) return trimZeros((v / 1e6).toFixed(2)) + "M";
+  if (v >= 1e3) return trimZeros((v / 1e3).toFixed(1)) + "k";
+  return String(Math.round(v));
+}
+
+function trimZeros(s) {
+  return s.replace(/\.?0+$/, "");
+}

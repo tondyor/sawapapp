@@ -13,7 +13,7 @@ import {
 import { markdownToHtml } from "../lib/format.js";
 import { haptic } from "../lib/tg.js";
 import { DOC_ACCEPT, MAX_ATTACHMENTS, toAttachment } from "../lib/attach.js";
-import { shortModelName } from "../lib/models.js";
+import { shortModelName, fmtTokens, contextWindowOf } from "../lib/models.js";
 
 const ACCENT = "#7C8CF8";
 
@@ -138,7 +138,7 @@ function CameraCapture({ onShot, onClose }) {
 // Шторка выбора модели и уровня рассуждений. Портал в body по той же
 // причине, что и камера: композер с backdrop-filter становится содержащим
 // блоком для position:fixed — оверлей внутри него схлопнулся бы.
-function ModelSheet({ options, model, effort, onPick, onClose }) {
+function ModelSheet({ options, model, effort, onPick, onClose, ctxInfo }) {
   const current =
     options.find((m) => m.id === model) ??
     options[0] ??
@@ -146,6 +146,7 @@ function ModelSheet({ options, model, effort, onPick, onClose }) {
   // Пока пользователь не выбрал уровень — подсвечиваем дефолт модели
   // (сервер применит его же: resolveSelection -> defaultEffort).
   const activeEffort = effort ?? current?.defaultEffort ?? null;
+  const ctxWindow = contextWindowOf(options, current?.id);
   return createPortal(
     <div className="model-sheet-overlay" onClick={onClose}>
       <div className="model-sheet" onClick={(e) => e.stopPropagation()}>
@@ -196,6 +197,12 @@ function ModelSheet({ options, model, effort, onPick, onClose }) {
             </button>
           ))}
         </div>
+        {ctxInfo && (
+          <div className="model-sheet-ctx">
+            Контекст: {fmtTokens(ctxInfo.tokens)}
+            {ctxInfo.isEstimate ? " ≈" : ""} из {fmtTokens(ctxWindow)}
+          </div>
+        )}
       </div>
     </div>,
     document.body,
@@ -344,6 +351,7 @@ export default function Chat({
   modelOptions,
   modelSel,
   onPickModel,
+  ctxInfo,
 }) {
   const [text, setText] = useState("");
   const [pending, setPending] = useState([]);
@@ -670,6 +678,7 @@ export default function Chat({
             effort={modelSel?.effort}
             onPick={onPickModel}
             onClose={() => setSheetOpen(false)}
+            ctxInfo={ctxInfo}
           />
         )}
       </div>

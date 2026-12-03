@@ -6,7 +6,10 @@ import {
   getHistory,
   ensureUser,
   latestConversation,
+  estimateHistoryTokens,
 } from "../lib/chat.js";
+import { SYSTEM_PROMPT } from "../lib/config.js";
+
 export default async function (input, ctx) {
   const tgUser = ctx.initData.user;
   const userRow = await ensureUser(tgUser);
@@ -26,9 +29,28 @@ export default async function (input, ctx) {
     };
   }
   const history = await getHistory(conv.id, tgUser.id, 100);
+  // Текущий размер контекста диалога: реальный prompt последнего ответа
+  // (API вернул точное число — системный промпт + история + вложения).
+  // Пока ответов не было — оценка по символам с пометкой isEstimate.
+  let tokens = null;
+  let isEstimate = false;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const p = history[i]?.meta?.tokens?.prompt;
+    if (typeof p === "number" && p > 0) {
+      tokens = p;
+      break;
+    }
+  }
+  if (tokens == null) {
+    tokens =
+      estimateHistoryTokens(history) +
+      Math.round(String(SYSTEM_PROMPT).length / 4);
+    isEstimate = true;
+  }
   return {
     conversationId: conv.id,
     title: conv.title,
+    context: { tokens, isEstimate },
     messages: history.map((m) => ({
       id: m.id,
       role: m.role,

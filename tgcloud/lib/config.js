@@ -41,6 +41,7 @@ export const MODEL_OPTIONS = [
     short: "GLM-5.3",
     efforts: ["low", "high", "max"],
     defaultEffort: "high",
+    contextWindow: 1e6,
   },
   {
     id: "minimaxai/minimax-m3.1-flash",
@@ -48,6 +49,7 @@ export const MODEL_OPTIONS = [
     short: "MiniMax",
     efforts: ["low", "medium", "high", "xhigh", "max"],
     defaultEffort: "high",
+    contextWindow: 1e6,
   },
   {
     id: "thinkingmachines/inkling-2-small",
@@ -55,6 +57,7 @@ export const MODEL_OPTIONS = [
     short: "Inkling",
     efforts: ["low", "medium", "high", "xhigh", "max"],
     defaultEffort: "high",
+    contextWindow: 1e6,
   },
 ];
 

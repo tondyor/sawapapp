@@ -16,6 +16,7 @@ import {
   loadSelection,
   saveSelection,
   clampEffort,
+  contextWindowOf,
 } from "./lib/models.js";
 import Drawer from "./components/Drawer.jsx";
 import {
@@ -60,6 +61,9 @@ export default function App() {
   const [modelSel, setModelSel] = useState(() => loadSelection());
   // Подтверждение удаления диалога: { id, title } | null
   const [confirmDelete, setConfirmDelete] = useState(null);
+  // Текущий размер контекста открытого диалога: реальный prompt последнего
+  // ответа (meta.tokens.prompt) либо серверная оценка (isEstimate).
+  const [ctxInfo, setCtxInfo] = useState(null);
   const lastSent = useRef(null);
   const turnMapRef = useRef({});
   const convIdRef = useRef(null);
@@ -139,11 +143,21 @@ export default function App() {
                           },
                         ],
                   );
+                  // Индикатор контекста — реальный usage завершённого ответа.
+                  const p = t.message?.meta?.tokens?.prompt;
+                  if (typeof p === "number" && p > 0) {
+                    setCtxInfo((prev) => ({
+                      ...(prev ?? {}),
+                      tokens: p,
+                      isEstimate: false,
+                    }));
+                  }
                 } else if (t.status === "stopped") {
                   // Частичный ответ мог сохраниться — подтягиваем историю.
                   try {
                     const hist = await fetchHistory(Number(cidKey));
                     setMessages(hist.messages ?? []);
+                    setCtxInfo(hist.context ?? null);
                   } catch (_) {}
                 }
                 if (t.status === "error")
@@ -270,6 +284,7 @@ export default function App() {
       if (cid) {
         const hist = await fetchHistory(cid);
         setMessages(hist.messages ?? []);
+        setCtxInfo(hist.context ?? null);
       }
     } catch (e) {
       setNotice(errorText(e));
@@ -290,6 +305,7 @@ export default function App() {
     setMessages([]);
     setError(null);
     lastSent.current = null;
+    setCtxInfo({ tokens: 0, isEstimate: false });
     setConversationId(null);
     // Фоновые ходы других чатов НЕ трогаем: они идут параллельно.
     updateTurnMap((m) => {
@@ -306,6 +322,7 @@ export default function App() {
       const hist = await fetchHistory(id);
       setConversationId(hist.conversationId ?? id);
       setMessages(hist.messages ?? []);
+      setCtxInfo(hist.context ?? null);
     } catch (e) {
       setNotice(errorText(e));
     }
@@ -461,6 +478,12 @@ export default function App() {
   );
 
   const openTurn = turnMap[conversationId ?? "new"] ?? null;
+  // Индикатор контекста: заполнение = токены / окно модели (у всех 1M)
+  const ctxWindow = contextWindowOf(modelOptions, modelSel?.model);
+  const ctxTokens = ctxInfo?.tokens ?? 0;
+  const ctxPct = Math.min(100, (ctxTokens / ctxWindow) * 100);
+  const ctxCls =
+    ctxPct >= 98 ? " crit" : ctxPct >= 90 ? " warn" : "";
   return (
     <div className="app" style={{ "--accent": "#7C8CF8" }}>
       <Background />
@@ -499,6 +522,14 @@ export default function App() {
           </button>
         </header>
 
+        {/* Тонкая полоска контекста: заполнение = токены сессии / окно 1M */}
+        <div className="ctx-bar" aria-hidden="true">
+          <div
+            className={"ctx-bar-fill" + ctxCls}
+            style={{ width: `${Math.min(100, ctxPct)}%` }}
+          />
+        </div>
+
         {notice && <div className="notice">{notice}</div>}
 
         {loading ? (
@@ -535,6 +566,7 @@ export default function App() {
             modelOptions={modelOptions}
             modelSel={modelSel}
             onPickModel={handlePickModel}
+            ctxInfo={ctxInfo}
           />
         )}
 

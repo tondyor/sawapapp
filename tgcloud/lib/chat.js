@@ -13,7 +13,9 @@ import {
 import { getChatModel } from "./nvidia.js";
 import { sendTaskAsync } from "./relay.js";
 
-const COMPACT_TOKEN_LIMIT = 250e3;
+// Сжатие истории — только у самого окна моделей (1M): отдельный лимит 250k
+// убран, индикатор контекста в Mini App считается от полного окна.
+const COMPACT_TOKEN_LIMIT = 1e6;
 const CHARS_PER_TOKEN = 4;
 
 export function estimateHistoryTokens(rows) {
@@ -267,7 +269,12 @@ export async function prepareTurn({
   const fresh = last && last.role === "user" && Date.now() - ts < 5 * 60 * 1e3;
   const sameText = String(last?.content ?? "").trim() === contentForDb;
   if (!(reuseLastUser && fresh && sameText)) {
-    const meta = Array.isArray(attachments) && attachments.length ? { attachments } : null;
+    // В каждом сообщении хранится его размер (оценка токенов) — для будущей
+    // разбивки контекста; у ответов ассистента — реальный usage от API.
+    const meta = {
+      tokensEstimate: Math.max(1, Math.round(contentForDb.length / CHARS_PER_TOKEN)),
+      ...(Array.isArray(attachments) && attachments.length ? { attachments } : {}),
+    };
     await appendMessage(conv, "user", contentForDb, meta);
     history = await getHistory(conv.id, userRow.tgId);
   }

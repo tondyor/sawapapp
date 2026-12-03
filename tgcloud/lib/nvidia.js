@@ -31,16 +31,19 @@ export function getThinkingEffort() {
   return getSettingOr("THINKING_EFFORT", THINKING_EFFORT);
 }
 
-// Список моделей для Mini App (значок «S»): id, названия, уровни.
+// Список моделей для Mini App (значок «S»): id, названия, уровни, окно.
 export function getModelOptions() {
   return {
-    models: MODEL_OPTIONS.map(({ id, title, short, efforts, defaultEffort }) => ({
-      id,
-      title,
-      short,
-      efforts,
-      defaultEffort,
-    })),
+    models: MODEL_OPTIONS.map(
+      ({ id, title, short, efforts, defaultEffort, contextWindow }) => ({
+        id,
+        title,
+        short,
+        efforts,
+        defaultEffort,
+        contextWindow,
+      }),
+    ),
   };
 }
 
