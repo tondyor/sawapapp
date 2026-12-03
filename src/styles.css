@@ -821,7 +821,7 @@ button {
   place-items: center;
   cursor: pointer;
   flex: 0 0 auto;
-  margin-right: -4px; /* добирают gap композера: кнопки вплотную */
+  margin-right: -8px; /* добирают gap композера: зазор между иконками 4px */
   padding: 0;
 }
 .composer.open .model-btn {
