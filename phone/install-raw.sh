@@ -5,7 +5,7 @@
 # остаётся как есть. Одна строка в Termux (SHA подставляется при выпуске):
 #   curl -fsSL https://raw.githubusercontent.com/tondyor/sawapapp/<SHA>/phone/install-raw.sh | bash
 set -e
-SHA="5f87c754c315ea9f7fad01d761369d818488879b"
+SHA="503bd7bc27328d12724db85f5781efc9c8bcb32f"
 BASE="https://raw.githubusercontent.com/tondyor/sawapapp/$SHA/phone"
 mkdir -p "$HOME/.sawap"
 chmod 700 "$HOME/.sawap"
