@@ -58,6 +58,8 @@ export default function App() {
   // пользователя, применяется к следующему сообщению, живёт в localStorage.
   const [modelOptions, setModelOptions] = useState(() => loadCachedOptions());
   const [modelSel, setModelSel] = useState(() => loadSelection());
+  // Подтверждение удаления диалога: { id, title } | null
+  const [confirmDelete, setConfirmDelete] = useState(null);
   const lastSent = useRef(null);
   const turnMapRef = useRef({});
   const convIdRef = useRef(null);
@@ -310,28 +312,37 @@ export default function App() {
   }, []);
 
   const handleDeleteConversation = useCallback(
-    async (id) => {
-      if (!confirm("Удалить этот диалог?")) return;
-      try {
-        await deleteConversation(id);
-        setConversations((prev) => prev.filter((c) => c.id !== id));
-        updateTurnMap((m) => {
-          const next = { ...m };
-          delete next[String(id)];
-          return next;
-        });
-        if (conversationId === id) {
-          setConversationId(null);
-          setMessages([]);
-          setError(null);
-          lastSent.current = null;
-        }
-      } catch (e) {
-        setNotice(errorText(e));
-      }
+    (id) => {
+      // Подтверждение — свой диалог с заголовком чата: системный confirm
+      // показывает в заголовке адрес сайта, а не название диалога.
+      const conv = conversations.find((c) => c.id === id);
+      setConfirmDelete({ id, title: conv?.title ?? null });
     },
-    [conversationId, updateTurnMap],
+    [conversations],
   );
+
+  const confirmDeleteConversation = useCallback(async () => {
+    const { id } = confirmDelete ?? {};
+    if (!id) return;
+    setConfirmDelete(null);
+    try {
+      await deleteConversation(id);
+      setConversations((prev) => prev.filter((c) => c.id !== id));
+      updateTurnMap((m) => {
+        const next = { ...m };
+        delete next[String(id)];
+        return next;
+      });
+      if (conversationId === id) {
+        setConversationId(null);
+        setMessages([]);
+        setError(null);
+        lastSent.current = null;
+      }
+    } catch (e) {
+      setNotice(errorText(e));
+    }
+  }, [confirmDelete, conversationId, updateTurnMap]);
 
   const handleEditSave = useCallback(
     async (messageId, content) => {
@@ -536,6 +547,40 @@ export default function App() {
           onNewChat={handleNewChat}
           onClose={() => setDrawerOpen(false)}
         />
+
+        {confirmDelete && (
+          <div
+            className="confirm-overlay"
+            onClick={() => setConfirmDelete(null)}
+          >
+            <div
+              className="confirm-box"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+            >
+              <div className="confirm-text">
+                {confirmDelete.title
+                  ? `Удалить диалог «${confirmDelete.title}»?`
+                  : "Удалить этот диалог?"}
+              </div>
+              <div className="confirm-actions">
+                <button
+                  className="confirm-cancel"
+                  onClick={() => setConfirmDelete(null)}
+                >
+                  Отмена
+                </button>
+                <button
+                  className="confirm-ok"
+                  onClick={confirmDeleteConversation}
+                >
+                  Удалить
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {!introDone && <Intro onDone={() => setIntroDone(true)} />}
       </>

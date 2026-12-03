@@ -944,6 +944,59 @@ button {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   color: var(--text);
 }
+/* Подтверждение удаления диалога: свой модал вместо системного confirm
+   (тот показывает в заголовке адрес сайта, а не название диалога). */
+.confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.confirm-box {
+  width: 100%;
+  max-width: 340px;
+  background: #141a2c;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 18px;
+  box-shadow: 0 14px 44px rgba(0, 0, 0, 0.5);
+}
+.confirm-text {
+  font-size: 15px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+}
+.confirm-cancel {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 12px;
+  padding: 9px 16px;
+  font-size: 14px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.confirm-ok {
+  border: none;
+  background: var(--danger);
+  color: #fff;
+  border-radius: 12px;
+  padding: 9px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
 .composer textarea {
   flex: 1;
   border: none;
