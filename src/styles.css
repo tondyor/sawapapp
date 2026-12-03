@@ -812,7 +812,7 @@ button {
   height: 42px;
   border: none;
   background: transparent;
-  color: var(--accent);
+  color: var(--text); /* белый, как «+» */
   font-family: inherit;
   font-size: 17px;
   font-weight: 800;
@@ -823,6 +823,7 @@ button {
   cursor: pointer;
   flex: 0 0 auto;
   margin-bottom: 1px;
+  margin-right: -4px; /* добирают gap композера: «S» впритык к «+» */
   padding: 0;
 }
 .composer.open .model-btn {
