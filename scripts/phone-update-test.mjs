@@ -19,6 +19,7 @@ import {
   agentUrlForSha,
   applyAgentUpdate,
   authorizeRequest,
+  bashrcGuard,
   bootScript,
   buildNvidiaBody,
   compareAgentVersions,
@@ -650,6 +651,31 @@ test("installScripts создаёт супервизор и boot-скрипт с
   } finally {
     rmSync(dirOf(home), { recursive: true, force: true });
   }
+});
+
+test("installScripts добавляет страж в .bashrc ровно один раз", () => {
+  const home = tmpDir();
+  try {
+    const rc = path.join(home, ".bashrc");
+    writeFileSync(rc, "# мой профиль\n");
+    installScripts(home);
+    installScripts(home); // повторный запуск не должен дублировать
+    const src = readFileSync(rc, "utf8");
+    const hits = (src.match(/SAWAP: agent auto-start/g) || []).length;
+    assert.equal(hits, 1, "страж должен быть один");
+    assert.ok(src.startsWith("# мой профиль"), "существующее содержимое сохранено");
+    assert.ok(src.includes("pgrep -f"), src);
+    assert.ok(src.includes("run.sh"), src);
+  } finally {
+    rmSync(dirOf(home), { recursive: true, force: true });
+  }
+});
+
+test("bashrcGuard поднимает агента, только если он не запущен", () => {
+  const src = bashrcGuard();
+  assert.ok(src.includes("pgrep -f"), src);
+  assert.ok(src.includes("nohup"), src);
+  assert.ok(src.includes("run.sh"), src);
 });
 
 function dirOf(p) {

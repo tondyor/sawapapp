@@ -70,6 +70,7 @@ export async function startTurn({
   tgUser,
   text,
   conversationId,
+  attachments = null,
   fromMessageId,
   turnId: requestedTurnId,
 }) {
@@ -101,7 +102,7 @@ export async function startTurn({
     history = await getHistory(conv.id, tgUser.id);
     question = String(msg.content ?? "").trim();
   } else {
-    if (!text || !String(text).trim()) {
+    if ((!text || !String(text).trim()) && !(Array.isArray(attachments) && attachments.length)) {
       const e = new Error("Пустое сообщение");
       e.code = "EMPTY_MESSAGE";
       throw e;
@@ -117,12 +118,13 @@ export async function startTurn({
       tgUser,
       text,
       conversationId,
+      attachments,
       reuseLastUser: true,
       forceNewConversation: !conversationId,
     });
     conv = prepared.conv;
     history = prepared.history;
-    question = String(text).trim();
+    question = String(text).trim() || "(вложение)";
   }
   const turnId = sanitizeTurnId(requestedTurnId) ?? genTurnId();
   const [row] = await db
@@ -188,8 +190,12 @@ async function stepTurn(turn) {
         await sendTaskAsync(r.next);
       } catch (_) {}
     } else if (r?.done && r?.failed && fresh && !TERMINAL.includes(fresh.status)) {
-      await closeError(turn, "ход завершён без результата");
-      return { ...base, status: "error", error: "ход завершён без результата" };
+      await closeError(turn, "Ответ не получен. Попробуйте отправить сообщение ещё раз.");
+      return {
+        ...base,
+        status: "error",
+        error: "Ответ не получен. Попробуйте отправить сообщение ещё раз.",
+      };
     }
     if (fresh && TERMINAL.includes(fresh.status)) {
       const out = { ...base, status: fresh.status };
@@ -239,15 +245,26 @@ async function stepTurn(turn) {
       if (Number(ctx.resent ?? 0) >= 6) {
         await closeError(
           turn,
-          "модель недоступна: задание не выполнено после 7 попыток",
+          "Сервер сейчас недоступен. Попробуйте отправить сообщение ещё раз немного позже.",
         );
-        return { ...base, status: "error", error: "модель недоступна" };
+        return {
+          ...base,
+          status: "error",
+          error: "Сервер сейчас недоступен. Попробуйте отправить сообщение ещё раз немного позже.",
+        };
       }
       const payload = await resendStalled({ turnId: tid, tgId });
       if (payload) {
         try {
           await sendTaskAsync(payload);
-        } catch (_) {}
+        } catch (e) {
+          return {
+            ...base,
+            status: turn.status,
+            waiting: true,
+            relayError: String(e?.message ?? e).slice(0, 200),
+          };
+        }
       }
     }
     return { ...base, status: turn.status, waiting: true };

@@ -56,7 +56,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v9";
+export const AGENT_VERSION = "sawap-agent-v10";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -148,6 +148,18 @@ export function bootScript() {
 termux-wake-lock 2>/dev/null || true
 exec "$HOME/.sawap/run.sh"
 `;
+}
+
+// Страж в ~/.bashrc: Termux открыли — агента нет — поднимаем. Так Android,
+// убивший Termux, перестаёт означать ручную работу: любое открытие Termux
+// оживляет сервер.
+export function bashrcGuard() {
+  return [
+    "# SAWAP: agent auto-start",
+    'if ! pgrep -f "sawap/agent.mjs" >/dev/null 2>&1; then',
+    '  nohup "$HOME/.sawap/run.sh" >/dev/null 2>&1 &',
+    "fi",
+  ].join("\n");
 }
 
 function defaultNodeCheck(filePath) {
@@ -331,6 +343,16 @@ export function installScripts(home, port = 8787) {
   const boot = path.join(bootDir, "sawap.sh");
   writeFileAtomic(run, supervisorScript(port), 0o700);
   writeFileAtomic(boot, bootScript(), 0o700);
+  // Страж автозапуска в ~/.bashrc: идемпотентно, по маркеру.
+  try {
+    const rc = path.join(home, ".bashrc");
+    const guard = bashrcGuard();
+    const current = existsSync(rc) ? readFileSync(rc, "utf8") : "";
+    if (!current.includes("# SAWAP: agent auto-start")) {
+      const next = (current ? current.replace(/\s*$/, "\n") + "\n" : "") + guard + "\n";
+      writeFileSync(rc, next);
+    }
+  } catch (_) {}
   return { run, boot };
 }
 

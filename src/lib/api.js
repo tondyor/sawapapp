@@ -4,11 +4,11 @@ export async function fetchHistory(conversationId = null) {
   return callEndpoint("getHistory", { conversationId });
 }
 
-export async function startTurn({ text, conversationId }) {
+export async function startTurn({ text, conversationId, attachments = null }) {
   return callEndpoint(
     "startTurn",
-    { text, conversationId },
-    { timeoutMs: 45e3 },
+    { text, conversationId, attachments },
+    { timeoutMs: 6e4 },
   );
 }
 

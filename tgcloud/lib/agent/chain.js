@@ -72,8 +72,15 @@ async function chatTask(ctx) {
   const { conv, history } = ctx;
   const model = await getChatModel();
   const reasoningEffort = await getThinkingEffort();
+  // Вложения лежат в meta последнего user-сообщения (кладёт их startTurn).
+  const lastUser = [...(history ?? [])].reverse().find((m) => m.role === "user");
+  const attachments =
+    Array.isArray(lastUser?.meta?.attachments) && lastUser.meta.attachments.length
+      ? lastUser.meta.attachments
+      : null;
   const messages = await buildLlmMessages(history, {
     checkpoint: conv?.checkpoint ?? null,
+    attachments,
   });
   return {
     kind: "chat",

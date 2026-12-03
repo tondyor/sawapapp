@@ -191,7 +191,7 @@ export async function getHistory(convId, tgId, limit = MAX_HISTORY_MESSAGES) {
   return rows.reverse();
 }
 
-export function buildLlmMessages(history, { checkpoint = null } = {}) {
+export function buildLlmMessages(history, { checkpoint = null, attachments = null } = {}) {
   const out = [{ role: "system", content: SYSTEM_PROMPT }];
   if (checkpoint)
     out.push({
@@ -202,6 +202,30 @@ export function buildLlmMessages(history, { checkpoint = null } = {}) {
     if (m.role !== "user" && m.role !== "assistant") continue;
     out.push({ role: m.role, content: m.content ?? "" });
   }
+  // Вложения текущего вопроса идут последнему user-сообщению: картинки —
+  // как vision-части (data URL webp), текстовые файлы — текстом, остальные —
+  // упоминанием имени и типа (модель читает только текст и картинки).
+  const list = Array.isArray(attachments) ? attachments : [];
+  const last = out[out.length - 1];
+  if (list.length && last && last.role === "user") {
+    const parts = [{ type: "text", text: String(last.content ?? "") }];
+    for (const a of list) {
+      if (a?.kind === "image" && typeof a?.dataUrl === "string" && a.dataUrl.startsWith("data:image/")) {
+        parts.push({ type: "image_url", image_url: { url: a.dataUrl } });
+      } else if (a?.kind === "file" && typeof a?.text === "string" && a.text.trim()) {
+        parts.push({
+          type: "text",
+          text: `\n\n[Файл: ${a.name ?? "без имени"}]\n${a.text.slice(0, 100e3)}`,
+        });
+      } else {
+        parts.push({
+          type: "text",
+          text: `\n\n[Вложение: ${a?.name ?? "файл"} (${a?.mime ?? "тип неизвестен"})]`,
+        });
+      }
+    }
+    last.content = parts;
+  }
   return out;
 }
 
@@ -209,11 +233,13 @@ export async function prepareTurn({
   tgUser,
   text,
   conversationId,
+  attachments = null,
   reuseLastUser = false,
   forceNewConversation = false,
 }) {
   const clean = String(text ?? "").trim();
-  if (!clean) throw new Error("Пустое сообщение");
+  if (!clean && !(Array.isArray(attachments) && attachments.length))
+    throw new Error("Пустое сообщение");
   if (clean.length > MAX_MESSAGE_CHARS) {
     throw new Error(
       `Сообщение слишком длинное (максимум ${MAX_MESSAGE_CHARS} символов)`,
@@ -241,7 +267,8 @@ export async function prepareTurn({
   const fresh = last && last.role === "user" && Date.now() - ts < 5 * 60 * 1e3;
   const sameText = String(last?.content ?? "").trim() === contentForDb;
   if (!(reuseLastUser && fresh && sameText)) {
-    await appendMessage(conv, "user", contentForDb);
+    const meta = Array.isArray(attachments) && attachments.length ? { attachments } : null;
+    await appendMessage(conv, "user", contentForDb, meta);
     history = await getHistory(conv.id, userRow.tgId);
   }
   const compacted = await compactIfNeeded(conv);

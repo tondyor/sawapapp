@@ -41,9 +41,13 @@ export default function App() {
   const [conversations, setConversations] = useState([]);
   const [editingId, setEditingId] = useState(null);
   const [editContent, setEditContent] = useState("");
+  // Доставка ответа временно не идёт: сервер не может достучаться до
+  // исполнителя. Показываем спокойный статус вместо немых точек.
+  const [serverBusy, setServerBusy] = useState(false);
   const lastSent = useRef(null);
   const turnMapRef = useRef({});
   const convIdRef = useRef(null);
+  const relayFails = useRef(0);
 
   useEffect(() => {
     initTelegram();
@@ -95,6 +99,12 @@ export default function App() {
           const res = await apiSweepTurns();
           if (!alive) break;
           const list = Array.isArray(res?.turns) ? res.turns : [];
+          // Доставка ходов временно не идёт: считаем подряд идущие сбои;
+          // после пяти показываем спокойный статус вместо немых точек.
+          const anyRelayError = list.some((t) => t.relayError);
+          relayFails.current = anyRelayError ? relayFails.current + 1 : 0;
+          const busy = relayFails.current >= 5;
+          setServerBusy((prev) => (prev === busy ? prev : busy));
           for (const t of list) {
             const cidKey = String(t.conversationId);
             const current = turnMapRef.current[cidKey];
@@ -168,7 +178,7 @@ export default function App() {
   }, [updateTurnMap, refreshConversations]);
 
   const handleSend = useCallback(
-    async (text) => {
+    async (text, attachments = null) => {
       const key = String(conversationId ?? "new");
       if (turnMapRef.current[key]) return; // этот чат уже считает
       lastSent.current = { text, conversationId };
@@ -178,6 +188,7 @@ export default function App() {
           id: `tmp-${Date.now()}`,
           role: "user",
           content: text,
+          meta: attachments?.length ? { attachments } : null,
         },
       ]);
       setError(null);
@@ -187,11 +198,12 @@ export default function App() {
           turnId: null,
           status: "generating",
           answerText: "",
+          thinking: "",
           startedAt: Date.now(),
         },
       }));
       try {
-        const st = await apiStartTurn({ text, conversationId });
+        const st = await apiStartTurn({ text, conversationId, attachments });
         updateTurnMap((m) => {
           const e = m[key] ?? {
             turnId: null,
@@ -476,6 +488,7 @@ export default function App() {
             onNotice={setNotice}
             liveTurn={openTurn}
             onStopTurn={handleStopTurn}
+            serverBusy={serverBusy}
           />
         )}
 

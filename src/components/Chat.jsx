@@ -9,6 +9,7 @@ import {
 } from "./icons.jsx";
 import { markdownToHtml } from "../lib/format.js";
 import { haptic } from "../lib/tg.js";
+import { MAX_ATTACHMENTS, toAttachment } from "../lib/attach.js";
 
 const ACCENT = "#7C8CF8";
 
@@ -17,6 +18,33 @@ const SUGGESTIONS = [
   "Помоги составить план на день",
   "Объясни квантовую запутанность просто",
 ];
+
+function Attachments({ items }) {
+  if (!items?.length) return null;
+  return (
+    <div className="attach-row">
+      {items.map((a, i) =>
+        a.kind === "image" && a.dataUrl ? (
+          <img
+            key={i}
+            className="attach-img"
+            src={a.dataUrl}
+            alt={a.name ?? "изображение"}
+          />
+        ) : (
+          <div key={i} className="attach-file">
+            <span className="attach-file-name">{a.name ?? "файл"}</span>
+            {a.size ? (
+              <span className="attach-file-size">
+                {(a.size / 1024).toFixed(0)} КБ
+              </span>
+            ) : null}
+          </div>
+        ),
+      )}
+    </div>
+  );
+}
 
 function Message({
   m,
@@ -54,6 +82,7 @@ function Message({
       </div>
     );
   }
+  const atts = Array.isArray(m.meta?.attachments) ? m.meta.attachments : null;
   return (
     <div className={`row ${isUser ? "user" : "bot"}`}>
       {!isUser && (
@@ -62,6 +91,7 @@ function Message({
         </div>
       )}
       <div className="bubble-wrap">
+        <Attachments items={atts} />
         {isUser ? (
           <div className="bubble user">{m.content}</div>
         ) : (
@@ -143,13 +173,20 @@ export default function Chat({
   onNotice,
   liveTurn,
   onStopTurn,
+  serverBusy,
 }) {
   const [text, setText] = useState("");
+  const [pending, setPending] = useState([]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [attachBusy, setAttachBusy] = useState(false);
   const taRef = useRef(null);
   const endRef = useRef(null);
+  const photoInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
+  const fileInputRef = useRef(null);
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages.length, sending, liveTurn?.answerText]);
+  }, [messages.length, sending, liveTurn?.answerText, liveTurn?.thinking]);
   const autosize = () => {
     const ta = taRef.current;
     if (!ta) return;
@@ -158,11 +195,35 @@ export default function Chat({
   };
   const submit = () => {
     const t = text.trim();
-    if (!t || sending) return;
+    if ((!t && !pending.length) || sending) return;
     haptic();
     setText("");
+    const atts = pending;
+    setPending([]);
+    setMenuOpen(false);
     requestAnimationFrame(autosize);
-    onSend(t);
+    onSend(t, atts.length ? atts : null);
+  };
+  const addFiles = async (fileList) => {
+    setMenuOpen(false);
+    const files = Array.from(fileList ?? []);
+    if (!files.length) return;
+    setAttachBusy(true);
+    try {
+      const next = [];
+      for (const f of files) {
+        if (pending.length + next.length >= MAX_ATTACHMENTS) break;
+        next.push(await toAttachment(f));
+      }
+      if (next.length) {
+        haptic();
+        setPending((p) => [...p, ...next].slice(0, MAX_ATTACHMENTS));
+      }
+    } catch (_) {
+      onNotice?.("Не удалось прикрепить: файл слишком большой");
+    } finally {
+      setAttachBusy(false);
+    }
   };
   const isEmpty = messages.length === 0 && !sending;
   const liveText = liveTurn?.answerText ?? "";
@@ -224,22 +285,20 @@ export default function Chat({
                   className="bubble bot md"
                   dangerouslySetInnerHTML={{ __html: markdownToHtml(liveText) }}
                 />
+              ) : serverBusy ? (
+                <div className="bubble bot server-busy">
+                  Сервер сейчас недоступен. Продолжим диалог немного позже.
+                </div>
               ) : (
                 <div className="bubble bot typing-bubble">
                   <TypingDots color={ACCENT} />
                 </div>
               )}
-              {onStopTurn && liveTurn?.turnId && (
-                <button
-                  className="stop-turn"
-                  onClick={() => {
-                    haptic();
-                    onStopTurn();
-                  }}
-                >
-                  ⏹ Остановить
-                </button>
-              )}
+              {serverBusy && liveText ? (
+                <div className="server-busy-line">
+                  Сервер сейчас недоступен. Продолжим диалог немного позже.
+                </div>
+              ) : null}
             </div>
           </div>
         )}
@@ -257,7 +316,65 @@ export default function Chat({
       </div>
 
       <div className="composer-stack" style={{ "--accent": ACCENT }}>
+        {pending.length > 0 && (
+          <div className="pending-row">
+            {pending.map((a, i) => (
+              <div key={i} className="pending-chip">
+                {a.kind === "image" && a.dataUrl ? (
+                  <img src={a.dataUrl} alt="" className="pending-thumb" />
+                ) : (
+                  <span className="pending-file">{a.name ?? "файл"}</span>
+                )}
+                <button
+                  className="pending-x"
+                  onClick={() => setPending((p) => p.filter((_, j) => j !== i))}
+                  aria-label="Убрать вложение"
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="composer">
+          <div className="attach-wrap">
+            <button
+              className="plus"
+              onClick={() => setMenuOpen((v) => !v)}
+              disabled={sending || attachBusy}
+              aria-label="Прикрепить"
+            >
+              +
+            </button>
+            {menuOpen && (
+              <div className="attach-menu">
+                <button
+                  onClick={() => {
+                    setMenuOpen(false);
+                    photoInputRef.current?.click();
+                  }}
+                >
+                  Фото с устройства
+                </button>
+                <button
+                  onClick={() => {
+                    setMenuOpen(false);
+                    cameraInputRef.current?.click();
+                  }}
+                >
+                  Сделать фото
+                </button>
+                <button
+                  onClick={() => {
+                    setMenuOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                >
+                  Файл
+                </button>
+              </div>
+            )}
+          </div>
           <textarea
             ref={taRef}
             value={text}
@@ -278,15 +395,61 @@ export default function Chat({
               }
             }}
           />
-          <button
-            className="send"
-            onClick={submit}
-            disabled={!text.trim() || sending}
-            aria-label="Отправить"
-          >
-            <IconSend size={20} />
-          </button>
+          {sending ? (
+            <button
+              className="stop-send"
+              onClick={() => {
+                haptic();
+                onStopTurn?.();
+              }}
+              disabled={!liveTurn?.turnId}
+              aria-label="Остановить"
+            >
+              <span className="stop-square" />
+            </button>
+          ) : (
+            <button
+              className="send"
+              onClick={submit}
+              disabled={!text.trim() && !pending.length}
+              aria-label="Отправить"
+            >
+              <IconSend size={20} />
+            </button>
+          )}
         </div>
+        <input
+          ref={photoInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          hidden
+          onChange={(e) => {
+            addFiles(e.target.files);
+            e.target.value = "";
+          }}
+        />
+        <input
+          ref={cameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          hidden
+          onChange={(e) => {
+            addFiles(e.target.files);
+            e.target.value = "";
+          }}
+        />
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            addFiles(e.target.files);
+            e.target.value = "";
+          }}
+        />
       </div>
     </>
   );
