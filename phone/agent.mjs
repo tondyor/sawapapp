@@ -164,8 +164,7 @@ export async function applyAgentUpdate({
   blockedVersions = [],
   fetchImpl = fetch,
   checkImpl = defaultNodeCheck,
-}) {
-  const s = String(sha ?? "");
+}) {  const s = String(sha ?? "");
   const v = String(version ?? "");
   if (!/^[0-9a-f]{7,40}$/.test(s)) return { status: "rejected_invalid", detail: "bad_sha" };
   if (!/^sawap-agent-v\d+$/.test(v)) return { status: "rejected_invalid", detail: "bad_version" };
@@ -205,10 +204,78 @@ export async function applyAgentUpdate({
   }
 }
 
+// --- приём команды обновления от сервера ---
+
+// Сервер ходит на телефон с X-SAWAP-KEY: подходит и BOT_TOKEN (cfg.key),
+// и платформенный токен (cfg.manageToken) — отдельного секрета не нужно.
+export function authorizeRequest(headers, cfgLike) {
+  const got = String(headers?.["x-sawap-key"] ?? headers?.["x-swap-key"] ?? "");
+  if (!got) return false;
+  return got === cfgLike?.key || got === cfgLike?.manageToken;
+}
+
+export async function handleUpdateCommand(body, deps) {
+  const sha = String(body?.sha ?? "");
+  const version = String(body?.version ?? "");
+  if (!/^[0-9a-f]{7,40}$/.test(sha) || !/^sawap-agent-v\d+$/.test(version)) {
+    return { status: "rejected_invalid", detail: "bad_request" };
+  }
+  const res = await deps.apply({
+    sha,
+    version,
+    currentVersion: deps.currentVersion,
+    agentPath: deps.agentPath,
+    failedPath: deps.failedPath,
+  });
+  if (!res || res.status !== "applied") {
+    return { status: res?.status ?? "error", restart: false };
+  }
+  const busy = deps.isBusy ? Boolean(deps.isBusy()) : false;
+  if (busy) {
+    if (deps.deferRestart) deps.deferRestart();
+    return { status: "applied", deferred: true, restart: false };
+  }
+  if (deps.requestRestart) deps.requestRestart();
+  return { status: "applied", deferred: false, restart: true };
+}
+
+// Подхват релиза из ответа heartbeat: сервер отдаёт объявленную версию.
+export async function maybeApplyRelease(release, deps) {
+  const sha = String(release?.sha ?? "");
+  const version = String(release?.version ?? "");
+  if (!sha || !version) return { status: "none" };
+  if (compareAgentVersions(version, String(deps.currentVersion ?? "")) <= 0) {
+    return { status: "none" };
+  }
+  return handleUpdateCommand({ sha, version }, deps);
+}
+
+// --- служебные скрипты телефона ---
+
+function writeFileAtomic(filePath, content, mode) {
+  const tmp = `${filePath}.tmp`;
+  writeFileSync(tmp, content);
+  try { chmodSync(tmp, mode); } catch (_) {}
+  replaceFile(tmp, filePath);
+}
+
+export function installScripts(home) {
+  const sawapDir = path.join(home, ".sawap");
+  const bootDir = path.join(home, ".termux", "boot");
+  mkdirSync(sawapDir, { recursive: true });
+  mkdirSync(bootDir, { recursive: true });
+  const run = path.join(sawapDir, "run.sh");
+  const boot = path.join(bootDir, "sawap.sh");
+  writeFileAtomic(run, supervisorScript(), 0o700);
+  writeFileAtomic(boot, bootScript(), 0o700);
+  return { run, boot };
+}
+
 // Модуль саморегистрации (manage/run): адрес телефона в settings.
 const REGISTER_MODULE = [
   'import { db } from "sdk";',
   'import { table, text, integer, sql } from "sdk/db";',
+  'import { eq } from "sdk/db";',
   'const settings = table("settings", {',
   '  key: text("key").primaryKey(),',
   '  value: text("value").notNull(),',
@@ -224,7 +291,13 @@ const REGISTER_MODULE = [
   '  const seen = String(Date.now());',
   '  await db.insert(settings).values({ key: "RELAY_LAST_SEEN", value: seen })',
   '    .onConflictDoUpdate({ target: settings.key, set: { value: seen, updatedAt: now } }).run();',
-  "  return { ok: true };",
+  '  const shaRow = await db.select().from(settings).where(eq(settings.key, "PHONE_AGENT_SHA")).get();',
+  '  const verRow = await db.select().from(settings).where(eq(settings.key, "PHONE_AGENT_VERSION")).get();',
+  "  return {",
+  "    ok: true,",
+  "    agentSha: shaRow?.value ?? null,",
+  "    agentVersion: verRow?.value ?? null,",
+  "  };",
   "}",
 ].join("\n");
 
@@ -309,6 +382,37 @@ async function manageRun(moduleName, moduleSrc, args) {
 }
 
 const state = { tunnelUrl: null, registering: false };
+const AGENT_PATH = `${HOME}/.sawap/agent.mjs`;
+const FAILED_PATH = `${HOME}/.sawap/agent.failed`;
+let cfProc = null;
+let pendingRestart = false;
+
+function shutdown() {
+  try { cfProc?.kill("SIGKILL"); } catch (_) {}
+}
+
+// Перезапуск агента: сначала гасим туннель, потом выходим — супервизор
+// поднимет новую версию файла.
+function scheduleExit(delay = 300) {
+  setTimeout(() => {
+    shutdown();
+    process.exit(0);
+  }, delay);
+}
+
+function updateDeps() {
+  return {
+    currentVersion: AGENT_VERSION,
+    agentPath: AGENT_PATH,
+    failedPath: FAILED_PATH,
+    apply: (args) => applyAgentUpdate(args),
+    isBusy: () => controllers.size > 0,
+    requestRestart: () => scheduleExit(),
+    deferRestart: () => {
+      pendingRestart = true;
+    },
+  };
+}
 
 async function register(url) {
   if (state.registering) return;
@@ -334,6 +438,7 @@ function startTunnel() {
     ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${port()}`],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
+  cfProc = cf;
   const scan = (d) => {
     const s = String(d);
     const m = s.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
@@ -513,6 +618,11 @@ async function runTask(task) {
     await ingest(task, { done: true, result: null, error: String(e?.message ?? e).slice(0, 300) });
   } finally {
     if (task.turnId && controllers.get(task.turnId) === ac) controllers.delete(task.turnId);
+    // Обновление было отложено из-за идущей генерации — теперь можно перезапускаться.
+    if (pendingRestart && controllers.size === 0) {
+      pendingRestart = false;
+      scheduleExit(200);
+    }
   }
 }
 
@@ -522,6 +632,28 @@ function createAgentServer() {
     if (req.method === "GET" && req.url === "/health") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, v: AGENT_VERSION, tunnel: state.tunnelUrl }));
+      return;
+    }
+    if (req.method === "POST" && req.url.startsWith("/update")) {
+      // Сервер объявляет новый релиз телефона: скачать, проверить, заменить.
+      if (!authorizeRequest(req.headers, cfg)) {
+        log("update: 401 (неверный ключ)");
+        res.writeHead(401);
+        res.end("unauthorized");
+        return;
+      }
+      let body;
+      try {
+        body = JSON.parse((await readBody(req)).toString("utf8"));
+      } catch (_) {
+        res.writeHead(400);
+        res.end("bad json");
+        return;
+      }
+      const result = await handleUpdateCommand(body, updateDeps());
+      log("update:", JSON.stringify(result));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: result.status === "applied", status: result.status }));
       return;
     }
     if (req.method === "POST" && req.url.startsWith("/cancel")) {
@@ -633,19 +765,43 @@ function isDirectRun() {
 }
 
 function main() {
+  // Режим установщика: только служебные скрипты, конфиг не нужен.
+  if (process.argv.includes("--install")) {
+    const paths = installScripts(HOME);
+    log("установлены служебные скрипты:", paths.run, paths.boot);
+    process.exit(0);
+  }
+
   loadConfig();
   log("СТАРТ", AGENT_VERSION);
+
+  // Скрипты супервизора всегда соответствуют коду агента.
+  try {
+    const paths = installScripts(HOME);
+    log("scripts:", paths.run, paths.boot);
+  } catch (e) {
+    log("install scripts error:", String(e?.message ?? e).slice(0, 120));
+  }
 
   createAgentServer().listen(port(), "127.0.0.1", () => {
     log("agent listening on 127.0.0.1:" + port());
     startTunnel();
   });
 
-  setInterval(() => {
-    manageRun("endpoints/phoneRegister", REGISTER_MODULE, { heartbeat: true }).catch((e) =>
-      log("heartbeat error:", String(e?.message ?? e).slice(0, 120)),
-    );
-  }, 60000).unref();
+  // Heartbeat: сервер заодно отдаёт объявленный релиз телефона.
+  const checkRelease = () => {
+    manageRun("endpoints/phoneRegister", REGISTER_MODULE, { heartbeat: true })
+      .then(async (r) => {
+        const applied = await maybeApplyRelease(
+          { sha: r?.agentSha, version: r?.agentVersion },
+          updateDeps(),
+        );
+        if (applied.status !== "none") log("release check:", JSON.stringify(applied));
+      })
+      .catch((e) => log("heartbeat error:", String(e?.message ?? e).slice(0, 120)));
+  };
+  setTimeout(checkRelease, 3000).unref();
+  setInterval(checkRelease, 60000).unref();
 
   process.on("uncaughtException", (e) =>
     log("uncaughtException:", String(e?.stack ?? e).slice(0, 400)),
@@ -653,6 +809,9 @@ function main() {
   process.on("unhandledRejection", (e) =>
     log("unhandledRejection:", String(e?.stack ?? e).slice(0, 400)),
   );
+  process.on("exit", () => {
+    shutdown();
+  });
 }
 
 if (isDirectRun()) main();

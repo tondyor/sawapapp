@@ -15,8 +15,12 @@ import {
   AGENT_VERSION,
   agentUrlForSha,
   applyAgentUpdate,
+  authorizeRequest,
   bootScript,
   compareAgentVersions,
+  handleUpdateCommand,
+  installScripts,
+  maybeApplyRelease,
   parseAgentVersion,
   supervisorScript,
 } from "../phone/agent.mjs";
@@ -280,6 +284,123 @@ test("applyAgentUpdate: сетевая ошибка — error, файл не т�
 test("AGENT_VERSION агента соответствует формату", () => {
   assert.match(AGENT_VERSION, /^sawap-agent-v\d+$/);
 });
+
+// --- аутентификация команд сервера ---
+
+test("authorizeRequest принимает и cfg.key, и cfg.manageToken", () => {
+  const cfgLike = { key: "BOT_TOKEN", manageToken: "PLATFORM_TOKEN" };
+  assert.equal(authorizeRequest({ "x-sawap-key": "BOT_TOKEN" }, cfgLike), true);
+  assert.equal(authorizeRequest({ "x-sawap-key": "PLATFORM_TOKEN" }, cfgLike), true);
+  assert.equal(authorizeRequest({ "x-swap-key": "BOT_TOKEN" }, cfgLike), true);
+});
+
+test("authorizeRequest отклоняет чужой и пустой ключ", () => {
+  const cfgLike = { key: "BOT_TOKEN", manageToken: "PLATFORM_TOKEN" };
+  assert.equal(authorizeRequest({ "x-sawap-key": "ЧУЖОЙ" }, cfgLike), false);
+  assert.equal(authorizeRequest({}, cfgLike), false);
+});
+
+// --- команда обновления ---
+
+function updateDeps(over = {}) {
+  const calls = { apply: [], restart: 0, defer: 0 };
+  const deps = {
+    calls,
+    currentVersion: "sawap-agent-v4",
+    agentPath: "unused",
+    failedPath: "unused",
+    apply: async (args) => {
+      calls.apply.push(args);
+      return { status: "applied" };
+    },
+    isBusy: () => false,
+    requestRestart: () => {
+      calls.restart += 1;
+    },
+    deferRestart: () => {
+      calls.defer += 1;
+    },
+    ...over,
+  };
+  return deps;
+}
+
+test("handleUpdateCommand: битый sha отвергается, перезапуск не запрашивается", async () => {
+  const deps = updateDeps();
+  const res = await handleUpdateCommand({ sha: "не-sha", version: "sawap-agent-v5" }, deps);
+  assert.equal(res.status, "rejected_invalid");
+  assert.equal(deps.calls.apply.length, 0);
+  assert.equal(deps.calls.restart, 0);
+});
+
+test("handleUpdateCommand: успешное обновление просит перезапуск", async () => {
+  const deps = updateDeps();
+  const res = await handleUpdateCommand({ sha: "abc1234", version: "sawap-agent-v5" }, deps);
+  assert.equal(res.status, "applied");
+  assert.equal(deps.calls.apply.length, 1);
+  assert.equal(deps.calls.apply[0].sha, "abc1234");
+  assert.equal(deps.calls.apply[0].version, "sawap-agent-v5");
+  assert.equal(deps.calls.restart, 1);
+  assert.equal(deps.calls.defer, 0);
+});
+
+test("handleUpdateCommand: во время генерации перезапуск откладывается", async () => {
+  const deps = updateDeps({ isBusy: () => true });
+  const res = await handleUpdateCommand({ sha: "abc1234", version: "sawap-agent-v5" }, deps);
+  assert.equal(res.status, "applied");
+  assert.equal(res.deferred, true);
+  assert.equal(deps.calls.restart, 0);
+  assert.equal(deps.calls.defer, 1);
+});
+
+test("handleUpdateCommand: без изменений перезапуск не запрашивается", async () => {
+  const deps = updateDeps({ apply: async () => ({ status: "no_change" }) });
+  const res = await handleUpdateCommand({ sha: "abc1234", version: "sawap-agent-v5" }, deps);
+  assert.equal(res.status, "no_change");
+  assert.equal(deps.calls.restart, 0);
+});
+
+// --- подхват релиза из heartbeat-ответа ---
+
+test("maybeApplyRelease: релиз новее текущей версии применяется", async () => {
+  const deps = updateDeps();
+  const res = await maybeApplyRelease({ sha: "abc1234", version: "sawap-agent-v5" }, deps);
+  assert.equal(res.status, "applied");
+  assert.equal(deps.calls.apply.length, 1);
+  assert.equal(deps.calls.apply[0].version, "sawap-agent-v5");
+});
+
+test("maybeApplyRelease: релиз той же или старой версии игнорируется", async () => {
+  const deps = updateDeps();
+  const same = await maybeApplyRelease({ sha: "abc1234", version: "sawap-agent-v4" }, deps);
+  const older = await maybeApplyRelease({ sha: "abc1234", version: "sawap-agent-v3" }, deps);
+  const empty = await maybeApplyRelease({}, deps);
+  assert.equal(same.status, "none");
+  assert.equal(older.status, "none");
+  assert.equal(empty.status, "none");
+  assert.equal(deps.calls.apply.length, 0);
+});
+
+// --- установка служебных скриптов ---
+
+test("installScripts создаёт супервизор и boot-скрипт с точным содержимым", () => {
+  const home = tmpDir();
+  try {
+    const res = installScripts(home);
+    assert.equal(readFileSync(res.run, "utf8"), supervisorScript());
+    assert.equal(readFileSync(res.boot, "utf8"), bootScript());
+    assert.ok(res.run.endsWith(path.join(".sawap", "run.sh")), res.run);
+    assert.ok(res.boot.endsWith(path.join(".termux", "boot", "sawap.sh")), res.boot);
+    const leftovers = existsSync(path.join(home, ".sawap", "run.sh.tmp"));
+    assert.equal(leftovers, false);
+  } finally {
+    rmSync(dirOf(home), { recursive: true, force: true });
+  }
+});
+
+function dirOf(p) {
+  return p;
+}
 
 // --- прогон ---
 
