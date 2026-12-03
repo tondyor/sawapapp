@@ -51,6 +51,9 @@ export default async function (input, ctx) {
       text,
       conversationId: input?.conversationId,
       attachments,
+      // Выбор из значка «S»: валидацию делает resolveSelection (turn.js).
+      model: typeof input?.model === "string" ? input.model.slice(0, 120) : undefined,
+      effort: typeof input?.effort === "string" ? input.effort.slice(0, 20) : undefined,
     });
   } catch (e) {
     const m = String(e?.message ?? e);

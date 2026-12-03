@@ -4,7 +4,7 @@
 import { db } from "sdk";
 import { eq } from "sdk/db";
 import { settings } from "../schema.js";
-import { DEFAULT_MODEL, THINKING_EFFORT } from "./config.js";
+import { DEFAULT_MODEL, THINKING_EFFORT, MODEL_OPTIONS } from "./config.js";
 import { relayJson } from "./relay.js";
 
 export async function getSettingOr(key, fallback) {
@@ -29,6 +29,45 @@ export function getChatModel() {
 // Бюджет размышлений (переопределяется настройкой THINKING_EFFORT).
 export function getThinkingEffort() {
   return getSettingOr("THINKING_EFFORT", THINKING_EFFORT);
+}
+
+// Список моделей для Mini App (значок «S»): id, названия, уровни.
+export function getModelOptions() {
+  return {
+    models: MODEL_OPTIONS.map(({ id, title, short, efforts, defaultEffort }) => ({
+      id,
+      title,
+      short,
+      efforts,
+      defaultEffort,
+    })),
+  };
+}
+
+// Выбор хода: пара (model, effort) от клиента. Валидируется по MODEL_OPTIONS —
+// произвольные id к телефону не уходят. Пусто/неверно — глобальные настройки
+// (как до появления выбора модели), уровень приводится к набору модели.
+export async function resolveSelection({ model, effort } = {}) {
+  const option = MODEL_OPTIONS.find(
+    (m) => m.id === String(model ?? "").trim(),
+  );
+  const eff = String(effort ?? "").trim();
+  if (option) {
+    return {
+      model: option.id,
+      effort: option.efforts.includes(eff) ? eff : option.defaultEffort,
+    };
+  }
+  const globalModel = await getChatModel();
+  const globalEffort = await getThinkingEffort();
+  const custom = MODEL_OPTIONS.find((m) => m.id === globalModel);
+  const allowed = custom
+    ? custom.efforts
+    : ["low", "medium", "high", "xhigh", "max"];
+  return {
+    model: globalModel,
+    effort: allowed.includes(eff) ? eff : globalEffort,
+  };
 }
 
 // Список моделей — служебный JSON-запрос, тоже только через телефон.

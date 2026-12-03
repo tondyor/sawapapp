@@ -4,18 +4,29 @@ export async function fetchHistory(conversationId = null) {
   return callEndpoint("getHistory", { conversationId });
 }
 
-export async function startTurn({ text, conversationId, attachments = null }) {
+// Модели и уровни рассуждений для значка «S» (единый список живёт на сервере).
+export async function fetchModelOptions() {
+  return callEndpoint("modelOptions", {});
+}
+
+export async function startTurn({
+  text,
+  conversationId,
+  attachments = null,
+  model,
+  effort,
+}) {
   return callEndpoint(
     "startTurn",
-    { text, conversationId, attachments },
+    { text, conversationId, attachments, model, effort },
     { timeoutMs: 6e4 },
   );
 }
 
-export async function regenerateFrom({ conversationId, messageId }) {
+export async function regenerateFrom({ conversationId, messageId, model, effort }) {
   return callEndpoint(
     "regenerate",
-    { conversationId, messageId },
+    { conversationId, messageId, model, effort },
     { timeoutMs: 45e3 },
   );
 }
@@ -28,10 +39,10 @@ export async function stopTurn(turnId) {
   return callEndpoint("stopTurn", { turnId }, { timeoutMs: 3e4 });
 }
 
-export async function editMessage({ messageId, content, turnId }) {
+export async function editMessage({ messageId, content, turnId, model, effort }) {
   return callEndpoint(
     "editMessage",
-    { messageId, content, turnId },
+    { messageId, content, turnId, model, effort },
     { timeoutMs: 45e3 },
   );
 }

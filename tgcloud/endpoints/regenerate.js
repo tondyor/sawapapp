@@ -15,6 +15,9 @@ export default async function (input, ctx) {
       conversationId,
       text: "",
       fromMessageId: messageId,
+      // Тот же выбор модели/уровня, что у обычного хода (значок «S»).
+      model: typeof input?.model === "string" ? input.model.slice(0, 120) : undefined,
+      effort: typeof input?.effort === "string" ? input.effort.slice(0, 20) : undefined,
     });
   } catch (e) {
     const m = String(e?.message ?? e);

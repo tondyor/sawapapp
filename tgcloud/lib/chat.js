@@ -281,9 +281,11 @@ export async function finishTurn(conv, replyText, meta = null) {
   return appendMessage(conv, "assistant", replyText, meta);
 }
 
-export function buildMeta({ started, model, usage, error = null }) {
+export function buildMeta({ started, model, usage, reasoningEffort, error = null }) {
   return {
     model: model ?? null,
+    // Уровень рассуждений хода — для подписи модели под ответом в Mini App.
+    reasoningEffort: reasoningEffort ?? null,
     latencyMs: started ? Date.now() - started : null,
     tokens: usage
       ? {

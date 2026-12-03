@@ -11,8 +11,19 @@ import {
 import { markdownToHtml } from "../lib/format.js";
 import { haptic } from "../lib/tg.js";
 import { DOC_ACCEPT, MAX_ATTACHMENTS, toAttachment } from "../lib/attach.js";
+import { shortModelName } from "../lib/models.js";
 
 const ACCENT = "#7C8CF8";
+
+// Человекочитаемые названия уровней рассуждений (в API уходят как есть:
+// low/medium/high/xhigh/max — заданы на сервере в MODEL_OPTIONS).
+const EFFORT_LABELS = {
+  low: "Низкий",
+  medium: "Средний",
+  high: "Высокий",
+  xhigh: "Сверх",
+  max: "Максимум",
+};
 
 const SUGGESTIONS = [
   "Расскажи что-нибудь удивительное",
@@ -132,6 +143,73 @@ function CameraCapture({ onShot, onClose }) {
   );
 }
 
+// Шторка выбора модели и уровня рассуждений. Портал в body по той же
+// причине, что и камера: композер с backdrop-filter становится содержащим
+// блоком для position:fixed — оверлей внутри него схлопнулся бы.
+function ModelSheet({ options, model, effort, onPick, onClose }) {
+  const current =
+    options.find((m) => m.id === model) ??
+    options[0] ??
+    null;
+  // Пока пользователь не выбрал уровень — подсвечиваем дефолт модели
+  // (сервер применит его же: resolveSelection -> defaultEffort).
+  const activeEffort = effort ?? current?.defaultEffort ?? null;
+  return createPortal(
+    <div className="model-sheet-overlay" onClick={onClose}>
+      <div className="model-sheet" onClick={(e) => e.stopPropagation()}>
+        <div className="model-sheet-head">
+          <span className="model-sheet-title">Модель</span>
+          <button
+            className="model-sheet-close"
+            onClick={onClose}
+            aria-label="Закрыть"
+          >
+            ×
+          </button>
+        </div>
+        <div className="model-list">
+          {options.map((m) => (
+            <button
+              key={m.id}
+              className={"model-item" + (m.id === current?.id ? " active" : "")}
+              onClick={() => {
+                haptic();
+                // Уровень приводится к набору новой модели: у GLM нет medium.
+                const eff = m.efforts.includes(effort)
+                  ? effort
+                  : m.defaultEffort;
+                onPick(m.id, eff);
+              }}
+            >
+              <span className="model-item-title">{m.title}</span>
+              <span className="model-item-check">
+                {m.id === current?.id ? "✓" : ""}
+              </span>
+            </button>
+          ))}
+        </div>
+        <div className="model-sheet-sub">Уровень рассуждений</div>
+        <div className="effort-row">
+          {(current?.efforts ?? []).map((e) => (
+            <button
+              key={e}
+              className={"effort-chip" + (e === activeEffort ? " active" : "")}
+              title={e}
+              onClick={() => {
+                haptic();
+                if (current) onPick(current.id, e);
+              }}
+            >
+              {EFFORT_LABELS[e] ?? e}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 function Message({
   m,
   editing,
@@ -142,6 +220,7 @@ function Message({
   onCopy,
   onEdit,
   onRegenerate,
+  modelOptions,
 }) {
   const isUser = m.role === "user";
   const isTmp = String(m.id).startsWith("tmp-");
@@ -185,6 +264,19 @@ function Message({
             className="bubble bot md"
             dangerouslySetInnerHTML={{ __html: markdownToHtml(m.content) }}
           />
+        )}
+        {!isUser && !isTmp && (
+          <div className="model-label">
+            {[
+              shortModelName(modelOptions, m.meta?.model),
+              m.meta?.reasoningEffort
+                ? (EFFORT_LABELS[m.meta.reasoningEffort] ??
+                  m.meta.reasoningEffort).toLowerCase()
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </div>
         )}
         {!isTmp && (
           <div className="actions">
@@ -260,12 +352,16 @@ export default function Chat({
   liveTurn,
   onStopTurn,
   serverBusy,
+  modelOptions,
+  modelSel,
+  onPickModel,
 }) {
   const [text, setText] = useState("");
   const [pending, setPending] = useState([]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [attachBusy, setAttachBusy] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
   const taRef = useRef(null);
   const endRef = useRef(null);
   const photoInputRef = useRef(null);
@@ -372,6 +468,7 @@ export default function Chat({
             onCopy={onCopy}
             onEdit={onEditMessage}
             onRegenerate={onRegenerate}
+            modelOptions={modelOptions}
           />
         ))}
         {sending && (
@@ -442,6 +539,17 @@ export default function Chat({
           </div>
         )}
         <div className={"composer" + (expanded ? " open" : "")}>
+          <button
+            className="model-btn"
+            onClick={() => {
+              haptic();
+              setSheetOpen(true);
+            }}
+            aria-label="Модель и уровень рассуждений"
+            title="Модель и уровень рассуждений"
+          >
+            S
+          </button>
           <div className="attach-wrap" ref={attachWrapRef}>
             <button
               className="plus"
@@ -563,6 +671,15 @@ export default function Chat({
               addFiles([file]);
             }}
             onClose={() => setCameraOpen(false)}
+          />
+        )}
+        {sheetOpen && (
+          <ModelSheet
+            options={modelOptions}
+            model={modelSel?.model}
+            effort={modelSel?.effort}
+            onPick={onPickModel}
+            onClose={() => setSheetOpen(false)}
           />
         )}
       </div>

@@ -10,6 +10,13 @@ import {
   editMessage as editMsg,
   errorText,
 } from "./lib/api.js";
+import {
+  loadCachedOptions,
+  refreshModelOptions,
+  loadSelection,
+  saveSelection,
+  clampEffort,
+} from "./lib/models.js";
 import Drawer from "./components/Drawer.jsx";
 import {
   startTurn as apiStartTurn,
@@ -47,6 +54,10 @@ export default function App() {
   const [serverBusy, setServerBusy] = useState(false);
   // Начальная заставка: играет при каждом открытии приложения, тап — пропуск.
   const [introDone, setIntroDone] = useState(false);
+  // Модель и уровень рассуждений (значок «S»): список с сервера + выбор
+  // пользователя, применяется к следующему сообщению, живёт в localStorage.
+  const [modelOptions, setModelOptions] = useState(() => loadCachedOptions());
+  const [modelSel, setModelSel] = useState(() => loadSelection());
   const lastSent = useRef(null);
   const turnMapRef = useRef({});
   const convIdRef = useRef(null);
@@ -65,6 +76,7 @@ export default function App() {
     setMessages([]);
     setLoading(false);
     refreshConversations();
+    refreshModelOptions().then(setModelOptions).catch(() => {});
   }, []);
 
   const refreshConversations = useCallback(async () => {
@@ -200,7 +212,13 @@ export default function App() {
         },
       }));
       try {
-        const st = await apiStartTurn({ text, conversationId, attachments });
+        const st = await apiStartTurn({
+          text,
+          conversationId,
+          attachments,
+          model: modelSel?.model,
+          effort: modelSel?.effort,
+        });
         updateTurnMap((m) => {
           const e = m[key] ?? {
             turnId: null,
@@ -237,7 +255,7 @@ export default function App() {
         );
       }
     },
-    [conversationId, updateTurnMap],
+    [conversationId, updateTurnMap, modelSel],
   );
 
   const handleStopTurn = useCallback(async () => {
@@ -335,7 +353,13 @@ export default function App() {
         },
       }));
       try {
-        const res = await editMsg({ messageId, content, turnId: newTurnId() });
+        const res = await editMsg({
+          messageId,
+          content,
+          turnId: newTurnId(),
+          model: modelSel?.model,
+          effort: modelSel?.effort,
+        });
         const cid = String(res.conversationId ?? conversationId);
         updateTurnMap((m) => {
           const e = m[key] ?? {
@@ -365,7 +389,7 @@ export default function App() {
         setError(errorText(e));
       }
     },
-    [conversationId, updateTurnMap, refreshConversations],
+    [conversationId, updateTurnMap, refreshConversations, modelSel],
   );
 
   const handleRegenerate = useCallback(
@@ -383,7 +407,12 @@ export default function App() {
         },
       }));
       try {
-        const st = await apiRegenerateFrom({ conversationId, messageId });
+        const st = await apiRegenerateFrom({
+          conversationId,
+          messageId,
+          model: modelSel?.model,
+          effort: modelSel?.effort,
+        });
         const cid = String(st.conversationId ?? conversationId);
         updateTurnMap((m) => {
           const e = m[key] ?? {
@@ -412,7 +441,17 @@ export default function App() {
         setError(errorText(e));
       }
     },
-    [conversationId, updateTurnMap, refreshConversations],
+    [conversationId, updateTurnMap, refreshConversations, modelSel],
+  );
+
+  // Выбор из шторки значка «S»: приводится к набору модели и запоминается.
+  const handlePickModel = useCallback(
+    (model, effort) => {
+      const next = { model, effort: clampEffort(modelOptions, model, effort) };
+      saveSelection(next.model, next.effort);
+      setModelSel(next);
+    },
+    [modelOptions],
   );
 
   const openTurn = turnMap[conversationId ?? "new"] ?? null;
@@ -486,6 +525,9 @@ export default function App() {
             liveTurn={openTurn}
             onStopTurn={handleStopTurn}
             serverBusy={serverBusy}
+            modelOptions={modelOptions}
+            modelSel={modelSel}
+            onPickModel={handlePickModel}
           />
         )}
 

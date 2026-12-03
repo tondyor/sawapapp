@@ -22,6 +22,7 @@ import {
   advanceTurn,
 } from "./chain.js";
 import { sendTaskAsync, sendCancel } from "../relay.js";
+import { resolveSelection } from "../nvidia.js";
 import { MAX_MESSAGE_CHARS } from "../config.js";
 
 const TERMINAL = ["done", "error", "stopped"];
@@ -73,6 +74,10 @@ export async function startTurn({
   attachments = null,
   fromMessageId,
   turnId: requestedTurnId,
+  // Выбор модели и уровня рассуждений из Mini App (значок «S»).
+  // Валидируется по MODEL_OPTIONS; пусто/неверно — глобальные настройки.
+  model,
+  effort,
 }) {
   let conv, history, question;
   if (fromMessageId) {
@@ -127,6 +132,10 @@ export async function startTurn({
     question = String(text).trim() || "(вложение)";
   }
   const turnId = sanitizeTurnId(requestedTurnId) ?? genTurnId();
+  // Выбор хода пишется в llmCtx сразу при создании: chain.chatTask соберёт
+  // задание по нему; dispatch сохранит те же значения в новом llmCtx, так что
+  // перевыдача зависшего задания не потеряет выбор.
+  const selection = await resolveSelection({ model, effort });
   const [row] = await db
     .insert(turns)
     .values({
@@ -137,6 +146,7 @@ export async function startTurn({
       question,
       answerText: "",
       answerDone: false,
+      llmCtx: { model: selection.model, effort: selection.effort },
       llmPending: null,
     })
     .returning();

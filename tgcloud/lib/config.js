@@ -24,9 +24,39 @@ export const MAX_MESSAGE_CHARS = 6e3;
 export const MAX_OUTPUT_TOKENS = 8192;
 export const TEMPERATURE = 0.7;
 
-// Бюджет размышлений GLM (reasoning_effort): low | high | max.
+// Бюджет размышлений (reasoning_effort), если пользователь не выбрал своё.
 // По умолчанию high; меняется настройкой THINKING_EFFORT без деплоя.
 export const THINKING_EFFORT = "high";
+
+// Модели, доступные в Mini App (значок «S» слева от «+» в композере).
+// Источник значений reasoning_effort — API reference на build.nvidia.com:
+// у GLM только low/high/max (medium и xhigh эндпоинт не принимает),
+// у MiniMax и Inkling — low/medium/high/xhigh/max.
+// Пользовательский выбор хода валидируется по этому списку (resolveSelection
+// в nvidia.js); произвольные id моделей к телефону не уходят.
+export const MODEL_OPTIONS = [
+  {
+    id: "z-ai/glm-5.3-flash",
+    title: "GLM-5.3-Flash",
+    short: "GLM-5.3",
+    efforts: ["low", "high", "max"],
+    defaultEffort: "high",
+  },
+  {
+    id: "minimaxai/minimax-m3.1-flash",
+    title: "MiniMax-M3.1-Flash",
+    short: "MiniMax",
+    efforts: ["low", "medium", "high", "xhigh", "max"],
+    defaultEffort: "high",
+  },
+  {
+    id: "thinkingmachines/inkling-2-small",
+    title: "Inkling 2 Small",
+    short: "Inkling",
+    efforts: ["low", "medium", "high", "xhigh", "max"],
+    defaultEffort: "high",
+  },
+];
 
 export const APP_URL = "https://app8872967138.tgcloud.ai/";
 export const BOT_COMMANDS = [

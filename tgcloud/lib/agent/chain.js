@@ -14,7 +14,7 @@ import {
   getConversationById,
 } from "../chat.js";
 import { sendFinal } from "../chatDraft.js";
-import { getChatModel, getThinkingEffort } from "../nvidia.js";
+import { resolveSelection } from "../nvidia.js";
 import { MAX_OUTPUT_TOKENS, TEMPERATURE } from "../config.js";
 
 function genNonce() {
@@ -31,10 +31,14 @@ async function touch(turnId, patch) {
 // Диспетчер: фиксирует pending и возвращает полезную нагрузку для телефона.
 async function dispatch(turn, task, extra = {}) {
   const nonce = genNonce();
+  // Модель/уровень хода переносятся в новый llmCtx: phoneIngest расширяет
+  // llmCtx, а resendStalled пересобирает задание из него — выбор не теряется.
   const llmCtx = {
     nonce,
     kind: task.kind,
     startedAt: extra.startedAt ?? Date.now(),
+    model: task.model,
+    effort: task.effort,
     ...(extra.resent != null ? { resent: extra.resent } : {}),
   };
   await touch(turn.turnId, {
@@ -69,9 +73,13 @@ async function loadCtx(turnId, tgId) {
 }
 
 async function chatTask(ctx) {
-  const { conv, history } = ctx;
-  const model = await getChatModel();
-  const reasoningEffort = await getThinkingEffort();
+  const { conv, history, turn } = ctx;
+  // Выбор пользователя пишется в ход при startTurn (turn.js); для ходов без
+  // выбора (старые/служебные) — глобальные настройки, как раньше.
+  const fallback = await resolveSelection({});
+  const model = String(turn?.llmCtx?.model ?? "").trim() || fallback.model;
+  const reasoningEffort =
+    String(turn?.llmCtx?.effort ?? "").trim() || fallback.effort;
   // Вложения лежат в meta последнего user-сообщения (кладёт их startTurn).
   const lastUser = [...(history ?? [])].reverse().find((m) => m.role === "user");
   const attachments =
@@ -85,6 +93,9 @@ async function chatTask(ctx) {
   return {
     kind: "chat",
     model,
+    // level хода — только для llmCtx (в payload телефону не уходит):
+    // resendStalled пересобирает задание по нему.
+    effort: reasoningEffort,
     messages,
     opts: {
       temperature: TEMPERATURE,
@@ -149,6 +160,7 @@ export async function advanceTurn({ turnId, tgId, nonce, kind, result, error }) 
     started: startedAt,
     model: result?.model ?? null,
     usage: result?.usage ?? null,
+    reasoningEffort: turn.llmCtx?.effort ?? null,
     ...(error ? { error } : {}),
   });
   const message = await finishTurn(conv, acc.trim(), meta);
