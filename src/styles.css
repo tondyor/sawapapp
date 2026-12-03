@@ -319,7 +319,8 @@ button {
   line-height: 1;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start; /* «+» у левого края кнопки — рядом с «S» */
+  padding-left: 3px;
   cursor: pointer;
   flex: 0 0 auto;
   margin-bottom: 1px;
@@ -819,11 +820,11 @@ button {
   line-height: 1;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end; /* буква у правого края: «S» впритык к «+» */
   cursor: pointer;
   flex: 0 0 auto;
   margin-bottom: 1px;
-  margin-right: -4px; /* добирают gap композера: «S» впритык к «+» */
+  margin-right: -4px; /* добирают gap композера */
   padding: 0;
 }
 .composer.open .model-btn {
