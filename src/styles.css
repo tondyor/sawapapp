@@ -302,19 +302,20 @@ button {
   align-items: flex-end;
 }
 .plus {
-  width: 38px;
-  height: 38px;
+  width: 42px;
+  height: 42px;
   border-radius: 50%;
-  border: 1px solid var(--border);
-  background: var(--panel);
+  border: none;
+  background: transparent;
   color: var(--text);
-  font-size: 22px;
+  font-size: 28px;
   line-height: 1;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   flex: 0 0 auto;
+  margin-bottom: 1px;
 }
 .plus:disabled {
   opacity: 0.45;
@@ -765,25 +766,36 @@ button {
   font-size: 13px;
   line-height: 1;
 }
+/* Поле-пилюля как в ChatGPT: слева полный кап, справа уходит до края
+   экрана без скругления; «+», ввод и отправка/стоп — внутри одной пилюли. */
 .composer {
   display: flex;
   align-items: flex-end;
-  gap: 8px;
+  gap: 4px;
+  margin-right: -12px; /* добирают правый паддинг стека: пилюля до края */
+  background: #1a2030;
+  border: 1px solid var(--border);
+  border-right: none;
+  border-radius: 28px 0 0 28px;
+  padding: 5px 8px 5px 5px;
 }
 .composer textarea {
   flex: 1;
-  border: 1px solid var(--border);
-  background: var(--panel);
+  border: none;
+  background: transparent;
   color: var(--text);
-  border-radius: 16px;
-  padding: 11px 14px;
+  border-radius: 0;
+  padding: 11px 6px;
   font-family: inherit;
-  font-size: 15px;
+  font-size: 16px;
   line-height: 1.4;
   outline: none;
   resize: none;
   min-height: 44px;
   max-height: 132px;
+}
+.composer textarea::placeholder {
+  color: var(--muted);
 }
 .composer textarea:focus {
   border-color: color-mix(in srgb, var(--accent) 60%, transparent);
@@ -797,7 +809,7 @@ button {
   place-items: center;
   width: 44px;
   height: 44px;
-  border-radius: 14px;
+  border-radius: 50%;
   color: #fff;
   background: linear-gradient(
     135deg,

@@ -478,7 +478,7 @@ export default function Chat({
             ref={taRef}
             value={text}
             rows={1}
-            placeholder="Сообщение…"
+            placeholder="Спросить Sawap"
             onChange={(e) => {
               setText(e.target.value);
               autosize();
