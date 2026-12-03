@@ -615,12 +615,25 @@ button {
   white-space: nowrap;
 }
 .empty {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
+  min-height: 100%; /* растянуть на всю область чата */
   padding: 8px; /* одинаковые отступы со всех сторон блока */
   animation: rise 0.5s ease both;
+}
+/* Иконка с подписью — всегда ровно в центре экрана, вне потока:
+   чипы прижаты к низу независимо от высоты центрируемого блока. */
+.empty-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
 .empty-icon {
   filter: drop-shadow(
@@ -643,7 +656,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 22px;
+  margin-top: auto; /* чипы прижаты вниз, к окну ввода */
   width: 100%;
   max-width: 330px;
 }
