@@ -229,6 +229,57 @@ async function stepTurn(turn) {
   const tgId = turn.tgId;
   const ctx = turn.llmCtx ?? {};
   const base = { turnId: tid, conversationId: turn.conversationId };
+  // Готовый результат шага продвигается при любом статусе: план приходит,
+  // пока ход ещё planning.
+  if (turn.llmPending && ctx.stage === "result_ready") {
+    // Атомарный захват результата: параллельный sweep не должен
+    // зафинализировать один и тот же ход второй раз.
+    await touch(tid, { llmCtx: { ...ctx, stage: "advancing" } });
+    let r = null;
+    try {
+      r = await advanceTurn({
+        turnId: tid,
+        tgId,
+        nonce: ctx.nonce,
+        kind: ctx.kind,
+        result: ctx.result ?? null,
+        error: ctx.resultError ?? null,
+      });
+    } catch (e) {
+      await touch(tid, { llmCtx: { ...ctx, stage: "result_ready" } });
+      return { ...base, status: turn.status, waiting: true };
+    }
+    const fresh = await loadOwnedTurn(tid, tgId);
+    if (r?.next) {
+      try {
+        await sendTaskAsync(r.next);
+      } catch (_) {}
+    } else if (r?.ok && fresh && !TERMINAL.includes(fresh.status)) {
+      const conv = await getConversationById(turn.conversationId, tgId);
+      if (conv)
+        await closeStuck(turn, conv, "ход завершён без результата");
+      return { ...base, status: "error", error: "ход завершён без результата" };
+    }
+    if (fresh && TERMINAL.includes(fresh.status)) {
+      const out = { ...base, status: fresh.status };
+      if (fresh.status === "done" && fresh.answerMessageId) {
+        const m = await db
+          .select()
+          .from(messages)
+          .where(eq(messages.id, fresh.answerMessageId))
+          .get();
+        if (m)
+          out.message = { id: m.id, content: m.content, meta: m.meta ?? null };
+      }
+      if (fresh.status === "error") out.error = fresh.error ?? "ошибка хода";
+      return out;
+    }
+    return {
+      ...base,
+      status: fresh?.status ?? turn.status,
+      waiting: true,
+    };
+  }
   if (turn.status === "planning" && !turn.llmPending) {
     const first = await firstTaskForTurn({ turnId: tid, tgId });
     if (first) {
@@ -249,55 +300,6 @@ async function stepTurn(turn) {
     return { ...base, status: "planning", pending: true };
   }
   if (turn.status === "executing" || turn.status === "synthesizing") {
-    if (turn.llmPending && ctx.stage === "result_ready") {
-      // Атомарный захват результата: параллельный sweep не должен
-      // зафинализировать один и тот же ход второй раз.
-      await touch(tid, { llmCtx: { ...ctx, stage: "advancing" } });
-      let r = null;
-      try {
-        r = await advanceTurn({
-          turnId: tid,
-          tgId,
-          nonce: ctx.nonce,
-          kind: ctx.kind,
-          result: ctx.result ?? null,
-          error: ctx.resultError ?? null,
-        });
-      } catch (e) {
-        await touch(tid, { llmCtx: { ...ctx, stage: "result_ready" } });
-        return { ...base, status: turn.status, waiting: true };
-      }
-      const fresh = await loadOwnedTurn(tid, tgId);
-      if (r?.next) {
-        try {
-          await sendTaskAsync(r.next);
-        } catch (_) {}
-      } else if (r?.ok && fresh && !TERMINAL.includes(fresh.status)) {
-        const conv = await getConversationById(turn.conversationId, tgId);
-        if (conv)
-          await closeStuck(turn, conv, "ход завершён без результата");
-        return { ...base, status: "error", error: "ход завершён без результата" };
-      }
-      if (fresh && TERMINAL.includes(fresh.status)) {
-        const out = { ...base, status: fresh.status };
-        if (fresh.status === "done" && fresh.answerMessageId) {
-          const m = await db
-            .select()
-            .from(messages)
-            .where(eq(messages.id, fresh.answerMessageId))
-            .get();
-          if (m)
-            out.message = { id: m.id, content: m.content, meta: m.meta ?? null };
-        }
-        if (fresh.status === "error") out.error = fresh.error ?? "ошибка хода";
-        return out;
-      }
-      return {
-        ...base,
-        status: fresh?.status ?? turn.status,
-        waiting: true,
-      };
-    }
     if (ctx.stage === "advancing")
       return { ...base, status: turn.status, waiting: true };
   }
