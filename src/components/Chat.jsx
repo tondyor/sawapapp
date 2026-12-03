@@ -9,7 +9,7 @@ import {
 } from "./icons.jsx";
 import { markdownToHtml } from "../lib/format.js";
 import { haptic } from "../lib/tg.js";
-import { MAX_ATTACHMENTS, toAttachment } from "../lib/attach.js";
+import { DOC_ACCEPT, MAX_ATTACHMENTS, toAttachment } from "../lib/attach.js";
 
 const ACCENT = "#7C8CF8";
 
@@ -41,6 +41,87 @@ function Attachments({ items }) {
             ) : null}
           </div>
         ),
+      )}
+    </div>
+  );
+}
+
+// Камера устройства: живой предпросмотр, снимок -> webp. Если окружение
+// не даёт доступ к камере — предлагаем выбор через файлы.
+function CameraCapture({ onShot, onClose }) {
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let dead = false;
+    (async () => {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error("no api");
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false,
+        });
+        if (dead) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        if (videoRef.current) videoRef.current.srcObject = stream;
+      } catch (_) {
+        if (!dead) setFailed(true);
+      }
+    })();
+    return () => {
+      dead = true;
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
+  const shoot = async () => {
+    const v = videoRef.current;
+    if (!v || !v.videoWidth) return;
+    const canvas = document.createElement("canvas");
+    canvas.width = v.videoWidth;
+    canvas.height = v.videoHeight;
+    canvas.getContext("2d").drawImage(v, 0, 0);
+    const blob = await new Promise((r) => canvas.toBlob(r, "image/webp", 0.9));
+    if (!blob) return;
+    onShot(new File([blob], "camera.webp", { type: "image/webp" }));
+  };
+  return (
+    <div className="camera-overlay">
+      {failed ? (
+        <div className="camera-failed">
+          <p>Камера недоступна здесь.</p>
+          <button
+            onClick={() => {
+              onClose();
+              document.getElementById("sawap-camera-fallback")?.click();
+            }}
+          >
+            Выбрать фото из файлов
+          </button>
+          <button onClick={onClose}>Закрыть</button>
+        </div>
+      ) : (
+        <>
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            className="camera-video"
+          />
+          <div className="camera-controls">
+            <button
+              className="camera-shot"
+              onClick={shoot}
+              aria-label="Сделать снимок"
+            />
+          </div>
+          <button className="camera-close" onClick={onClose}>
+            Закрыть
+          </button>
+        </>
       )}
     </div>
   );
@@ -179,6 +260,7 @@ export default function Chat({
   const [pending, setPending] = useState([]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [attachBusy, setAttachBusy] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const taRef = useRef(null);
   const endRef = useRef(null);
   const photoInputRef = useRef(null);
@@ -347,31 +429,39 @@ export default function Chat({
               +
             </button>
             {menuOpen && (
-              <div className="attach-menu">
-                <button
-                  onClick={() => {
-                    setMenuOpen(false);
-                    photoInputRef.current?.click();
-                  }}
+              <div
+                className="attach-backdrop"
+                onClick={() => setMenuOpen(false)}
+              >
+                <div
+                  className="attach-menu"
+                  onClick={(e) => e.stopPropagation()}
                 >
-                  Фото с устройства
-                </button>
-                <button
-                  onClick={() => {
-                    setMenuOpen(false);
-                    cameraInputRef.current?.click();
-                  }}
-                >
-                  Сделать фото
-                </button>
-                <button
-                  onClick={() => {
-                    setMenuOpen(false);
-                    fileInputRef.current?.click();
-                  }}
-                >
-                  Файл
-                </button>
+                  <button
+                    onClick={() => {
+                      setMenuOpen(false);
+                      photoInputRef.current?.click();
+                    }}
+                  >
+                    Фото с устройства
+                  </button>
+                  <button
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setCameraOpen(true);
+                    }}
+                  >
+                    Сделать фото
+                  </button>
+                  <button
+                    onClick={() => {
+                      setMenuOpen(false);
+                      fileInputRef.current?.click();
+                    }}
+                  >
+                    Файл
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -431,6 +521,7 @@ export default function Chat({
         />
         <input
           ref={cameraInputRef}
+          id="sawap-camera-fallback"
           type="file"
           accept="image/*"
           capture="environment"
@@ -443,13 +534,22 @@ export default function Chat({
         <input
           ref={fileInputRef}
           type="file"
-          multiple
+          accept={DOC_ACCEPT}
           hidden
           onChange={(e) => {
             addFiles(e.target.files);
             e.target.value = "";
           }}
         />
+        {cameraOpen && (
+          <CameraCapture
+            onShot={(file) => {
+              setCameraOpen(false);
+              addFiles([file]);
+            }}
+            onClose={() => setCameraOpen(false)}
+          />
+        )}
       </div>
     </>
   );

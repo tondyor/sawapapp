@@ -56,17 +56,11 @@ export default function App() {
         "Открой этот экран через Telegram — приложение работает внутри бота SAWAP.",
       );
     }
-    (async () => {
-      try {
-        const hist = await fetchHistory(null);
-        setConversationId(hist.conversationId ?? null);
-        setMessages(hist.messages ?? []);
-      } catch (e) {
-        setError(errorText(e));
-      } finally {
-        setLoading(false);
-      }
-    })();
+    // Стартовое состояние: заставка нового чата; последний чат сам не
+    // открываем, новый диалог создаётся только первым сообщением.
+    setConversationId(null);
+    setMessages([]);
+    setLoading(false);
     refreshConversations();
   }, []);
 

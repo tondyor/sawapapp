@@ -1,12 +1,17 @@
 // Вложения композера: картинки автоматически конвертируются в WebP
 // (лёгкий формат, в нём же хранятся и отправляются модели), файлы —
-// текстовые читаются в текст, остальные идут метаданными.
+// только документы (txt, pdf, excel, word и т.п.).
 export const MAX_ATTACHMENTS = 4;
 export const MAX_IMAGE_BYTES = 8e6; // исходная картинка до 8 МБ
 export const MAX_FILE_BYTES = 8e6; // файл до 8 МБ
 export const MAX_TEXT_FILE_CHARS = 150e3; // текстовый файл читаем целиком до этого размера
 
-const TEXT_LIKE = /\.(txt|md|markdown|json|csv|tsv|log|xml|yml|yaml|html?|css|js|mjs|cjs|jsx|ts|tsx|py|rb|go|rs|java|kt|c|h|cpp|hpp|cs|php|sh|bash|sql|toml|ini|cfg|conf|env|gitignore)$/i;
+// Документы, которые можно прикреплять (accept в file-input + валидация).
+export const DOC_ACCEPT = ".txt,.pdf,.doc,.docx,.xls,.xlsx,.csv,.tsv,.rtf,.odt,.ppt,.pptx,.md,.log,.json";
+export const DOC_EXT = /\.(txt|pdf|docx?|xlsx?|csv|tsv|rtf|odt|pptx?|md|log|json)$/i;
+
+// Эти читаем в текст (модель увидит содержимое), остальные — метаданными.
+const TEXT_LIKE = /\.(txt|csv|tsv|md|log|json)$/i;
 
 function readAsDataUrl(blob) {
   return new Promise((resolve, reject) => {
@@ -67,7 +72,7 @@ export async function imageToWebp(file, { maxDim = 1600, quality = 0.85 } = {}) 
 export async function fileToAttachment(file) {
   const isTextLike =
     file.type?.startsWith("text/") ||
-    /json|xml|javascript|csv|x-sh|yaml/i.test(file.type ?? "") ||
+    /json|csv/i.test(file.type ?? "") ||
     TEXT_LIKE.test(file.name ?? "");
   if (isTextLike && file.size <= MAX_TEXT_FILE_CHARS * 4) {
     try {
