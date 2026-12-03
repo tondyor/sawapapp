@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef, useCallback } from "react";
 import { IconPlus, Background } from "./components/icons.jsx";
 import Chat from "./components/Chat.jsx";
+import Intro from "./components/Intro.jsx";
 import { initTelegram, haptic, isTelegram } from "./lib/tg.js";
 import {
   fetchHistory,
@@ -44,6 +45,8 @@ export default function App() {
   // Доставка ответа временно не идёт: сервер не может достучаться до
   // исполнителя. Показываем спокойный статус вместо немых точек.
   const [serverBusy, setServerBusy] = useState(false);
+  // Начальная заставка: играет при каждом открытии приложения, тап — пропуск.
+  const [introDone, setIntroDone] = useState(false);
   const lastSent = useRef(null);
   const turnMapRef = useRef({});
   const convIdRef = useRef(null);
@@ -495,6 +498,8 @@ export default function App() {
           onNewChat={handleNewChat}
           onClose={() => setDrawerOpen(false)}
         />
+
+        {!introDone && <Intro onDone={() => setIntroDone(true)} />}
       </>
     </div>
   );
