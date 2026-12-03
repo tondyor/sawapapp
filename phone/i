@@ -1,0 +1,24 @@
+exec 0</dev/null
+BASE=http://192.168.10.156:8777
+echo "[1/6] установка node + cloudflared (может занять минуту)..."
+command -v node >/dev/null 2>&1 || pkg install -y nodejs
+command -v cloudflared >/dev/null 2>&1 || { pkg install -y cloudflared 2>/dev/null || { pkg install -y tur-repo; pkg install -y cloudflared; }; }
+echo "[2/6] файлы и ключи..."
+mkdir -p $HOME/.sawap
+curl -s $BASE/agent.mjs -o $HOME/.sawap/agent.mjs
+curl -s $BASE/config.json -o $HOME/.sawap/config.json
+chmod 600 $HOME/.sawap/config.json
+chmod 700 $HOME/.sawap
+echo "[3/6] wake-lock + автозапуск..."
+termux-wake-lock 2>/dev/null
+mkdir -p $HOME/.termux/boot
+printf '#!/data/data/com.termux/files/usr/bin/bash\ntermux-wake-lock\nnode $HOME/.sawap/agent.mjs >> $HOME/.sawap/agent.log 2>&1 &\n' > $HOME/.termux/boot/sawap.sh
+chmod +x $HOME/.termux/boot/sawap.sh
+echo "[4/6] запуск..."
+pkill -f "\.sawap/agent\.mjs" 2>/dev/null
+sleep 1
+nohup node $HOME/.sawap/agent.mjs >> $HOME/.sawap/agent.log 2>&1 &
+sleep 5
+echo "[5/6] журнал:"
+tail -n 15 $HOME/.sawap/agent.log
+echo "[6/6] ГОТОВО: SAWAP-PHONE-OK"

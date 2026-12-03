@@ -1,42 +1,32 @@
+// Конфигурация SAWAP: один режим, одна модель, обычный диалог с LLM.
+// Любой вызов модели выполняет ТОЛЬКО телефон (lib/relay.js); ключ NVIDIA
+// на сервере не хранится.
 export const ADMIN_TG_IDS = [1707415385];
-export const ALLOWED_SETTING_KEYS = [
-  "VISION_MODEL",
-  "DEFAULT_MODEL",
-  "PLANNER_MODEL",
-  "COMPRESS_MODEL",
-  "ANSWER_MODEL",
-  "MATH_MODEL",
-  "DEEP_REASON_MODEL",
-  "STATUS_MODEL",
-  "PARSE_MODEL",
-  "READER_MODE",
-  "PHONE_RELAY_URL",
-];
-export const DEFAULT_MODEL = "mistralai/mistral-large-4-1t-a52b";
-export const PLANNER_MODEL = "meta/muse-glimmer-30b";
-export const COMPRESS_MODEL = "nvidia/nemotron-3-ultra-550b-a55b";
-export const ANSWER_MODEL = "mistralai/mistral-large-4-1t-a52b";
-export const VISION_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b";
-export const MATH_MODEL = "nvidia/nemotron-3-ultra-550b-a55b";
-export const DEEP_REASON_MODEL = "stepfun-ai/step-5-preview";
-export const STATUS_MODEL = "nvidia/nemotron-3.5-bolt-e4b";
-export const PARSE_MODEL = "nvidia/nemotron-parse-2.0";
 
-export const VISION_READER_PROMPT = [
-  "Ты — модуль компьютерного зрения внутри AI-агента. Твоя задача — исчерпывающе и точно описать изображение для текстовой модели, которая его НЕ видит.",
-  "Опиши: тип изображения (фото/скриншот/документ/диаграмма/рисунок), все объекты и людей, цвета, расположение элементов, надписи и числа ДОСЛОВНО, таблицы — построчно.",
-  "Только факты с картинки. Ничего не додумывай. Без вступлений и выводов — только описание, 2-6 предложений.",
-].join("\n");
-export const MAX_HISTORY_MESSAGES = 20;
+// Не-секретные настройки, которые можно менять без деплоя (adminSetSetting).
+export const ALLOWED_SETTING_KEYS = ["DEFAULT_MODEL"];
+
+// Единственная модель для всего диалога (build.nvidia.com/z-ai/glm-5-3-flash,
+// точный id в NVIDIA API — z-ai/glm-5.3-flash, проверено по /models).
+// Значение можно переопределить настройкой DEFAULT_MODEL в БД.
+export const DEFAULT_MODEL = "z-ai/glm-5.3-flash";
+
+// Один общий режим вместо агентов: один системный промпт.
+export const SYSTEM_PROMPT = [
+  "Ты — SAWAP, дружелюбный и полезный ассистент в Telegram.",
+  "Отвечай на языке вопроса пользователя. Будь конкретным и по делу,",
+  "без воды и лишних вступлений. Форматируй ответ markdown'ом,",
+  "если это уместно (списки, таблицы, код).",
+].join(" ");
+
+export const MAX_HISTORY_MESSAGES = 24;
 export const MAX_MESSAGE_CHARS = 6e3;
 export const MAX_OUTPUT_TOKENS = 8192;
 export const TEMPERATURE = 0.7;
-export const MAX_IMAGES_PER_REQUEST = 4;
-export const MAX_IMAGE_BYTES = 3 * 1e3 * 1e3;
+
 export const APP_URL = "https://app8872967138.tgcloud.ai/";
 export const BOT_COMMANDS = [
-  { command: "start", description: "Запуск и выбор агента" },
-  { command: "agents", description: "Список агентов" },
+  { command: "start", description: "Запуск" },
   { command: "new", description: "Новый диалог" },
   { command: "help", description: "Помощь" },
 ];

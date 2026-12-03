@@ -7,7 +7,7 @@ import {
 } from "../lib/chat.js";
 import { startTurn } from "../lib/agent/turn.js";
 import { MAX_MESSAGE_CHARS } from "../lib/config.js";
-import { sanitizeTurnId } from "../lib/turnEvents.js";
+import { sanitizeTurnId } from "../lib/util.js";
 export default async function (input, ctx) {
   const tgUser = ctx.initData.user;
   const messageId = Number(input?.messageId);
@@ -28,7 +28,7 @@ export default async function (input, ctx) {
     .from(messages)
     .where(eq(messages.id, messageId))
     .get();
-  if (!m)
+  if (!m || m.tgId !== tgUser.id)
     throw new EndpointError("Сообщение не найдено", { code: "NOT_FOUND" });
   const conv = await getConversationById(m.conversationId, tgUser.id);
   if (!conv) throw new EndpointError("Диалог не найден", { code: "NOT_FOUND" });
@@ -47,9 +47,9 @@ export default async function (input, ctx) {
       .set({ title: content.slice(0, 80) })
       .where(eq(conversations.id, conv.id));
   }
-  await deleteMessagesAfter(conv.id, messageId);
-  // Отредактированное сообщение перегенерируется цепочкой на телефоне:
-  // тот же механизм, что и обычный ход (без стрима в изоляте).
+  await deleteMessagesAfter(conv.id, tgUser.id, messageId);
+  // Отредактированное сообщение перегенерируется на телефоне:
+  // тот же механизм, что и обычный ход.
   try {
     const st = await startTurn({
       tgUser,
@@ -59,8 +59,6 @@ export default async function (input, ctx) {
     });
     return {
       conversationId: conv.id,
-      agentId: st.agentId,
-      agentName: st.agentName,
       turnId: st.turnId,
       status: st.status,
     };
@@ -68,15 +66,6 @@ export default async function (input, ctx) {
     const msg = String(e?.message ?? e);
     if (msg.includes("слишком длинное"))
       throw new EndpointError(msg, { code: "TOO_LONG" });
-    if (msg.includes("Изображение слишком большое"))
-      throw new EndpointError(msg, { code: "IMAGE_TOO_BIG" });
-    if (msg.includes("Файл изображения недоступен"))
-      throw new EndpointError(
-        "Не удалось прочитать изображение — попробуйте отправить его заново.",
-        { code: "IMAGE_UNAVAILABLE" },
-      );
-    if (msg.includes("Вложение не найдено"))
-      throw new EndpointError("Вложение не найдено", { code: "FILE_NOT_FOUND" });
     if (e?.code) throw new EndpointError(msg, { code: e.code });
     throw e;
   }

@@ -1,12 +1,21 @@
-import { table, integer, text, boolean, json, blob, index, sql } from "sdk/db";
+import { table, integer, text, boolean, json, index, sql } from "sdk/db";
+
+// users — данные пользователя, полученные из initData при открытии Mini App
+// (по строке на пользователя, создаётся/обновляется при каждом открытии).
 export const users = table(
   "users",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
     tgId: integer("tg_id").unique(),
     name: text("name"),
+    lastName: text("last_name"),
     username: text("username"),
-    agentId: text("agent_id").default("chat"),
+    languageCode: text("language_code"),
+    photoUrl: text("photo_url"),
+    isPremium: boolean("is_premium"),
+    agentId: text("agent_id")
+      .default("chat")
+      .deprecated("режимы агентов удалены — остался один общий диалог"),
     createdAt: integer("created_at", { mode: "timestamp" }).default(
       sql`(unixepoch())`,
     ),
@@ -16,15 +25,17 @@ export const users = table(
   },
   (t) => ({ lastSeenIdx: index("idx_users_last_seen").on(t.lastSeenAt) }),
 );
+
+// conversations — чаты пользователя; владелец определяется tg_id.
 export const conversations = table(
   "conversations",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
     userId: integer("user_id").notNull(),
     tgId: integer("tg_id").notNull(),
-    agentId: text("agent_id").notNull(),
     title: text("title"),
     checkpoint: text("checkpoint"),
+    agentId: text("agent_id").deprecated("режимы агентов удалены"),
     reasoning: text("reasoning")
       .default("fast")
       .deprecated("уровни рассуждений удалены из продукта"),
@@ -38,104 +49,69 @@ export const conversations = table(
   (t) => ({
     userConvIdx: index("idx_conversations_tg_agent").on(
       t.tgId,
-      t.agentId,
       t.updatedAt,
     ),
   }),
 );
+
+// messages — ЕДИНАЯ общая таблица всех сообщений всех пользователей.
+// Принадлежность определяется ключевыми полями tg_id (пользователь) и
+// conversation_id (чат); каждое чтение фильтруется по tg_id из initData,
+// поэтому доступ к чужим перепискам на этом уровне запрещён.
 export const messages = table(
   "messages",
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
+    tgId: integer("tg_id").notNull().default(0),
     conversationId: integer("conversation_id").notNull(),
     role: text("role").notNull(),
     content: text("content").notNull(),
-    agentId: text("agent_id"),
     meta: json("meta"),
-    attachments: json("attachments"),
-    createdAt: integer("created_at", { mode: "timestamp_ms" }).default(
-      sql`(unixepoch() * 1000)`,
+    agentId: text("agent_id").deprecated("режимы агентов удалены"),
+    attachments: json("attachments").deprecated(
+      "вложения и зрение удалены — обычный текстовый диалог",
     ),
-  },
-  (t) => ({ convIdx: index("idx_messages_conv").on(t.conversationId, t.id) }),
-);
-export const files = table(
-  "files",
-  {
-    id: integer("id").primaryKey({ autoIncrement: true }),
-    tgId: integer("tg_id").notNull(),
-    conversationId: integer("conversation_id").notNull(),
-    name: text("name").notNull(),
-    mime: text("mime").notNull(),
-    size: integer("size").notNull(),
-    data: blob("data"),
-    tgFileId: text("tg_file_id"),
-    createdAt: integer("created_at", { mode: "timestamp" }).default(
-      sql`(unixepoch())`,
-    ),
-  },
-  (t) => ({ convIdx: index("idx_files_conv").on(t.conversationId, t.id) }),
-);
-export const fileChunks = table(
-  "file_chunks",
-  {
-    id: integer("id").primaryKey({ autoIncrement: true }),
-    uploadId: text("upload_id").notNull(),
-    tgId: integer("tg_id").notNull(),
-    idx: integer("idx").notNull(),
-    data: blob("data"),
-    createdAt: integer("created_at", { mode: "timestamp" }).default(
-      sql`(unixepoch())`,
-    ),
-  },
-  (t) => ({ upIdx: index("idx_file_chunks_up").on(t.uploadId, t.idx) }),
-);
-export const turnEvents = table(
-  "turn_events",
-  {
-    id: integer("id").primaryKey({ autoIncrement: true }),
-    turnId: text("turn_id").notNull(),
-    conversationId: integer("conversation_id").notNull(),
-    tgId: integer("tg_id").notNull(),
-    type: text("type").notNull(),
-    payload: json("payload"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).default(
       sql`(unixepoch() * 1000)`,
     ),
   },
   (t) => ({
-    turnIdx: index("idx_turn_events_turn").on(t.turnId, t.id),
-    convIdx: index("idx_turn_events_conv").on(t.conversationId, t.id),
+    convIdx: index("idx_messages_conv").on(t.conversationId, t.id),
+    tgIdx: index("idx_messages_tg").on(t.tgId, t.id),
   }),
 );
+
+// turns — незавершённые генерации (обычный диалог: вопрос → стрим → ответ).
 export const turns = table(
   "turns",
   {
     turnId: text("turn_id").primaryKey(),
     conversationId: integer("conversation_id").notNull(),
     tgId: integer("tg_id").notNull(),
-    agentId: text("agent_id").notNull(),
     status: text("status").notNull().default("planning"),
     question: text("question").notNull(),
-    plan: json("plan"),
-    currentStep: integer("current_step").default(0),
-    findings: json("findings"),
-    reasoning: text("reasoning").deprecated(
-      "уровни рассуждений удалены из продукта",
-    ),
-    reasoningLevel: text("reasoning_level")
-      .default("fast")
-      .deprecated("уровни рассуждений удалены из продукта"),
-    stepText: text("step_text"),
-  stepDone: integer("step_done", { mode: "boolean" }),
-  stepAttempts: integer("step_attempts").default(0),
-  error: text("error"),
     answerText: text("answer_text"),
     answerDone: integer("answer_done", { mode: "boolean" }),
     answerMessageId: integer("answer_message_id"),
     llmPending: text("llm_pending"),
     llmCtx: json("llm_ctx"),
     llmSentAt: integer("llm_sent_at", { mode: "timestamp_ms" }),
+    error: text("error"),
+    agentId: text("agent_id").deprecated("режимы агентов удалены"),
+    plan: json("plan").deprecated("планировщик удалён — обычный диалог"),
+    currentStep: integer("current_step").deprecated("планировщик удалён"),
+    findings: json("findings").deprecated("шаги и исполнители удалены"),
+    reasoning: text("reasoning").deprecated("уровни рассуждений удалены"),
+    reasoningLevel: text("reasoning_level")
+      .default("fast")
+      .deprecated("уровни рассуждений удалены"),
+    stepText: text("step_text").deprecated("шаги удалены — только answerText"),
+    stepDone: integer("step_done", { mode: "boolean" }).deprecated(
+      "шаги удалены",
+    ),
+    stepAttempts: integer("step_attempts").deprecated(
+      "попытки считаются в llmCtx.resent",
+    ),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).default(
       sql`(unixepoch() * 1000)`,
     ),
@@ -148,6 +124,9 @@ export const turns = table(
     statusIdx: index("idx_turns_status").on(t.tgId, t.status),
   }),
 );
+
+// settings — не-секретные настройки (DEFAULT_MODEL, PHONE_RELAY_URL,
+// RELAY_LAST_SEEN). Секреты в settings не хранятся и не принимаются.
 export const settings = table("settings", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
@@ -155,52 +134,3 @@ export const settings = table("settings", {
     sql`(unixepoch())`,
   ),
 });
-export const events = table(
-  "events",
-  {
-    id: integer("id").primaryKey({ autoIncrement: true }),
-    tgId: integer("tg_id").notNull(),
-    name: text("name").notNull(),
-    meta: json("meta"),
-    createdAt: integer("created_at", { mode: "timestamp_ms" }).default(
-      sql`(unixepoch() * 1000)`,
-    ),
-  },
-  (t) => ({ tgIdx: index("idx_events_tg_name").on(t.tgId, t.name) }),
-);
-export const mcpServers = table("mcp_servers", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  name: text("name").notNull(),
-  url: text("url").notNull(),
-  headers: json("headers"),
-  enabled: boolean("enabled").default(true),
-  createdAt: integer("created_at", { mode: "timestamp" }).default(
-    sql`(unixepoch())`,
-  ),
-});
-export const marketerSkills = table("marketer_skills", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  skillId: text("skill_id").notNull().unique(),
-  name: text("name").notNull(),
-  useWhen: text("use_when").notNull().default(""),
-  content: text("content").notNull(),
-  active: boolean("active").default(true),
-  createdAt: integer("created_at", { mode: "timestamp" }).default(
-    sql`(unixepoch())`,
-  ),
-});
-export const marketerSkillFiles = table(
-  "marketer_skill_files",
-  {
-    id: integer("id").primaryKey({ autoIncrement: true }),
-    skillId: text("skill_id").notNull(),
-    path: text("path").notNull(),
-    content: text("content").notNull(),
-    createdAt: integer("created_at", { mode: "timestamp" }).default(
-      sql`(unixepoch())`,
-    ),
-  },
-  (t) => ({
-    fileIdx: index("idx_marketer_skill_files_key").on(t.skillId, t.path),
-  }),
-);

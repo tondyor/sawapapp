@@ -1,16 +1,9 @@
 import React from "react";
 import { AgentIcon } from "./icons.jsx";
 import { haptic } from "../lib/tg.js";
-const ACCENTS = {
-  chat: "#7C8CF8",
-  lawyer: "#C9A227",
-  marketer: "#34D399",
-  designer: "#F472B6",
-  copywriter: "#38BDF8",
-};
-function accentFor(agentId) {
-  return ACCENTS[agentId] ?? "#7C8CF8";
-}
+
+const ACCENT = "#7C8CF8";
+
 function formatTime(ms) {
   if (!ms) return "—";
   const d = new Date(ms);
@@ -25,13 +18,13 @@ function formatTime(ms) {
     ? `${hh}:${mm}`
     : `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
+
 export default function Drawer({
   open,
   conversations,
   currentId,
   onOpen,
   onDelete,
-  onFork,
   onNewChat,
   onClose,
 }) {
@@ -66,8 +59,8 @@ export default function Drawer({
             >
               <div className="conv-avatar">
                 <AgentIcon
-                  agentId={c.agentId ?? "chat"}
-                  color={accentFor(c.agentId)}
+                  agentId="chat"
+                  color={ACCENT}
                   size={34}
                   idp={`d-${c.id}`}
                 />
@@ -85,41 +78,6 @@ export default function Drawer({
                 </div>
               </div>
               <div className="conv-actions">
-                <button
-                  className="conv-act"
-                  title="Продолжить в новом чате"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    haptic();
-                    onFork(c.id);
-                  }}
-                >
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    aria-hidden="true"
-                  >
-                    <rect
-                      x="9"
-                      y="9"
-                      width="12"
-                      height="12"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <path
-                      d="M5 15V5a2 2 0 012-2h10"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                </button>
                 <button
                   className="conv-act danger"
                   title="Удалить"

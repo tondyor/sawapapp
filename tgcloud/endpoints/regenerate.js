@@ -12,7 +12,6 @@ export default async function (input, ctx) {
   try {
     return await startTurn({
       tgUser,
-      agentId: input?.agentId,
       conversationId,
       text: "",
       fromMessageId: messageId,
@@ -20,11 +19,6 @@ export default async function (input, ctx) {
   } catch (e) {
     const m = String(e?.message ?? e);
     if (e?.code) throw new EndpointError(m, { code: e.code });
-    if (m.includes("NVIDIA_API_KEY"))
-      throw new EndpointError(
-        "Сервис настраивается, ключ модели ещё не задан",
-        { code: "KEY_MISSING" },
-      );
     throw e;
   }
 }

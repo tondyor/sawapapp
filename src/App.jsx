@@ -1,30 +1,24 @@
 import React, { useEffect, useState, useRef, useCallback } from "react";
-import { IconPlus, IconChevron, Background } from "./components/icons.jsx";
-import AgentSheet from "./components/AgentSheet.jsx";
+import { IconPlus, Background } from "./components/icons.jsx";
 import Chat from "./components/Chat.jsx";
-import { initTelegram, callEndpoint, haptic, isTelegram } from "./lib/tg.js";
-import { logEvent } from "./lib/events.js";
+import { initTelegram, haptic, isTelegram } from "./lib/tg.js";
 import {
-  fetchAgents,
   fetchHistory,
   fetchConversations,
   deleteConversation,
-  forkConversation,
   editMessage as editMsg,
-  startConversation,
-  getTurnEvents,
   errorText,
 } from "./lib/api.js";
 import Drawer from "./components/Drawer.jsx";
-import Intro from "./components/Intro.jsx";
-import { eventsFromMeta } from "./lib/trace.js";
 import {
   startTurn as apiStartTurn,
   regenerateFrom as apiRegenerateFrom,
   sweepTurns as apiSweepTurns,
   stopTurn as apiStopTurn,
 } from "./lib/api.js";
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 function newTurnId() {
   return (
     "t-" +
@@ -33,9 +27,8 @@ function newTurnId() {
     Math.random().toString(36).slice(2, 10)
   );
 }
+
 export default function App() {
-  const [agents, setAgents] = useState([]);
-  const [agentId, setAgentId] = useState("chat");
   const [conversationId, setConversationId] = useState(null);
   const [messages, setMessages] = useState([]);
   // Ход хранится по чату: параллельные диалоги не делят состояние.
@@ -43,22 +36,17 @@ export default function App() {
   const [turnMap, setTurnMap] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [sheetOpen, setSheetOpen] = useState(false);
   const [notice, setNotice] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [conversations, setConversations] = useState([]);
   const [editingId, setEditingId] = useState(null);
   const [editContent, setEditContent] = useState("");
-  const [introDone, setIntroDone] = useState(false);
-  const [introExit, setIntroExit] = useState(false);
   const lastSent = useRef(null);
   const turnMapRef = useRef({});
   const convIdRef = useRef(null);
-  const agentIdRef = useRef(agentId);
-  const evAfterRef = useRef({});
+
   useEffect(() => {
     initTelegram();
-    logEvent("app_opened");
     if (!isTelegram()) {
       setNotice(
         "Открой этот экран через Telegram — приложение работает внутри бота SAWAP.",
@@ -66,12 +54,9 @@ export default function App() {
     }
     (async () => {
       try {
-        const list = await fetchAgents();
-        setAgents(list);
-        try {
-          const hist = await fetchHistory(null, null);
-          setAgentId(hist.agentId || "chat");
-        } catch (_) {}
+        const hist = await fetchHistory(null);
+        setConversationId(hist.conversationId ?? null);
+        setMessages(hist.messages ?? []);
       } catch (e) {
         setError(errorText(e));
       } finally {
@@ -80,12 +65,14 @@ export default function App() {
     })();
     refreshConversations();
   }, []);
+
   const refreshConversations = useCallback(async () => {
     try {
       const res = await fetchConversations();
       setConversations(res.conversations ?? []);
     } catch (_) {}
   }, []);
+
   const updateTurnMap = useCallback((fn) => {
     setTurnMap((prev) => {
       const next = fn(prev);
@@ -93,28 +80,13 @@ export default function App() {
       return next;
     });
   }, []);
-  const handleIntroExit = useCallback(() => {
-    setAgentId("chat");
-    setMessages([]);
-    setConversationId(null);
-    setError(null);
-    lastSent.current = null;
-    updateTurnMap((m) => {
-      const next = { ...m };
-      delete next.new;
-      return next;
-    });
-    setIntroExit(true);
-  }, [updateTurnMap]);
-  const agent = agents.find((a) => a.id === agentId) || agents[0];
+
   useEffect(() => {
     convIdRef.current = conversationId;
   }, [conversationId]);
-  useEffect(() => {
-    agentIdRef.current = agentId;
-  }, [agentId]);
+
   // Один фоновый цикл на все чаты: сервер продвигает ВСЕ ходы пользователя,
-  // UI только показывает трассу открытого чата и забирает готовые ответы.
+  // UI показывает живой текст открытого чата и забирает готовые ответы.
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -137,7 +109,7 @@ export default function App() {
                 return next;
               });
               if (String(convIdRef.current) === cidKey) {
-                if (t.message?.id) {
+                if (t.status === "done" && t.message?.id) {
                   setMessages((prev) =>
                     prev.some((x) => String(x.id) === String(t.message.id))
                       ? prev
@@ -147,12 +119,16 @@ export default function App() {
                             id: t.message.id,
                             role: "assistant",
                             content: t.message.content,
-                            agentId:
-                              t.message.meta?.agentId ?? agentIdRef.current,
                             meta: t.message.meta ?? null,
                           },
                         ],
                   );
+                } else if (t.status === "stopped") {
+                  // Частичный ответ мог сохраниться — подтягиваем историю.
+                  try {
+                    const hist = await fetchHistory(Number(cidKey));
+                    setMessages(hist.messages ?? []);
+                  } catch (_) {}
                 }
                 if (t.status === "error")
                   setError(t.error ?? "Ход завершился ошибкой");
@@ -165,32 +141,19 @@ export default function App() {
                 [cidKey]: {
                   turnId: t.turnId,
                   status: t.status,
-                  events: [],
+                  answerText: t.answerText ?? "",
                   startedAt: Date.now(),
                 },
               }));
             } else if (current) {
               updateTurnMap((m) => ({
                 ...m,
-                [cidKey]: { ...current, status: t.status },
+                [cidKey]: {
+                  ...current,
+                  status: t.status,
+                  answerText: t.answerText ?? current.answerText ?? "",
+                },
               }));
-            }
-          }
-          const openKey = String(convIdRef.current ?? "new");
-          const openTurn = turnMapRef.current[openKey];
-          if (openTurn?.turnId) {
-            const after = evAfterRef.current[openTurn.turnId] ?? 0;
-            const ev = await getTurnEvents(openTurn.turnId, after);
-            if (alive && ev?.events?.length) {
-              evAfterRef.current[openTurn.turnId] = ev.lastId ?? after;
-              updateTurnMap((m) => {
-                const e = m[openKey];
-                if (!e || e.turnId !== openTurn.turnId) return m;
-                return {
-                  ...m,
-                  [openKey]: { ...e, events: [...e.events, ...ev.events] },
-                };
-              });
             }
           }
         } catch (_) {}
@@ -201,31 +164,18 @@ export default function App() {
       alive = false;
     };
   }, [updateTurnMap, refreshConversations]);
+
   const handleSend = useCallback(
-    async (text, attachment = null, fileObj = null) => {
+    async (text) => {
       const key = String(conversationId ?? "new");
       if (turnMapRef.current[key]) return; // этот чат уже считает
-      lastSent.current = { text, agentId, conversationId, attachment, fileObj };
-      const localAtt = attachment
-        ? [attachment]
-        : fileObj
-          ? [
-              {
-                fileId: `local-${Date.now()}`,
-                name: fileObj.name,
-                mime: fileObj.type,
-                size: fileObj.size,
-                localUrl: URL.createObjectURL(fileObj),
-              },
-            ]
-          : null;
+      lastSent.current = { text, conversationId };
       setMessages((prev) => [
         ...prev,
         {
           id: `tmp-${Date.now()}`,
           role: "user",
-          content: text || (localAtt ? localAtt[0].name : ""),
-          attachments: localAtt,
+          content: text,
         },
       ]);
       setError(null);
@@ -233,25 +183,18 @@ export default function App() {
         ...m,
         [key]: {
           turnId: null,
-          status: "starting",
-          events: [],
+          status: "generating",
+          answerText: "",
           startedAt: Date.now(),
         },
       }));
-      let turnId = null;
       try {
-        const st = await apiStartTurn({
-          text,
-          agentId,
-          conversationId,
-          attachmentIds: attachment ? [attachment.fileId] : void 0,
-        });
-        turnId = st.turnId;
+        const st = await apiStartTurn({ text, conversationId });
         updateTurnMap((m) => {
           const e = m[key] ?? {
             turnId: null,
-            status: "starting",
-            events: [],
+            status: "generating",
+            answerText: "",
             startedAt: Date.now(),
           };
           const next = { ...m };
@@ -260,15 +203,15 @@ export default function App() {
             ...next,
             [String(st.conversationId)]: {
               ...e,
-              turnId,
-              status: st.status ?? "planning",
+              turnId: st.turnId,
+              status: st.status ?? "generating",
             },
           };
         });
         setConversationId(st.conversationId ?? conversationId);
         setMessages((prev) =>
           prev.map((m) =>
-            String(m.id).startsWith("tmp-") ? { ...m, id: `u-${turnId}` } : m,
+            String(m.id).startsWith("tmp-") ? { ...m, id: `u-${st.turnId}` } : m,
           ),
         );
       } catch (e) {
@@ -283,8 +226,9 @@ export default function App() {
         );
       }
     },
-    [agentId, conversationId, updateTurnMap],
+    [conversationId, updateTurnMap],
   );
+
   const handleStopTurn = useCallback(async () => {
     const key = String(convIdRef.current ?? "new");
     const tid = turnMapRef.current[key]?.turnId;
@@ -298,40 +242,23 @@ export default function App() {
       });
       const cid = convIdRef.current;
       if (cid) {
-        const hist = await fetchHistory(null, cid);
+        const hist = await fetchHistory(cid);
         setMessages(hist.messages ?? []);
       }
     } catch (e) {
       setNotice(errorText(e));
     }
   }, [updateTurnMap]);
+
   const handleRetry = useCallback(() => {
     if (lastSent.current) {
-      const {
-        text,
-        attachment,
-        fileObj,
-        agentId: a,
-        conversationId: c,
-      } = lastSent.current;
-      handleSend(text, attachment ?? null, fileObj ?? null, {
-        agentId: a,
-        conversationId: c,
-      });
+      const { text, conversationId: c } = lastSent.current;
+      handleSend(text, { conversationId: c });
     } else {
       setError(null);
     }
   }, [handleSend]);
-  const handleSelectAgent = useCallback(
-    (a) => {
-      setSheetOpen(false);
-      if (a.id === agentId) return;
-      setAgentId(a.id);
-      setError(null);
-      lastSent.current = null;
-    },
-    [agentId],
-  );
+
   const handleNewChat = useCallback(() => {
     haptic();
     setMessages([]);
@@ -345,21 +272,19 @@ export default function App() {
       return next;
     });
   }, [updateTurnMap]);
-  const handleOpenConversation = useCallback(
-    async (id) => {
-      setDrawerOpen(false);
-      setError(null);
-      try {
-        const hist = await fetchHistory(null, id);
-        setConversationId(hist.conversationId ?? id);
-        setAgentId(hist.agentId || agentId);
-        setMessages(hist.messages ?? []);
-      } catch (e) {
-        setNotice(errorText(e));
-      }
-    },
-    [agentId],
-  );
+
+  const handleOpenConversation = useCallback(async (id) => {
+    setDrawerOpen(false);
+    setError(null);
+    try {
+      const hist = await fetchHistory(id);
+      setConversationId(hist.conversationId ?? id);
+      setMessages(hist.messages ?? []);
+    } catch (e) {
+      setNotice(errorText(e));
+    }
+  }, []);
+
   const handleDeleteConversation = useCallback(
     async (id) => {
       if (!confirm("Удалить этот диалог?")) return;
@@ -383,29 +308,7 @@ export default function App() {
     },
     [conversationId, updateTurnMap],
   );
-  const handleForkConversation = useCallback(
-    async (id) => {
-      try {
-        const res = await forkConversation(id);
-        setDrawerOpen(false);
-        const hist = await fetchHistory(null, res.conversationId);
-        setConversationId(hist.conversationId ?? res.conversationId);
-        setAgentId(hist.agentId || agentId);
-        setMessages(hist.messages ?? []);
-        refreshConversations();
-      } catch (e) {
-        setNotice(errorText(e));
-      }
-    },
-    [agentId, refreshConversations],
-  );
-  const ensureConversationForUpload = useCallback(async () => {
-    if (conversationId) return conversationId;
-    const res = await startConversation(agentId);
-    setConversationId(res.conversationId ?? null);
-    refreshConversations();
-    return res.conversationId ?? null;
-  }, [conversationId, agentId, refreshConversations]);
+
   const handleEditSave = useCallback(
     async (messageId, content) => {
       const key = String(conversationId ?? "new");
@@ -415,8 +318,8 @@ export default function App() {
         ...m,
         [key]: {
           turnId: null,
-          status: "starting",
-          events: [],
+          status: "generating",
+          answerText: "",
           startedAt: Date.now(),
         },
       }));
@@ -426,14 +329,14 @@ export default function App() {
         updateTurnMap((m) => {
           const e = m[key] ?? {
             turnId: null,
-            status: "starting",
-            events: [],
+            status: "generating",
+            answerText: "",
             startedAt: Date.now(),
           };
           const next = { ...m };
           delete next[key];
           if (res.turnId)
-            next[cid] = { ...e, turnId: res.turnId, status: "planning" };
+            next[cid] = { ...e, turnId: res.turnId, status: "generating" };
           return next;
         });
         setMessages((prev) =>
@@ -453,22 +356,7 @@ export default function App() {
     },
     [conversationId, updateTurnMap, refreshConversations],
   );
-  const handleForkMessage = useCallback(
-    async (messageId) => {
-      if (!conversationId) return;
-      try {
-        const res = await forkConversation(conversationId, messageId);
-        const hist = await fetchHistory(null, res.conversationId);
-        setConversationId(hist.conversationId ?? res.conversationId);
-        setAgentId(hist.agentId || agentId);
-        setMessages(hist.messages ?? []);
-        refreshConversations();
-      } catch (e) {
-        setNotice(errorText(e));
-      }
-    },
-    [conversationId, agentId, refreshConversations],
-  );
+
   const handleRegenerate = useCallback(
     async (messageId) => {
       const key = String(conversationId ?? "new");
@@ -478,32 +366,27 @@ export default function App() {
         ...m,
         [key]: {
           turnId: null,
-          status: "starting",
-          events: [],
+          status: "generating",
+          answerText: "",
           startedAt: Date.now(),
         },
       }));
       try {
-        const st = await apiRegenerateFrom({
-          conversationId,
-          messageId,
-          agentId,
-        });
+        const st = await apiRegenerateFrom({ conversationId, messageId });
         const cid = String(st.conversationId ?? conversationId);
         updateTurnMap((m) => {
           const e = m[key] ?? {
             turnId: null,
-            status: "starting",
-            events: [],
+            status: "generating",
+            answerText: "",
             startedAt: Date.now(),
           };
           const next = { ...m };
           delete next[key];
           if (st.turnId)
-            next[cid] = { ...e, turnId: st.turnId, status: "planning" };
+            next[cid] = { ...e, turnId: st.turnId, status: "generating" };
           return next;
         });
-        setConversationId(st.conversationId ?? conversationId);
         setMessages((prev) => {
           const cut = prev.findIndex((m) => String(m.id) === String(messageId));
           return cut >= 0 ? prev.slice(0, cut + 1) : prev;
@@ -518,11 +401,12 @@ export default function App() {
         setError(errorText(e));
       }
     },
-    [conversationId, agentId, updateTurnMap, refreshConversations],
+    [conversationId, updateTurnMap, refreshConversations],
   );
+
   const openTurn = turnMap[conversationId ?? "new"] ?? null;
   return (
-    <div className="app" style={{ "--accent": agent?.color ?? "#7C8CF8" }}>
+    <div className="app" style={{ "--accent": "#7C8CF8" }}>
       <Background />
       <>
         <header className="header">
@@ -564,9 +448,6 @@ export default function App() {
           <div className="loader">Загрузка…</div>
         ) : (
           <Chat
-            key={introExit ? "chat-ready" : "chat-loading"}
-            agents={agents}
-            agentId={agentId}
             conversationId={conversationId}
             messages={messages}
             sending={Boolean(openTurn)}
@@ -589,27 +470,12 @@ export default function App() {
               });
             }}
             onEditMessage={setEditingId}
-            onForkMessage={handleForkMessage}
             onRegenerate={handleRegenerate}
-            agentName={agent?.name ?? "Агент"}
-            onSelectAgent={() => {
-              haptic();
-              setSheetOpen(true);
-            }}
             onNotice={setNotice}
             liveTurn={openTurn}
-            onEnsureConversation={ensureConversationForUpload}
             onStopTurn={handleStopTurn}
           />
         )}
-
-        <AgentSheet
-          open={sheetOpen}
-          agents={agents}
-          currentId={agentId}
-          onSelect={handleSelectAgent}
-          onClose={() => setSheetOpen(false)}
-        />
 
         <Drawer
           open={drawerOpen}
@@ -617,14 +483,9 @@ export default function App() {
           currentId={conversationId}
           onOpen={handleOpenConversation}
           onDelete={handleDeleteConversation}
-          onFork={handleForkConversation}
           onNewChat={handleNewChat}
           onClose={() => setDrawerOpen(false)}
         />
-
-        {!introDone && (
-          <Intro onDone={() => setIntroDone(true)} onExit={handleIntroExit} />
-        )}
       </>
     </div>
   );

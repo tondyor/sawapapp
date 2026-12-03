@@ -1,16 +1,12 @@
-// Ход: память и состояния. Модель НИКОГДА не стримится в изолят — телефон
-// держит стрим целиком, сервер получает токены короткими колбэками
-// (phoneIngest) и финалы шагов (phoneAdvance -> chain.advanceTurn).
-// Нарезки размышлений и «продолжай с места обрыва» больше не существует.
+// Ход обычного диалога: память и состояния. Модель НИКОГДА не стримится в
+// изолят — телефон держит стрим целиком, сервер получает токены короткими
+// колбэками (phoneIngest) и финал генерации (stage result_ready -> chain).
+// Продвижение делает сервер по вызову sweepTurns: все незавершённые ходы
+// пользователя идут параллельно, клиент ходы не двигает.
 import { db } from "sdk";
 import { eq, and, desc } from "sdk/db";
-import { turns, files, messages } from "../../schema.js";
-import { MAX_MESSAGE_CHARS } from "../config.js";
-import {
-  sanitizeTurnId,
-  createRecorder,
-  cleanupConversationTurns,
-} from "../turnEvents.js";
+import { turns, messages } from "../../schema.js";
+import { sanitizeTurnId } from "../util.js";
 import {
   prepareTurn,
   getHistory,
@@ -19,14 +15,18 @@ import {
   finishTurn,
   buildMeta,
 } from "../chat.js";
-import { sendFinal } from "../chatDraft.js";
-import { getAgentOrDefault } from "../agents.js";
-import { lastUserImages, resendStalled, firstTaskForTurn, advanceTurn } from "./chain.js";
-import { sendThinkingDraft } from "../chatDraft.js";
+import { sendThinkingDraft, sendFinal } from "../chatDraft.js";
+import {
+  firstTaskForTurn,
+  resendStalled,
+  advanceTurn,
+} from "./chain.js";
 import { sendTaskAsync, sendCancel } from "../relay.js";
+import { MAX_MESSAGE_CHARS } from "../config.js";
 
 const TERMINAL = ["done", "error", "stopped"];
 const STALE_MS = 120e3;
+
 function genTurnId() {
   return (
     sanitizeTurnId(
@@ -34,12 +34,14 @@ function genTurnId() {
     ) ?? `a-${Date.now().toString(36)}x`
   );
 }
+
 async function touch(turnId, patch) {
   await db
     .update(turns)
     .set({ ...patch, updatedAt: new Date() })
     .where(eq(turns.turnId, turnId));
 }
+
 async function loadOwnedTurn(turnId, tgId) {
   const row = await db
     .select()
@@ -49,6 +51,7 @@ async function loadOwnedTurn(turnId, tgId) {
   if (!row || row.tgId !== tgId) return null;
   return row;
 }
+
 async function donePayload(turn) {
   if (!turn.answerMessageId) return { status: turn.status };
   const m = await db
@@ -62,22 +65,18 @@ async function donePayload(turn) {
     message: { id: m.id, content: m.content, meta: m.meta ?? null },
   };
 }
+
 export async function startTurn({
   tgUser,
-  agentId,
   text,
   conversationId,
-  attachmentIds,
   fromMessageId,
   turnId: requestedTurnId,
 }) {
-  let prepared, question;
+  let conv, history, question;
   if (fromMessageId) {
-    const conv0 = await getConversationById(
-      Number(conversationId) || 0,
-      tgUser.id,
-    );
-    if (!conv0) {
+    conv = await getConversationById(Number(conversationId) || 0, tgUser.id);
+    if (!conv) {
       const e = new Error("Диалог не найден");
       e.code = "CONV_NOT_FOUND";
       throw e;
@@ -88,7 +87,8 @@ export async function startTurn({
       .where(
         and(
           eq(messages.id, Number(fromMessageId)),
-          eq(messages.conversationId, conv0.id),
+          eq(messages.conversationId, conv.id),
+          eq(messages.tgId, tgUser.id),
         ),
       )
       .get();
@@ -97,140 +97,71 @@ export async function startTurn({
       e.code = "MESSAGE_NOT_FOUND";
       throw e;
     }
-    await deleteMessagesAfter(conv0.id, msg.id);
-    prepared = {
-      agent: getAgentOrDefault(agentId ?? conv0.agentId),
-      conv: conv0,
-      history: await getHistory(conv0.id),
-    };
-    question =
-      String(msg.content ?? "").trim() || "изображение";
+    await deleteMessagesAfter(conv.id, tgUser.id, msg.id);
+    history = await getHistory(conv.id, tgUser.id);
+    question = String(msg.content ?? "").trim();
   } else {
-    if (
-      (!text || !String(text).trim()) &&
-      !(attachmentIds && attachmentIds.length)
-    ) {
+    if (!text || !String(text).trim()) {
       const e = new Error("Пустое сообщение");
       e.code = "EMPTY_MESSAGE";
       throw e;
     }
-    if (String(text ?? "").length > MAX_MESSAGE_CHARS) {
+    if (String(text).length > MAX_MESSAGE_CHARS) {
       const e = new Error(
         `Сообщение слишком длинное (максимум ${MAX_MESSAGE_CHARS} символов)`,
       );
       e.code = "TOO_LONG";
       throw e;
     }
-    prepared = await prepareTurn({
+    const prepared = await prepareTurn({
       tgUser,
-      agentId,
       text,
       conversationId,
-      attachments: attachmentIds
-        ? await resolveAttachments(tgUser.id, attachmentIds)
-        : null,
       reuseLastUser: true,
       forceNewConversation: !conversationId,
     });
-    question =
-      String(text ?? "").trim() || (attachmentIds?.length ? "изображение" : "");
+    conv = prepared.conv;
+    history = prepared.history;
+    question = String(text).trim();
   }
-  const { agent, conv, history } = prepared;
-  const turnId =
-    sanitizeTurnId(requestedTurnId) ?? genTurnId();
-  const recorder = createRecorder({
-    turnId,
-    conversationId: conv.id,
-    tgId: conv.tgId,
-  });
-  await cleanupConversationTurns(conv.id, turnId);
-  await recorder.event("start", {
-    model: null,
-    agentId: agent.id,
-    agentName: agent.name,
-    pipeline: true,
-  });
+  const turnId = sanitizeTurnId(requestedTurnId) ?? genTurnId();
   const [row] = await db
     .insert(turns)
     .values({
       turnId,
       conversationId: conv.id,
       tgId: conv.tgId,
-      agentId: agent.id,
-      status: "planning",
+      status: "generating",
       question,
-      plan: null,
-      currentStep: 0,
-      findings: [],
-      stepText: "",
-      stepDone: false,
-      stepAttempts: 0,
+      answerText: "",
+      answerDone: false,
+      llmPending: null,
     })
     .returning();
-  const hasImages = lastUserImages(history).length > 0;
-  await recorder.event("plan_wait", { hasImages });
-  await sendThinkingDraft({ tgId: conv.tgId, turnId, recorder });
+  await sendThinkingDraft({ tgId: conv.tgId, turnId });
   return {
     turnId: row.turnId,
     conversationId: conv.id,
-    agentId: agent.id,
-    agentName: agent.name,
     status: row.status,
-    plan: row.plan,
-    planMeta: { ok: true, pending: true },
   };
 }
-async function resolveAttachments(tgId, ids) {
-  const out = [];
-  for (const fid of ids.slice(0, 4).map(Number).filter(Boolean)) {
-    const row = await db.select().from(files).where(eq(files.id, fid)).get();
-    if (!row || row.tgId !== tgId) {
-      const e = new Error("Вложение не найдено");
-      e.code = "FILE_NOT_FOUND";
-      throw e;
-    }
-    out.push({
-      fileId: row.id,
-      name: row.name,
-      mime: row.mime,
-      size: row.size,
-    });
-  }
-  return out;
-}
+
 // Один короткий шаг хода. Выполняется сервером по вызову sweeper'а:
-// клиент не является обязательным условием продвижения цепочки.
-async function closeStuck(turn, conv, reason) {
-  const tid = turn.turnId;
-  const recorder = createRecorder({
-    turnId: tid,
-    conversationId: turn.conversationId,
-    tgId: turn.tgId,
-  });
-  await recorder.event("error", { message: reason });
-  try {
-    const m = await finishTurn(
-      conv,
-      "[ответ не получен: модель недоступна]",
-      buildMeta({ started: Date.now(), steps: [], error: reason }),
-    );
-    await touch(tid, {
-      status: "error",
-      error: reason,
-      llmPending: null,
-      answerMessageId: m?.id ?? null,
-    });
-  } catch (_) {
-    await touch(tid, { status: "error", error: reason, llmPending: null });
-  }
+// клиент не является обязательным условием продвижения.
+async function closeError(turn, reason) {
+  await touch(turn.turnId, { status: "error", error: reason, llmPending: null });
 }
+
 async function stepTurn(turn) {
   const tid = turn.turnId;
   const tgId = turn.tgId;
   const ctx = turn.llmCtx ?? {};
-  const base = { turnId: tid, conversationId: turn.conversationId };
-  // Готовый результат шага продвигается при любом статусе: план приходит,
-  // пока ход ещё planning.
+  const base = {
+    turnId: tid,
+    conversationId: turn.conversationId,
+    answerText: turn.answerText ?? "",
+  };
+  // Готовый результат генерации продвигается при любом статусе.
   if (turn.llmPending && ctx.stage === "result_ready") {
     // Атомарный захват результата: параллельный sweep не должен
     // зафинализировать один и тот же ход второй раз.
@@ -254,10 +185,8 @@ async function stepTurn(turn) {
       try {
         await sendTaskAsync(r.next);
       } catch (_) {}
-    } else if (r?.ok && fresh && !TERMINAL.includes(fresh.status)) {
-      const conv = await getConversationById(turn.conversationId, tgId);
-      if (conv)
-        await closeStuck(turn, conv, "ход завершён без результата");
+    } else if (r?.done && r?.failed && fresh && !TERMINAL.includes(fresh.status)) {
+      await closeError(turn, "ход завершён без результата");
       return { ...base, status: "error", error: "ход завершён без результата" };
     }
     if (fresh && TERMINAL.includes(fresh.status)) {
@@ -280,28 +209,23 @@ async function stepTurn(turn) {
       waiting: true,
     };
   }
-  if (turn.status === "planning" && !turn.llmPending) {
+  if (turn.status === "generating" && !turn.llmPending) {
     const first = await firstTaskForTurn({ turnId: tid, tgId });
     if (first) {
       try {
         await sendTaskAsync(first);
       } catch (e) {
-        const err = String(e?.message ?? e).slice(0, 200);
-        await touch(tid, { llmPending: null });
-        const recorder = createRecorder({
-          turnId: tid,
-          conversationId: turn.conversationId,
-          tgId,
-        });
-        await recorder.event("relay_fail", { message: err });
-        return { ...base, status: "planning", planError: err };
+        // Релей недоступен: ход остаётся generating без pending —
+        // следующий sweep повторит выдачу сам.
+        return {
+          ...base,
+          status: "generating",
+          waiting: true,
+          relayError: String(e?.message ?? e).slice(0, 200),
+        };
       }
     }
-    return { ...base, status: "planning", pending: true };
-  }
-  if (turn.status === "executing" || turn.status === "synthesizing") {
-    if (ctx.stage === "advancing")
-      return { ...base, status: turn.status, waiting: true };
+    return { ...base, status: "generating", pending: true };
   }
   if (turn.llmPending) {
     const sentAt = turn.llmSentAt ? new Date(turn.llmSentAt).getTime() : 0;
@@ -311,13 +235,10 @@ async function stepTurn(turn) {
     const activeAt = Math.max(sentAt, updatedAt);
     if (activeAt && Date.now() - activeAt > STALE_MS) {
       if (Number(ctx.resent ?? 0) >= 6) {
-        const conv = await getConversationById(turn.conversationId, tgId);
-        if (conv)
-          await closeStuck(
-            turn,
-            conv,
-            "модель недоступна: задание не выполнено после 7 попыток",
-          );
+        await closeError(
+          turn,
+          "модель недоступна: задание не выполнено после 7 попыток",
+        );
         return { ...base, status: "error", error: "модель недоступна" };
       }
       const payload = await resendStalled({ turnId: tid, tgId });
@@ -329,39 +250,9 @@ async function stepTurn(turn) {
     }
     return { ...base, status: turn.status, waiting: true };
   }
-  if (turn.status === "executing" || turn.status === "synthesizing") {
-    const conv = await getConversationById(turn.conversationId, tgId);
-    if (conv) await closeStuck(turn, conv, "цепочка хода прервана");
-    return { ...base, status: "error", error: "ход прерван" };
-  }
   return { ...base, status: turn.status };
 }
-// Один ход (совместимость со старым эндпоинтом).
-export async function runTurnStep({ turnId, tgId }) {
-  const tid = sanitizeTurnId(turnId);
-  if (!tid) {
-    const e = new Error("Некорректный turnId");
-    e.code = "BAD_TURN";
-    throw e;
-  }
-  const turn = await loadOwnedTurn(tid, tgId);
-  if (!turn) {
-    const e = new Error("Ход не найден");
-    e.code = "TURN_NOT_FOUND";
-    throw e;
-  }
-  if (TERMINAL.includes(turn.status)) {
-    if (turn.status === "done") return await donePayload(turn);
-    return {
-      status: turn.status,
-      currentStep: turn.currentStep,
-      plan: turn.plan,
-      findings: turn.findings,
-      ...(turn.status === "error" ? { error: turn.error } : {}),
-    };
-  }
-  return await stepTurn(turn);
-}
+
 // Все незавершённые ходы пользователя за один вызов: параллельные чаты
 // продвигаются вместе, Close/Resume не зависит от открытого экрана.
 export async function sweepTurns({ tgId }) {
@@ -382,6 +273,7 @@ export async function sweepTurns({ tgId }) {
         turnId: turn.turnId,
         conversationId: turn.conversationId,
         status: turn.status,
+        answerText: turn.answerText ?? "",
         waiting: true,
         sweepError: String(e?.message ?? e).slice(0, 120),
       });
@@ -389,38 +281,7 @@ export async function sweepTurns({ tgId }) {
   }
   return { turns: out };
 }
-// Совместимость с клиентом: синтез выполняет телефон, здесь только состояние.
-export async function finishTurnSynthesis({ turnId, tgId }) {
-  const tid = sanitizeTurnId(turnId);
-  if (!tid) {
-    const e = new Error("Некорректный turnId");
-    e.code = "BAD_TURN";
-    throw e;
-  }
-  const turn = await loadOwnedTurn(tid, tgId);
-  if (!turn) {
-    const e = new Error("Ход не найден");
-    e.code = "TURN_NOT_FOUND";
-    throw e;
-  }
-  if (turn.status === "done") return await donePayload(turn);
-  if (turn.status === "stopped") return { status: "stopped" };
-  if (turn.status === "error") return { status: "error", error: turn.error };
-  if (turn.status === "synthesizing") {
-    return {
-      status: "synthesizing",
-      partial: true,
-      appended: 0,
-      totalChars: (turn.answerText ?? "").length,
-    };
-  }
-  return {
-    status: turn.status,
-    currentStep: turn.currentStep,
-    plan: turn.plan,
-    findings: turn.findings,
-  };
-}
+
 export async function stopTurn({ turnId, tgId }) {
   const tid = sanitizeTurnId(turnId);
   if (!tid) {
@@ -435,90 +296,32 @@ export async function stopTurn({ turnId, tgId }) {
     throw e;
   }
   if (TERMINAL.includes(turn.status)) return { status: turn.status };
-  const conv = await getConversationById(turn.conversationId, tgId);
-  const findings = Array.isArray(turn.findings) ? turn.findings : [];
-  const done = findings.filter((f) => f.ok);
-  const failed = findings.filter((f) => !f.ok);
-  const lines = ["⏹ Ход остановлен."];
-  if (findings.length) {
-    lines.push(
-      `Шагов выполнено: ${done.length}${failed.length ? `, не удалось: ${failed.length}` : ""}.`,
-    );
-    lines.push(...done.slice(0, 6).map((f) => `• ${f.title || f.type}`));
-    if (failed.length)
-      lines.push(...failed.slice(0, 3).map((f) => `✕ ${f.title || f.type}`));
-    if (done.some((f) => f.text)) {
-      lines.push("");
-      lines.push("Найдено к моменту остановки:");
-      for (const f of done.filter((x) => x.text).slice(0, 4))
-        lines.push(`— ${String(f.text).slice(0, 300)}`);
+  const partial = String(turn.answerText ?? "").trim();
+  if (partial) {
+    // Частичный текст — настоящий контент: сохраняем его как ответ.
+    const conv = await getConversationById(turn.conversationId, tgId);
+    if (conv) {
+      try {
+        const m = await finishTurn(
+          conv,
+          partial,
+          buildMeta({
+            started: turn.llmCtx?.startedAt ?? Date.now(),
+            error: "stopped by user",
+          }),
+        );
+        await touch(tid, {
+          status: "stopped",
+          answerDone: true,
+          answerMessageId: m.id,
+          llmPending: null,
+        });
+        await sendFinal({ tgId: turn.tgId, turnId: tid, text: partial });
+        return { status: "stopped", saved: true };
+      } catch (_) {}
     }
-  } else {
-    lines.push("Ход остановлен до завершения шагов.");
-  }
-  if (conv) {
-    try {
-      await finishTurn(
-        conv,
-        lines.join("\n"),
-        buildMeta({
-          started: Date.now(),
-          steps: findings.map((f) => ({
-            type: f.type,
-            title: f.title,
-            ms: f.ms,
-            ok: f.ok,
-          })),
-          error: "stopped by user",
-        }),
-      );
-    } catch (_) {}
   }
   await touch(tid, { status: "stopped", llmPending: null });
   await sendCancel(tid);
-  const recorder = createRecorder({
-    turnId: tid,
-    conversationId: turn.conversationId,
-    tgId,
-  });
-  await recorder.event("stop", { steps: done.length });
-  await sendFinal({ tgId: turn.tgId, turnId: tid, text: lines.join("\n"), recorder });
-  return {
-    status: "stopped",
-    stepsDone: done.length,
-    summary: lines.join("\n"),
-  };
-}
-export async function getTurn({ turnId, conversationId, tgId }) {
-  if (turnId) {
-    const row = await loadOwnedTurn(sanitizeTurnId(turnId) ?? "", tgId);
-    return row ? turnView(row) : null;
-  }
-  const rows = await db
-    .select()
-    .from(turns)
-    .where(
-      and(
-        eq(turns.conversationId, Number(conversationId) || 0),
-        eq(turns.tgId, tgId),
-      ),
-    )
-    .orderBy(desc(turns.createdAt))
-    .limit(10)
-    .all();
-  const active = rows.find((r) => !TERMINAL.includes(r.status));
-  return active ? turnView(active) : null;
-}
-function turnView(row) {
-  return {
-    turnId: row.turnId,
-    conversationId: row.conversationId,
-    status: row.status,
-    question: row.question,
-    plan: row.plan,
-    currentStep: row.currentStep,
-    findings: row.findings,
-    error: row.error,
-    createdAt: row.createdAt,
-  };
+  return { status: "stopped", saved: false };
 }

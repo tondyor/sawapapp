@@ -1,4 +1,6 @@
 import { db, EndpointError } from "sdk";
+import { eq } from "sdk/db";
+import { conversations } from "../schema.js";
 import {
   getConversationById,
   getHistory,
@@ -14,32 +16,25 @@ export default async function (input, ctx) {
     if (!conv)
       throw new EndpointError("Диалог не найден", { code: "NOT_FOUND" });
   } else {
-    conv = await latestConversation(userRow, input?.agentId ?? null);
+    conv = await latestConversation(userRow);
   }
   if (!conv) {
     return {
       conversationId: null,
-      agentId: userRow.agentId,
       title: null,
       messages: [],
     };
   }
-  const history = await getHistory(conv.id, 100);
+  const history = await getHistory(conv.id, tgUser.id, 100);
   return {
     conversationId: conv.id,
-    agentId: conv.agentId,
     title: conv.title,
     messages: history.map((m) => ({
       id: m.id,
       role: m.role,
       content: m.content,
-      agentId: m.agentId,
       meta: m.meta ?? null,
-      attachments: m.attachments ?? null,
-      createdAt:
-        m.createdAt instanceof Date
-          ? m.createdAt.getTime()
-          : (m.createdAt ?? null),
+      createdAt: m.createdAt,
     })),
   };
 }

@@ -1,12 +1,8 @@
+// Меню-бот: только вход в приложение. Весь чат живёт в Mini App.
 import { api } from "sdk";
-import { ensureUser, setAgent, createConversation } from "../lib/chat.js";
-import {
-  AGENTS,
-  getAgent,
-  getAgentOrDefault,
-  DEFAULT_AGENT_ID,
-} from "../lib/agents.js";
-import { APP_URL } from "../lib/config.js";
+import { ensureUser, createConversation } from "../lib/chat.js";
+import { APP_URL, BOT_COMMANDS } from "../lib/config.js";
+
 export default async function (message) {
   const chatId = message?.chat?.id;
   const from = message?.from;
@@ -24,7 +20,7 @@ export default async function (message) {
     ) {
       await api.sendMessage({
         chat_id: chatId,
-        text: "Файлы и фото принимают агенты в приложении.",
+        text: "Файлы не поддерживаются — напиши текстом в приложении.",
       });
     }
     return;
@@ -35,10 +31,11 @@ export default async function (message) {
   }
   await api.sendMessage({
     chat_id: chatId,
-    text: "Общение с агентами — в приложении: там ход с планом, шагами и трассой размышлений.",
+    text: "Общение — в приложении: там живой стрим ответа и вся история диалогов.",
     ...(APP_URL ? { reply_markup: appKeyboard() } : {}),
   });
 }
+
 function appKeyboard() {
   return {
     inline_keyboard: [
@@ -46,68 +43,34 @@ function appKeyboard() {
     ],
   };
 }
+
 async function handleCommand(chatId, from, text) {
-  const [rawCmd, ...rest] = text.split(/\s+/);
+  const [rawCmd] = text.split(/\s+/);
   const cmd = rawCmd.split("@")[0].toLowerCase();
-  const arg = rest.join(" ").trim();
   switch (cmd) {
     case "/start": {
-      const user = await ensureUser(from);
-      const agent = getAgentOrDefault(user.agentId);
-      await api.sendMessage({
-        chat_id: chatId,
-        text: welcomeText(agent),
-        reply_markup: agentKeyboard(user.agentId),
-      });
-      return;
-    }
-    case "/agents": {
-      const user = await ensureUser(from);
-      await api.sendMessage({
-        chat_id: chatId,
-        text: agentsText(user.agentId),
-        reply_markup: agentKeyboard(user.agentId),
-      });
-      return;
-    }
-    case "/agent": {
-      const agent = getAgent(arg);
-      if (!agent) {
-        await api.sendMessage({
-          chat_id: chatId,
-          text: `Нет такого агента. Доступны: ${AGENTS.filter(
-            (a) => a.active !== false,
-          )
-            .map((a) => a.name)
-            .join(", ")}.`,
-          reply_markup: agentKeyboard(null),
-        });
-        return;
-      }
-      if (agent.active === false) {
-        await api.sendMessage({
-          chat_id: chatId,
-          text: `Агент «${agent.name}» ещё в разработке — скоро появится.`,
-        });
-        return;
-      }
       await ensureUser(from);
-      await setAgent(from.id, agent.id);
+      try {
+        await api.setMyCommands({ commands: BOT_COMMANDS });
+      } catch (_) {}
       await api.sendMessage({
         chat_id: chatId,
-        text: `Агент по умолчанию: ${agent.name}.`,
-        reply_markup: agentKeyboard(agent.id),
+        text: [
+          "Привет! Это SAWAP — обычный чат с нейросетью.",
+          "",
+          "Пиши вопрос в приложении — ответ появится в реальном времени, по мере генерации.",
+        ].join("\n"),
+        ...(APP_URL ? { reply_markup: appKeyboard() } : {}),
       });
       return;
     }
     case "/new": {
       const user = await ensureUser(from);
-      const agent = getAgentOrDefault(user.agentId);
-      await createConversation(user, agent.id, "Новый диалог");
+      await createConversation(user, "Новый диалог");
       await api.sendMessage({
         chat_id: chatId,
-        text: `Начат новый диалог с агентом «${agent.name}» в приложении.`,
-        reply_markup: agentKeyboard(agent.id),
+        text: "Начат новый диалог. Открой приложение и напиши первое сообщение.",
+        ...(APP_URL ? { reply_markup: appKeyboard() } : {}),
       });
       return;
     }
@@ -115,14 +78,13 @@ async function handleCommand(chatId, from, text) {
       await api.sendMessage({
         chat_id: chatId,
         text: [
-          "SAWAP — чат с AI-агентами разных ролей.",
+          "SAWAP — чат с нейросетью.",
           "",
           "Команды:",
-          "/agents — выбрать агента",
           "/new — начать новый диалог",
-          "/agent <имя> — агент по умолчанию",
+          "/help — помощь",
           "",
-          "Общение — в приложении: план хода, шаги, трасса размышлений.",
+          "Общение — в приложении.",
         ].join("\n"),
         ...(APP_URL ? { reply_markup: appKeyboard() } : {}),
       });
@@ -135,40 +97,3 @@ async function handleCommand(chatId, from, text) {
       });
   }
 }
-function welcomeText(agent) {
-  return [
-    `Привет! Это SAWAP — здесь ты общаешься с AI-агентами, каждый со своей специальностью.`,
-    "",
-    `Агент по умолчанию: «${agent.name}» — ${agent.tagline.toLowerCase()}.`,
-    "",
-    "Открой приложение и напиши ему там — с планом, шагами и трассой размышлений.",
-  ].join("\n");
-}
-function agentsText(currentId) {
-  const active = AGENTS.filter((a) => a.active !== false);
-  const soonCount = AGENTS.length - active.length;
-  const lines = ["Агенты SAWAP:", ""];
-  for (const a of active) {
-    lines.push(
-      `${a.id === currentId ? "•" : "–"} ${a.name} — ${a.description}`,
-    );
-  }
-  if (soonCount > 0)
-    lines.push(
-      "",
-      `+ ещё ${soonCount} агентов в разработке — скоро в приложении.`,
-    );
-  return lines.join("\n");
-}
-function agentKeyboard(currentId) {
-  const rows = AGENTS.filter((a) => a.active !== false).map((a) => [
-    {
-      text: (a.id === currentId ? "• " : "") + a.name,
-      callback_data: `agent:${a.id}`,
-    },
-  ]);
-  if (APP_URL)
-    rows.push([{ text: "Открыть приложение", web_app: { url: APP_URL } }]);
-  return { inline_keyboard: rows };
-}
-export { DEFAULT_AGENT_ID };

@@ -3,9 +3,9 @@
 // Сервер Telegram присылает задание вебхуком POST /task (X-SAWAP-KEY) и
 // мгновенно получает «принято». Телефон стримит NVIDIA и В РЕАЛЬНОМ ВРЕМЕНИ
 // отдаёт токены обратно короткими колбэками manage/run (phoneIngest) — они
-// пишутся в память и черновики Telegram. Финал шага — phoneAdvance (полный
-// набор модулей из sources.json), он продвигает ход и возвращает следующее
-// задание — телефон выполняет его сам. Изолят нигде не ждёт модель.
+// пишутся в память хода и черновики Telegram. Финал складывается в ход
+// (stage result_ready), продвигает его сервер при очередном sweepTurns.
+// Изолят нигде не ждёт модель. Обычный диалог: один тип задания «chat».
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -35,7 +35,7 @@ for (const k of ["manageToken", "key", "nvidiaKey"]) {
 const PORT = Number(cfg.port) || 8787;
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-const AGENT_VERSION = "sawap-agent-v3";
+const AGENT_VERSION = "sawap-agent-v4";
 log("СТАРТ", AGENT_VERSION);
 
 // Модуль саморегистрации (manage/run): адрес телефона в settings.
@@ -61,8 +61,8 @@ const REGISTER_MODULE = [
   "}",
 ].join("\n");
 
-// Приёмник токенов (manage/run, самодостаточный ~2 КБ): память + трасса +
-// черновики Telegram в реальном времени.
+// Приёмник токенов (manage/run, самодостаточный ~1.5 КБ): память хода +
+// черновики Telegram в реальном времени. Обычный диалог: только answerText.
 const INGEST_MODULE = [
   'import { db, api } from "sdk";',
   'import { eq } from "sdk/db";',
@@ -72,19 +72,9 @@ const INGEST_MODULE = [
   '  conversationId: integer("conversation_id"),',
   '  tgId: integer("tg_id"),',
   '  status: text("status"),',
-  '  stepText: text("step_text"),',
   '  answerText: text("answer_text"),',
   '  llmCtx: json("llm_ctx"),',
   '  updatedAt: integer("updated_at", { mode: "timestamp_ms" }),',
-  "});",
-  'const turnEvents = table("turn_events", {',
-  '  id: integer("id").primaryKey({ autoIncrement: true }),',
-  '  turnId: text("turn_id"),',
-  '  conversationId: integer("conversation_id"),',
-  '  tgId: integer("tg_id"),',
-  '  type: text("type"),',
-  '  payload: json("payload"),',
-  '  createdAt: integer("created_at", { mode: "timestamp_ms" }),',
   "});",
   'const conversations = table("conversations", {',
   '  id: integer("id").primaryKey(),',
@@ -118,34 +108,19 @@ const INGEST_MODULE = [
   "  const patch = { updatedAt: now };",
   "  if (fresh) {",
   "    patch.llmCtx = { ...(t.llmCtx ?? {}), streamed: input.nonce };",
-  "    patch.stepText = \"\";",
-  "    if (input.ingest === \"synth\") patch.answerText = \"\";",
-  "  }",
-  "  const ev = (type, payload) => db.insert(turnEvents).values({ turnId: t.turnId, conversationId: t.conversationId, tgId: t.tgId, type, ...(payload ? { payload } : {}) }).run();",
-  "  let draftText = null; let thinking = null;",
-  "  if (input.reasoning) {",
-  '    patch.stepText = (fresh ? "" : (t.stepText ?? "")) + input.reasoning;',
-  '    await ev("reasoning", { text: input.reasoning });',
-  '    if (input.ingest === "synth" && !(patch.answerText ?? t.answerText ?? "").length) thinking = patch.stepText;',
-  '    if (input.ingest === "step" && !(patch.stepText ?? "").length) thinking = input.reasoning;',
+  '    patch.answerText = "";',
   "  }",
   "  if (input.content) {",
-  '    if (input.ingest === "synth") { patch.answerText = (fresh ? "" : (t.answerText ?? "")) + input.content; draftText = patch.answerText; }',
-  '    else { patch.stepText = (patch.stepText ?? (t.stepText ?? "")) + input.content; }',
-  '    await ev("content", { text: input.content });',
+  '    patch.answerText = (fresh ? "" : (t.answerText ?? "")) + input.content;',
   "  }",
   "  await db.update(turns).set(patch).where(eq(turns.turnId, t.turnId)).run();",
-  "  try {",
-  "    const draftId = draftIdFor(t.turnId);",
-  "    if (draftText != null) {",
-  "      try { await api.sendRichMessageDraft({ chat_id: t.tgId, draft_id: draftId, rich_message: { markdown: String(draftText).slice(0, 32000) }, can_stop: true }); }",
-  "      catch (_) { await api.sendMessageDraft({ chat_id: t.tgId, draft_id: draftId, text: String(draftText).slice(0, 4095), can_stop: true }); }",
-  "    } else if (thinking != null) {",
-  '      const html = thinking ? ("<tg-thinking>" + String(thinking).slice(0, 30000).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") + "</tg-thinking>") : "<tg-thinking>Thinking...</tg-thinking>";',
-  "      try { await api.sendRichMessageDraft({ chat_id: t.tgId, draft_id: draftId, rich_message: { html }, can_stop: true }); }",
-  "      catch (_) { await api.sendMessageDraft({ chat_id: t.tgId, draft_id: draftId, text: \"\", can_stop: true }); }",
-  "    }",
-  "  } catch (_) {}",
+  "  if (patch.answerText != null) {",
+  "    try {",
+  "      const draftId = draftIdFor(t.turnId);",
+  "      try { await api.sendRichMessageDraft({ chat_id: t.tgId, draft_id: draftId, rich_message: { markdown: String(patch.answerText).slice(0, 32000) }, can_stop: true }); }",
+  "      catch (_) { await api.sendMessageDraft({ chat_id: t.tgId, draft_id: draftId, text: String(patch.answerText).slice(0, 4095), can_stop: true }); }",
+  "    } catch (_) {}",
+  "  }",
   "  return { ok: true };",
   "}",
 ].join("\n");
@@ -236,7 +211,7 @@ const controllers = new Map(); // turnId -> AbortController (последнее 
 
 function buildNvidiaBody(task) {
   const opts = task.opts ?? {};
-  const body = {
+  return {
     model: task.model,
     messages: task.messages,
     temperature: opts.temperature ?? 0.7,
@@ -244,18 +219,11 @@ function buildNvidiaBody(task) {
     stream: true,
     stream_options: { include_usage: true },
   };
-  if (typeof opts.reasoningEffort === "string") body.reasoning_effort = opts.reasoningEffort;
-  else if (opts.thinking === true) body.chat_template_kwargs = { thinking: true };
-  if (opts.tools && opts.tools.length) {
-    body.tools = opts.tools;
-    body.tool_choice = "auto";
-  }
-  return body;
 }
 
-async function ingest(task, { content, reasoning, done, result, error }) {
+async function ingest(task, { content, done, result, error }) {
   if (task.ingest === "none" && !done) return;
-  if (!done && !content && !reasoning) return;
+  if (!done && !content) return;
   try {
     await manageRun(
       "endpoints/phoneIngest",
@@ -266,7 +234,6 @@ async function ingest(task, { content, reasoning, done, result, error }) {
         ingest: task.ingest,
         kind: task.kind,
         content: content || "",
-        reasoning: reasoning || "",
         ...(done ? { done: true, result: result ?? null, error: error ?? null } : {}),
       },
     );
@@ -278,13 +245,10 @@ async function ingest(task, { content, reasoning, done, result, error }) {
 async function runTask(task) {
   const body = buildNvidiaBody(task);
   const ac = new AbortController();
-  controllers.set(task.turnId, ac);
+  if (task.turnId) controllers.set(task.turnId, ac);
   const t0 = Date.now();
   let content = "";
-  let reasoning = "";
   let pendContent = "";
-  let pendReasoning = "";
-  const toolAcc = new Map();
   let usage = null;
   let finish = null;
   let model = null;
@@ -294,19 +258,12 @@ async function runTask(task) {
   });
   let lastFlush = Date.now();
   const flush = async (force = false) => {
-    if (
-      !force &&
-      pendContent.length < 120 &&
-      pendReasoning.length < 200 &&
-      Date.now() - lastFlush < 1000
-    )
+    if (!force && pendContent.length < 120 && Date.now() - lastFlush < 1000)
       return;
     const c = pendContent;
-    const r = pendReasoning;
     pendContent = "";
-    pendReasoning = "";
     lastFlush = Date.now();
-    await ingest(task, { content: c, reasoning: r });
+    await ingest(task, { content: c });
   };
   try {
     const up = await fetch(`${NVIDIA_BASE}/chat/completions`, {
@@ -351,47 +308,23 @@ async function runTask(task) {
         const ch = j?.choices?.[0];
         if (!ch) continue;
         const d = ch.delta ?? {};
-        if (typeof d.reasoning_content === "string" && d.reasoning_content) {
-          reasoning += d.reasoning_content;
-          pendReasoning += d.reasoning_content;
-        }
         if (typeof d.content === "string" && d.content) {
           content += d.content;
           pendContent += d.content;
         }
-        if (Array.isArray(d.tool_calls)) {
-          for (const tc of d.tool_calls) {
-            const i = tc.index ?? 0;
-            const prev = toolAcc.get(i) ?? {
-              id: tc.id ?? null,
-              type: "function",
-              function: { name: "", arguments: "" },
-            };
-            if (tc.id) prev.id = tc.id;
-            if (tc.function?.name) prev.function.name = tc.function.name;
-            if (tc.function?.arguments) prev.function.arguments += tc.function.arguments;
-            toolAcc.set(i, prev);
-          }
-        }
         if (ch.finish_reason) finish = ch.finish_reason;
       }
-      if (
-        pendContent.length >= 120 ||
-        pendReasoning.length >= 200 ||
-        Date.now() - lastFlush >= 1000
-      ) {
+      if (pendContent.length >= 120 || Date.now() - lastFlush >= 1000) {
         await flush();
       }
     }
     await flush(true);
     log(
       "task", task.kind, "stream done:",
-      `${Date.now() - t0}ms, content ${content.length}, reasoning ${reasoning.length}, finish ${finish}`,
+      `${Date.now() - t0}ms, content ${content.length}, finish ${finish}`,
     );
     const result = {
       content,
-      reasoning,
-      toolCalls: toolAcc.size ? [...toolAcc.values()] : null,
       usage,
       model: model ? String(model).replace(/^private\//, "") : null,
       finish: finish ?? null,
@@ -402,7 +335,7 @@ async function runTask(task) {
       return;
     }
     // Финал: результат складывается в ход коротким колбэком; продвижение
-    // делает сервер при следующем опросе клиента (phoneAdvance не нужен).
+    // делает сервер при следующем опросе клиента (sweepTurns).
     await ingest(task, { done: true, result, error: null });
   } catch (e) {
     if (cancelled) {
@@ -412,7 +345,7 @@ async function runTask(task) {
     log("task error:", String(e?.message ?? e).slice(0, 200));
     await ingest(task, { done: true, result: null, error: String(e?.message ?? e).slice(0, 300) });
   } finally {
-    if (controllers.get(task.turnId) === ac) controllers.delete(task.turnId);
+    if (task.turnId && controllers.get(task.turnId) === ac) controllers.delete(task.turnId);
   }
 }
 

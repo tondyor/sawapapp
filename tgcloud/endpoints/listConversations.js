@@ -7,11 +7,10 @@ export default async function (input, ctx) {
   const limit = Math.min(Number(input?.limit) || 60, 100);
   const rows = await db.all(sql`
     SELECT c.id,
-           c.agent_id    AS agentId,
            c.title,
            c.updated_at  AS updatedAt,
-           (SELECT content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS preview,
-           (SELECT role    FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS previewRole
+           (SELECT content FROM messages m WHERE m.conversation_id = c.id AND m.tg_id = ${tgUser.id} ORDER BY m.id DESC LIMIT 1) AS preview,
+           (SELECT role    FROM messages m WHERE m.conversation_id = c.id AND m.tg_id = ${tgUser.id} ORDER BY m.id DESC LIMIT 1) AS previewRole
     FROM conversations c
     WHERE c.tg_id = ${tgUser.id}
     ORDER BY c.updated_at DESC
@@ -20,7 +19,6 @@ export default async function (input, ctx) {
   return {
     conversations: rows.map((r) => ({
       id: r.id,
-      agentId: r.agentId,
       title: r.title ?? "Без названия",
       updatedAt: (r.updatedAt ?? 0) * 1e3,
       preview: r.preview ? String(r.preview).slice(0, 110) : null,
