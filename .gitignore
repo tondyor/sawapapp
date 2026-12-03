@@ -22,3 +22,5 @@ dist/
 Thumbs.db
 desktop.ini
 .cache/
+
+harness-recovered.bundle
