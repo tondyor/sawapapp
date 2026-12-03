@@ -149,7 +149,13 @@ export async function advanceTurn({ turnId, tgId, nonce, kind, result, error }) 
   const resultText = String(result?.content ?? "");
   const acc = streamed.length >= resultText.length ? streamed : resultText;
   if (error && !acc.trim()) {
-    return finalizeError(ctx, startedAt, String(error).slice(0, 300));
+    // В интерфейс — человеческий текст; техническая деталь уже лежит
+    // в llmCtx.resultError (пишет phoneIngest) и в журнале телефона.
+    return finalizeError(
+      ctx,
+      startedAt,
+      "Ответ не получен. Попробуйте отправить сообщение ещё раз.",
+    );
   }
   // Пустой ответ — до 3 попыток перевыдачи, потом честная ошибка.
   if (!acc.trim() && Number(turn.llmCtx?.resent ?? 0) < 3) {

@@ -68,6 +68,10 @@ export default function App() {
   const turnMapRef = useRef({});
   const convIdRef = useRef(null);
   const relayFails = useRef(0);
+  // Финалы ходов, уже обработанные клиентом: сервер дублирует свежие
+  // финалы несколько минут (защита от потерянного ответа), повторная
+  // обработка должна быть бесплатной.
+  const finalizedTurns = useRef(new Set());
 
   useEffect(() => {
     initTelegram();
@@ -123,6 +127,12 @@ export default function App() {
               t.status === "error" ||
               t.status === "stopped"
             ) {
+              // Финал этого хода уже обработан — сервер дублирует его
+              // несколько минут, повторная обработка не нужна.
+              if (finalizedTurns.current.has(t.turnId)) continue;
+              finalizedTurns.current.add(t.turnId);
+              if (finalizedTurns.current.size > 200)
+                finalizedTurns.current.clear();
               updateTurnMap((m) => {
                 const next = { ...m };
                 delete next[cidKey];
@@ -161,7 +171,7 @@ export default function App() {
                   } catch (_) {}
                 }
                 if (t.status === "error")
-                  setError(t.error ?? "Ход завершился ошибкой");
+                  setError(t.error ?? "Ответ не получен. Попробуйте ещё раз.");
               }
               refreshConversations();
             } else if (String(convIdRef.current) === cidKey && !current) {

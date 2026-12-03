@@ -32,7 +32,7 @@ export async function regenerateFrom({ conversationId, messageId, model, effort 
 }
 
 export async function sweepTurns() {
-  return callEndpoint("sweepTurns", {}, { timeoutMs: 3e4 });
+  return callEndpoint("sweepTurns", {}, { timeoutMs: 45e3 });
 }
 
 export async function stopTurn(turnId) {
@@ -60,15 +60,15 @@ export async function deleteConversation(conversationId) {
 }
 
 export function errorText(err) {
-  if (!err) return "Неизвестная ошибка";
+  if (!err) return "Что-то пошло не так. Попробуйте ещё раз.";
   if (err.type === "UNAUTHORIZED")
-    return "Сессия истекла — открой приложение из чата с ботом заново";
+    return "Откройте приложение заново из чата с ботом SAWAP.";
   if (err.type === "NO_SDK") return err.message;
   if (err.type === "TIMEOUT") return err.message;
   if (err.status === 0)
-    return "Соединение с сервером прервалось — попробуй ещё раз.";
+    return "Нет связи. Проверьте интернет и попробуйте ещё раз.";
   if (err.type && err.type !== "ENDPOINT_ERROR" && !err.message) {
-    return "Сервер вернул ошибку без описания — попробуй ещё раз.";
+    return "Что-то пошло не так. Попробуйте ещё раз.";
   }
-  return err.message || "Ошибка соединения, попробуй ещё раз";
+  return err.message || "Что-то пошло не так. Попробуйте ещё раз.";
 }

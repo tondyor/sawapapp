@@ -38,7 +38,7 @@ export async function relayChat(
   const url = await getRelayUrl();
   if (!url) {
     const e = new Error(
-      "relay: телефон-сервер не зарегистрирован (PHONE_RELAY_URL пуст) — запросы к нейросетям выполняет только телефон",
+      "Ответ задерживается. Попробуйте ещё раз немного позже.",
     );
     e.code = "RELAY_NOT_CONFIGURED";
     throw e;
@@ -55,9 +55,10 @@ export async function relayChat(
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(
-      `relay: телефон ответил ${res.status}: ${String(text).slice(0, 200)}`,
-    );
+    // В интерфейс уходит человеческий текст; технические детали остаются
+    // в журнале телефона.
+    console.log("relay error", path, res.status, String(text).slice(0, 200));
+    throw new Error("Ответ задерживается. Попробуйте ещё раз немного позже.");
   }
   return res;
 }
@@ -81,7 +82,7 @@ export async function sendTaskAsync(payload) {
   const url = await getRelayUrl();
   if (!url) {
     const e = new Error(
-      "relay: телефон-сервер не зарегистрирован (PHONE_RELAY_URL пуст) — запросы к нейросетям выполняет только телефон",
+      "Ответ задерживается. Попробуйте ещё раз немного позже.",
     );
     e.code = "RELAY_NOT_CONFIGURED";
     throw e;
@@ -97,9 +98,10 @@ export async function sendTaskAsync(payload) {
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(
-      `relay: телефон ответил ${res.status}: ${String(text).slice(0, 200)}`,
-    );
+    // В интерфейс уходит человеческий текст; технические детали остаются
+    // в журнале телефона.
+    console.log("relay task error", payload?.kind, res.status, String(text).slice(0, 200));
+    throw new Error("Ответ задерживается. Попробуйте ещё раз немного позже.");
   }
   return res;
 }

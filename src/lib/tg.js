@@ -21,7 +21,10 @@ export function initTelegram() {
 export function callEndpoint(name, input = {}, { timeoutMs = 15e3 } = {}) {
   return new Promise((resolve, reject) => {
     if (!tg?.Serverless?.call) {
-      reject({ type: "NO_SDK", message: "Telegram Mini App SDK недоступен" });
+      reject({
+        type: "NO_SDK",
+        message: "Не удалось открыть приложение. Запустите его из чата с ботом SAWAP.",
+      });
       return;
     }
     let timer;
@@ -30,8 +33,7 @@ export function callEndpoint(name, input = {}, { timeoutMs = 15e3 } = {}) {
         timer = null;
         reject({
           type: "TIMEOUT",
-          message:
-            "Связь прервалась. Ход мог продолжиться на сервере — открой диалог заново или нажми «Повторить».",
+          message: "Ответ задерживается. Попробуйте ещё раз.",
         });
       }, timeoutMs);
     }

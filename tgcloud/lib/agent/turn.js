@@ -150,7 +150,11 @@ export async function startTurn({
       llmPending: null,
     })
     .returning();
-  await sendThinkingDraft({ tgId: conv.tgId, turnId });
+  // Черновик «Thinking…» — косметика в чате Telegram: не ждём его,
+  // чтобы ответ на отправку уходил мгновенно (под лимитами платформы
+  // попытки draft могут подвесить эндпоинт и клиент словит таймаут).
+  // Через секунду телефон сам пошлёт черновик с первыми токенами.
+  sendThinkingDraft({ tgId: conv.tgId, turnId }).catch(() => {});
   return {
     turnId: row.turnId,
     conversationId: conv.id,
@@ -218,7 +222,8 @@ async function stepTurn(turn) {
         if (m)
           out.message = { id: m.id, content: m.content, meta: m.meta ?? null };
       }
-      if (fresh.status === "error") out.error = fresh.error ?? "ошибка хода";
+      if (fresh.status === "error")
+        out.error = fresh.error ?? "Ответ не получен. Попробуйте ещё раз.";
       return out;
     }
     return {
@@ -255,12 +260,12 @@ async function stepTurn(turn) {
       if (Number(ctx.resent ?? 0) >= 6) {
         await closeError(
           turn,
-          "Сервер сейчас недоступен. Попробуйте отправить сообщение ещё раз немного позже.",
+          "Ответ задерживается. Попробуйте отправить сообщение ещё раз немного позже.",
         );
         return {
           ...base,
           status: "error",
-          error: "Сервер сейчас недоступен. Попробуйте отправить сообщение ещё раз немного позже.",
+          error: "Ответ задерживается. Попробуйте отправить сообщение ещё раз немного позже.",
         };
       }
       const payload = await resendStalled({ turnId: tid, tgId });
@@ -309,19 +314,53 @@ export async function sweepTurns({ tgId }) {
       });
     }
   }
+  // Финал хода доставляется клиенту один раз — тем опросом, который
+  // завершил ход. Если этот ответ потерялся (таймаут, обрыв связи),
+  // клиент не узнает об окончании и будет вечно показывать «стоп».
+  // Поэтому свежие финалы дублируются в течение трёх минут: обработка
+  // на клиенте идемпотентна (повторное сообщение отсечётся по id).
+  const cutoff = Date.now() - 180e3;
+  const recent = rows
+    .filter(
+      (r) =>
+        TERMINAL.includes(r.status) &&
+        r.updatedAt &&
+        new Date(r.updatedAt).getTime() >= cutoff,
+    )
+    .slice(0, 8);
+  for (const r of recent) {
+    const payload = {
+      turnId: r.turnId,
+      conversationId: r.conversationId,
+      status: r.status,
+      answerText: r.answerText ?? "",
+      thinking: String(r.llmCtx?.thinking ?? ""),
+    };
+    if (r.status === "done" && r.answerMessageId) {
+      const m = await db
+        .select()
+        .from(messages)
+        .where(eq(messages.id, r.answerMessageId))
+        .get();
+      if (m)
+        payload.message = { id: m.id, content: m.content, meta: m.meta ?? null };
+    }
+    if (r.status === "error") payload.error = r.error ?? null;
+    out.push(payload);
+  }
   return { turns: out };
 }
 
 export async function stopTurn({ turnId, tgId }) {
   const tid = sanitizeTurnId(turnId);
   if (!tid) {
-    const e = new Error("Некорректный turnId");
+    const e = new Error("Не удалось остановить. Попробуйте ещё раз.");
     e.code = "BAD_TURN";
     throw e;
   }
   const turn = await loadOwnedTurn(tid, tgId);
   if (!turn) {
-    const e = new Error("Ход не найден");
+    const e = new Error("Не удалось остановить. Попробуйте ещё раз.");
     e.code = "TURN_NOT_FOUND";
     throw e;
   }

@@ -487,7 +487,7 @@ export default function Chat({
                 />
               ) : serverBusy ? (
                 <div className="bubble bot server-busy">
-                  Сервер сейчас недоступен. Продолжим диалог немного позже.
+                  Ответ задерживается. Попробуйте ещё раз немного позже.
                 </div>
               ) : (
                 <div className="bubble bot typing-bubble">
@@ -496,7 +496,7 @@ export default function Chat({
               )}
               {serverBusy && liveText ? (
                 <div className="server-busy-line">
-                  Сервер сейчас недоступен. Продолжим диалог немного позже.
+                  Ответ задерживается. Попробуйте ещё раз немного позже.
                 </div>
               ) : null}
             </div>
