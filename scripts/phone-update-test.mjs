@@ -24,6 +24,7 @@ import {
   parseAgentVersion,
   supervisorScript,
 } from "../phone/agent.mjs";
+import { detectRelease } from "../scripts/phone-release.mjs";
 
 const tests = [];
 function test(name, fn) {
@@ -360,6 +361,35 @@ test("handleUpdateCommand: без изменений перезапуск не �
   assert.equal(deps.calls.restart, 0);
 });
 
+test("handleUpdateCommand: отвергнутая версия попадает в agent.failed", async () => {
+  const dir = tmpDir();
+  try {
+    const failedPath = path.join(dir, "agent.failed");
+    const deps = updateDeps({
+      apply: async () => ({ status: "rejected_invalid", detail: "syntax" }),
+      failedPath,
+    });
+    const res = await handleUpdateCommand({ sha: "abc1234", version: "sawap-agent-v6" }, deps);
+    assert.equal(res.status, "rejected_invalid");
+    assert.ok(readFileSync(failedPath, "utf8").includes("sawap-agent-v6"), "версия не записана");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("handleUpdateCommand: сетевая ошибка НЕ блокирует версию", async () => {
+  const dir = tmpDir();
+  try {
+    const failedPath = path.join(dir, "agent.failed");
+    const deps = updateDeps({ apply: async () => ({ status: "error", detail: "http_500" }), failedPath });
+    const res = await handleUpdateCommand({ sha: "abc1234", version: "sawap-agent-v6" }, deps);
+    assert.equal(res.status, "error");
+    assert.ok(!existsSync(failedPath), "файл agent.failed не должен создаваться");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // --- подхват релиза из heartbeat-ответа ---
 
 test("maybeApplyRelease: релиз новее текущей версии применяется", async () => {
@@ -401,6 +431,41 @@ test("installScripts создаёт супервизор и boot-скрипт с
 function dirOf(p) {
   return p;
 }
+
+// --- детект релиза по исходникам агента (до/после пуша) ---
+
+const SRC_V4 = 'export const AGENT_VERSION = "sawap-agent-v4";\n';
+const SRC_V5 = 'export const AGENT_VERSION = "sawap-agent-v5";\n';
+const SRC_V3 = 'export const AGENT_VERSION = "sawap-agent-v3";\n';
+
+test("detectRelease: версия изменилась — релиз", () => {
+  const r = detectRelease(SRC_V4, SRC_V5);
+  assert.equal(r.changed, true);
+  assert.equal(r.version, "sawap-agent-v5");
+});
+
+test("detectRelease: версия та же — не релиз", () => {
+  const r = detectRelease(SRC_V5, SRC_V5);
+  assert.equal(r.changed, false);
+});
+
+test("detectRelease: версия после пуша старее — не релиз (даунгрейд)", () => {
+  const r = detectRelease(SRC_V5, SRC_V3);
+  assert.equal(r.changed, false);
+  assert.equal(r.reason, "downgrade");
+});
+
+test("detectRelease: before недоступен (первый релиз) — релиз", () => {
+  const r = detectRelease(null, SRC_V5);
+  assert.equal(r.changed, true);
+  assert.equal(r.version, "sawap-agent-v5");
+});
+
+test("detectRelease: после пуша файла агента нет — не релиз", () => {
+  const r = detectRelease(SRC_V4, null);
+  assert.equal(r.changed, false);
+  assert.equal(r.reason, "no_agent_file");
+});
 
 // --- прогон ---
 

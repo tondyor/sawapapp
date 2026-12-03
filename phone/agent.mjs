@@ -9,6 +9,7 @@
 import { createServer } from "node:http";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   copyFileSync,
   existsSync,
@@ -228,7 +229,15 @@ export async function handleUpdateCommand(body, deps) {
     failedPath: deps.failedPath,
   });
   if (!res || res.status !== "applied") {
-    return { status: res?.status ?? "error", restart: false };
+    const status = res?.status ?? "error";
+    // Отвергнутую версию запоминаем, чтобы не качать её на каждом heartbeat.
+    // Сетевые ошибки не блокируют: релиз доедет, когда связь вернётся.
+    if (status === "rejected_invalid" && deps.failedPath) {
+      try {
+        appendFileSync(deps.failedPath, `${version}\n`);
+      } catch (_) {}
+    }
+    return { status, restart: false };
   }
   const busy = deps.isBusy ? Boolean(deps.isBusy()) : false;
   if (busy) {
