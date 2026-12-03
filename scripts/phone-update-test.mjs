@@ -23,10 +23,12 @@ import {
   buildNvidiaBody,
   compareAgentVersions,
   extractDeltas,
+  flushDecision,
   handleUpdateCommand,
   installScripts,
   maybeApplyRelease,
   parseAgentVersion,
+  parseRetryAfter,
   supervisorScript,
 } from "../phone/agent.mjs";
 import { detectRelease } from "../scripts/phone-release.mjs";
@@ -408,6 +410,63 @@ test("buildNvidiaBody: дефолты temperature/max_tokens и без reasoning
   assert.equal(body.max_tokens, 8192);
   assert.equal(body.stream, true);
   assert.equal("reasoning_effort" in body, false);
+});
+
+// --- темп флашей под лимит платформы manage/run ---
+
+test("flushDecision: первый флаш быстрый (через 1с), дальше не чаще 15с", () => {
+  // Первый флаш: секунда прошла — пора.
+  assert.equal(
+    flushDecision({ pendContent: "x", pendThinking: "", lastFlush: 0, now: 1000, flushed: 0 }),
+    true,
+  );
+  // Первый флаш рано.
+  assert.equal(
+    flushDecision({ pendContent: "x", pendThinking: "", lastFlush: 0, now: 500, flushed: 0 }),
+    false,
+  );
+  // Второй флаш: 14с — рано (лимит платформы ~1 вызов/15с).
+  assert.equal(
+    flushDecision({ pendContent: "x", pendThinking: "", lastFlush: 0, now: 14000, flushed: 1 }),
+    false,
+  );
+  // Второй флаш: 15с — пора.
+  assert.equal(
+    flushDecision({ pendContent: "x", pendThinking: "", lastFlush: 0, now: 15000, flushed: 1 }),
+    true,
+  );
+});
+
+test("flushDecision: большие буферы флашатся раньше темпа", () => {
+  assert.equal(
+    flushDecision({ pendContent: "x".repeat(801), pendThinking: "", lastFlush: 0, now: 5000, flushed: 1 }),
+    true,
+  );
+  assert.equal(
+    flushDecision({ pendContent: "", pendThinking: "y".repeat(1501), lastFlush: 0, now: 5000, flushed: 1 }),
+    true,
+  );
+  // Малые буферы — по темпу.
+  assert.equal(
+    flushDecision({ pendContent: "x".repeat(800), pendThinking: "y".repeat(1500), lastFlush: 0, now: 5000, flushed: 1 }),
+    false,
+  );
+});
+
+test("flushDecision: force флашит всегда", () => {
+  assert.equal(
+    flushDecision({ pendContent: "", pendThinking: "", lastFlush: 0, now: 0, flushed: 5, force: true }),
+    true,
+  );
+});
+
+// --- уважение retry-after из 429 ---
+
+test("parseRetryAfter достаёт секунды из ответа платформы", () => {
+  assert.equal(parseRetryAfter('{"description":"Too many requests: retry after 14"}'), 14);
+  assert.equal(parseRetryAfter("retry after 3"), 3);
+  assert.equal(parseRetryAfter("нет тут ничего"), null);
+  assert.equal(parseRetryAfter(""), null);
 });
 
 test("AGENT_VERSION агента соответствует формату", () => {

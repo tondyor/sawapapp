@@ -56,7 +56,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v8";
+export const AGENT_VERSION = "sawap-agent-v9";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -438,20 +438,30 @@ const INGEST_MODULE = [
   "}",
 ].join("\n");
 
-async function manageRun(moduleName, moduleSrc, args) {
+async function manageRun(moduleName, moduleSrc, args, { attempts = 3 } = {}) {
   const appId = String(cfg.manageToken).split(":")[0];
-  const res = await fetch(`${MANAGE_BASE}/${appId}/manage/run`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${cfg.manageToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ module: moduleName, sources: { [moduleName]: moduleSrc }, args }),
-  });
-  const text = await res.text();
-  if (!res.ok) throw new Error(`manage/run ${res.status}: ${text.slice(0, 200)}`);
-  const j = JSON.parse(text);
-  return j?.result?.result;
+  let lastErr = null;
+  for (let i = 0; i < attempts; i++) {
+    const res = await fetch(`${MANAGE_BASE}/${appId}/manage/run`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${cfg.manageToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ module: moduleName, sources: { [moduleName]: moduleSrc }, args }),
+    });
+    const text = await res.text();
+    if (res.ok) {
+      const j = JSON.parse(text);
+      return j?.result?.result;
+    }
+    lastErr = new Error(`manage/run ${res.status}: ${text.slice(0, 200)}`);
+    // Лимит платформы: ждём ровно столько, сколько он велит (плюс секунда).
+    const retryAfter = res.status === 429 ? parseRetryAfter(text) : null;
+    if (retryAfter == null || i === attempts - 1) break;
+    await new Promise((r) => setTimeout(r, (retryAfter + 1) * 1000));
+  }
+  throw lastErr;
 }
 
 const state = { tunnelUrl: null, registering: false };
@@ -580,6 +590,31 @@ export function extractDeltas(j) {
   };
 }
 
+// Темп флашей под измеренный лимит платформы: manage/run устойчиво пропускает
+// ~1 вызов в 15-17 с (всплеск ~10). Первый флаш быстрый (всплеск позволяет),
+// дальше — раз в 15 с либо при большом накопленном буфере.
+export function flushDecision({
+  pendContent,
+  pendThinking,
+  lastFlush,
+  now,
+  flushed,
+  force = false,
+}) {
+  if (force) return true;
+  if (String(pendContent ?? "").length > 800) return true;
+  if (String(pendThinking ?? "").length > 1500) return true;
+  const gap = Number(now) - Number(lastFlush);
+  if (Number(flushed) === 0) return gap >= 1000;
+  return gap >= 15000;
+}
+
+// Секунды ожидания из 429-ответа платформы ("retry after N"), null если нет.
+export function parseRetryAfter(text) {
+  const m = String(text ?? "").match(/retry after (\d+)/i);
+  return m ? Number(m[1]) : null;
+}
+
 // Возвращает true, если сервер принял флаш; false — колбэк не дошёл
 // (вызывающий код вернёт данные в буфер и повторит на следующем флаше).
 async function ingest(task, { content, thinking, done, result, error }) {
@@ -598,6 +633,8 @@ async function ingest(task, { content, thinking, done, result, error }) {
         thinking: thinking || "",
         ...(done ? { done: true, result: result ?? null, error: error ?? null } : {}),
       },
+      // Финал важнее стрима: больше попыток пережить лимит платформы.
+      { attempts: done ? 5 : 3 },
     );
     return true;
   } catch (e) {
@@ -623,25 +660,29 @@ async function runTask(task) {
     cancelled = true;
   });
   let lastFlush = Date.now();
+  let flushed = 0;
   // Флаш отправляет накопленное и, только если сервер ПРИНЯЛ, очищает буфер.
   // Неудачный флаш не теряет токены: они уйдут со следующим флашем.
   const flush = async (force = false) => {
     if (
-      !force &&
-      pendContent.length < 120 &&
-      pendThinking.length < 240 &&
-      Date.now() - lastFlush < 1000
+      !flushDecision({
+        pendContent,
+        pendThinking,
+        lastFlush,
+        now: Date.now(),
+        flushed,
+        force,
+      })
     )
       return;
     const c = pendContent;
     const th = pendThinking;
     const ok = await ingest(task, { content: c, thinking: th });
+    lastFlush = Date.now();
     if (ok) {
       pendContent = pendContent.slice(c.length);
       pendThinking = pendThinking.slice(th.length);
-      lastFlush = Date.now();
-    } else {
-      lastFlush = Date.now() - 700; // повтор через ~0.3 с
+      flushed += 1;
     }
   };
   try {
@@ -696,18 +737,18 @@ async function runTask(task) {
         if (j?.choices?.[0]?.finish_reason) finish = j.choices[0].finish_reason;
       }
       if (
-        pendContent.length >= 120 ||
-        pendThinking.length >= 240 ||
+        pendContent.length >= 800 ||
+        pendThinking.length >= 1500 ||
         Date.now() - lastFlush >= 1000
       ) {
         await flush();
       }
     }
     // Финальный флаш с повторами: пока не принят (или ход не отменён).
-    for (let i = 0; i < 5 && (pendContent.length || pendThinking.length); i++) {
+    for (let i = 0; i < 6 && (pendContent.length || pendThinking.length); i++) {
       await flush(true);
       if (pendContent.length || pendThinking.length) {
-        await new Promise((r) => setTimeout(r, 1500));
+        await new Promise((r) => setTimeout(r, 4000));
       }
     }
     log(
