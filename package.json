@@ -13,7 +13,8 @@
     "secrets:gen": "node scripts/deploy.mjs --gen-only",
     "status": "tgcloud status",
     "run": "tgcloud run",
-    "test:phone": "node scripts/phone-update-test.mjs"
+    "test:phone": "node scripts/phone-update-test.mjs",
+    "phone:release": "node scripts/phone-release.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",
