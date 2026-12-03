@@ -1,0 +1,25 @@
+name: phone-release
+
+# Релиз телефонного агента: пуш в main, в котором изменилась версия агента
+# (AGENT_VERSION в phone/agent.mjs). Обычные коммиты скрипт отпускает молча.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Detect agent version bump and announce phone release
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN }}
+        run: node scripts/phone-release.mjs --before ${{ github.event.before }} --after ${{ github.sha }}

@@ -38,6 +38,12 @@ const RELEASE_MODULE_SRC = [
   "  if (!/^[0-9a-f]{7,40}$/.test(sha) || !/^sawap-agent-v\\d+$/.test(version)) {",
   "    return { ok: false, error: 'bad_release' };",
   "  }",
+  '  const cur = await db.select().from(settings).where(eq(settings.key, "PHONE_AGENT_VERSION")).get();',
+  "  const curV = String(cur?.value ?? '');",
+  "  const num = (v) => Number(String(v).match(/v(\\d+)$/)?.[1]);",
+  "  if (curV && Number.isFinite(num(curV)) && Number.isFinite(num(version)) && num(version) <= num(curV)) {",
+  "    return { ok: true, recorded: false, pushed: false, reason: 'not_newer', current: curV };",
+  "  }",
   "  const now = new Date();",
   "  const rows = [",
   "    ['PHONE_AGENT_SHA', sha],",
@@ -152,7 +158,11 @@ async function runCli() {
   const argv = process.argv.slice(2);
   const get = (name) => {
     const i = argv.indexOf(name);
-    return i >= 0 ? argv[i + 1] : null;
+    if (i < 0) return null;
+    const v = argv[i + 1];
+    // Пустой before (создание ветки) рендерится как "--before --after <sha>".
+    if (!v || v.startsWith("--")) return null;
+    return v;
   };
   const beforeSha = get("--before");
   const afterSha = get("--after") ?? execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
