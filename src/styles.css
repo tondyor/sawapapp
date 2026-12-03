@@ -786,16 +786,24 @@ button {
 }
 .composer.open {
   flex-wrap: wrap;
-  row-gap: 4px;
-  padding-top: 6px;
+  row-gap: 2px;
+  padding: 4px 8px 4px 6px;
 }
 .composer.open textarea {
   order: -1;
   flex: 1 1 100%;
+  min-height: 0;
+  padding: 4px 6px; /* поле обжимает текст без пустоты снизу */
 }
 .composer.open .send,
 .composer.open .stop-send {
   margin-left: auto;
+  width: 40px;
+  height: 40px;
+}
+.composer.open .plus {
+  width: 38px;
+  height: 38px;
 }
 .composer textarea {
   flex: 1;
