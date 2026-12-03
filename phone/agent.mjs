@@ -7,8 +7,19 @@
 // (stage result_ready), продвигает его сервер при очередном sweepTurns.
 // Изолят нигде не ждёт модель. Обычный диалог: один тип задания «chat».
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const HOME = process.env.HOME || "/data/data/com.termux/files/home";
 const CFG_PATH = `${HOME}/.sawap/config.json`;
@@ -19,24 +30,180 @@ function log(...a) {
   console.log(new Date().toISOString(), ...a);
 }
 
-let cfg;
-try {
-  cfg = JSON.parse(readFileSync(CFG_PATH, "utf8"));
-} catch (e) {
-  log("FATAL: нет конфига", CFG_PATH, String(e?.message ?? e));
-  process.exit(1);
-}
-for (const k of ["manageToken", "key", "nvidiaKey"]) {
-  if (!cfg[k] || typeof cfg[k] !== "string") {
-    log(`FATAL: в конфиге нет ${k}`);
+let cfg = null;
+
+function loadConfig() {
+  try {
+    cfg = JSON.parse(readFileSync(CFG_PATH, "utf8"));
+  } catch (e) {
+    log("FATAL: нет конфига", CFG_PATH, String(e?.message ?? e));
     process.exit(1);
   }
+  for (const k of ["manageToken", "key", "nvidiaKey"]) {
+    if (!cfg[k] || typeof cfg[k] !== "string") {
+      log(`FATAL: в конфиге нет ${k}`);
+      process.exit(1);
+    }
+  }
+  cfg.port = Number(cfg.port) || 8787;
+  return cfg;
 }
-const PORT = Number(cfg.port) || 8787;
+
+function port() {
+  return Number(cfg?.port) || 8787;
+}
+
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-const AGENT_VERSION = "sawap-agent-v4";
-log("СТАРТ", AGENT_VERSION);
+export const AGENT_VERSION = "sawap-agent-v5";
+
+const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
+
+// --- чистые функции самообновления (тестируются без телефона) ---
+
+export function parseAgentVersion(src) {
+  const m = String(src ?? "").match(/AGENT_VERSION\s*=\s*["']([^"']+)["']/);
+  return m ? m[1] : null;
+}
+
+export function compareAgentVersions(a, b) {
+  const na = Number(String(a ?? "").match(/v(\d+)$/)?.[1]);
+  const nb = Number(String(b ?? "").match(/v(\d+)$/)?.[1]);
+  if (!Number.isFinite(na) || !Number.isFinite(nb)) return 0;
+  if (na < nb) return -1;
+  if (na > nb) return 1;
+  return 0;
+}
+
+// Агент качается по SHA коммита: ветка main кэшируется CDN и отдаёт старьё.
+export function agentUrlForSha(sha) {
+  return `${RAW_BASE}/${sha}/phone/agent.mjs`;
+}
+
+export function supervisorScript() {
+  return `#!/data/data/com.termux/files/usr/bin/bash
+# Супервизор SAWAP: держит агента живым и применяет обновления.
+# Перезаписывается агентом при старте (атомарно), поэтому правь агента, а не этот файл.
+SAWAP_DIR="$HOME/.sawap"
+cd "$SAWAP_DIR" || exit 1
+
+kill_stale() {
+  for d in /proc/[0-9]*; do
+    [ -r "$d/cmdline" ] || continue
+    if grep -qa "sawap/agent.mjs" "$d/cmdline" 2>/dev/null; then
+      p="\${d#/proc/}"
+      [ "$p" != "$$" ] && kill -9 "$p" 2>/dev/null
+    fi
+    if grep -qa "cloudflared" "$d/cmdline" 2>/dev/null; then
+      kill -9 "\${d#/proc/}" 2>/dev/null
+    fi
+  done
+}
+
+while true; do
+  kill_stale
+  start=$(date +%s)
+  node "$SAWAP_DIR/agent.mjs" >> "$SAWAP_DIR/agent.log" 2>&1
+  rc=$?
+  now=$(date +%s)
+  ran=$((now - start))
+  if [ "$ran" -lt 20 ] && [ -f "$SAWAP_DIR/agent.prev.mjs" ]; then
+    bad=$(grep -ao 'AGENT_VERSION = "[^"]*"' "$SAWAP_DIR/agent.mjs" 2>/dev/null | head -n 1 | sed 's/.*= "//; s/"$//')
+    if [ -n "$bad" ]; then
+      printf '%s\\n' "$bad" >> "$SAWAP_DIR/agent.failed"
+    fi
+    cp "$SAWAP_DIR/agent.prev.mjs" "$SAWAP_DIR/agent.mjs"
+    echo "$(date -Iseconds) FAILED-FAST rc=$rc -> откат на предыдущую версию" >> "$SAWAP_DIR/agent.log"
+  fi
+  sleep 3
+done
+`;
+}
+
+export function bootScript() {
+  return `#!/data/data/com.termux/files/usr/bin/bash
+# Автостарт SAWAP-агента после перезагрузки телефона (Termux:Boot).
+termux-wake-lock 2>/dev/null || true
+exec "$HOME/.sawap/run.sh"
+`;
+}
+
+function defaultNodeCheck(filePath) {
+  const r = spawnSync(process.execPath, ["--check", filePath], { encoding: "utf8" });
+  return r.status === 0;
+}
+
+function readFailedVersions(failedPath) {
+  try {
+    if (!failedPath || !existsSync(failedPath)) return [];
+    return readFileSync(failedPath, "utf8")
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  } catch (_) {
+    return [];
+  }
+}
+
+function replaceFile(src, dest) {
+  try {
+    renameSync(src, dest);
+  } catch (e) {
+    // На Linux rename перезаписывает файл; на Windows — нет.
+    try { rmSync(dest, { force: true }); } catch (_) {}
+    renameSync(src, dest);
+  }
+}
+
+export async function applyAgentUpdate({
+  sha,
+  version,
+  currentVersion,
+  agentPath,
+  failedPath,
+  blockedVersions = [],
+  fetchImpl = fetch,
+  checkImpl = defaultNodeCheck,
+}) {
+  const s = String(sha ?? "");
+  const v = String(version ?? "");
+  if (!/^[0-9a-f]{7,40}$/.test(s)) return { status: "rejected_invalid", detail: "bad_sha" };
+  if (!/^sawap-agent-v\d+$/.test(v)) return { status: "rejected_invalid", detail: "bad_version" };
+  const cmp = compareAgentVersions(v, String(currentVersion ?? ""));
+  if (cmp === 0) return { status: "no_change" };
+  if (cmp < 0) return { status: "downgrade" };
+  const blocked = new Set([...(blockedVersions ?? []), ...readFailedVersions(failedPath)]);
+  if (blocked.has(v)) return { status: "blocked" };
+
+  // Временный файл обязан сохранять расширение .mjs: иначе node --check
+  // разбирает его как CommonJS и спотыкается на export.
+  const tmpPath = path.join(path.dirname(agentPath), "agent.new.mjs");
+  try {
+    const res = await fetchImpl(agentUrlForSha(s));
+    if (!res || !res.ok) {
+      return { status: "error", detail: `http_${res?.status ?? "?"}` };
+    }
+    const text = await res.text();
+    writeFileSync(tmpPath, text);
+    const ok = await checkImpl(tmpPath);
+    if (!ok) {
+      rmSync(tmpPath, { force: true });
+      return { status: "rejected_invalid", detail: "syntax" };
+    }
+    const got = parseAgentVersion(text);
+    if (got !== v) {
+      rmSync(tmpPath, { force: true });
+      return { status: "rejected_invalid", detail: "version_mismatch" };
+    }
+    const prevPath = path.join(path.dirname(agentPath), "agent.prev.mjs");
+    if (existsSync(agentPath)) copyFileSync(agentPath, prevPath);
+    replaceFile(tmpPath, agentPath);
+    return { status: "applied", detail: v };
+  } catch (e) {
+    try { rmSync(tmpPath, { force: true }); } catch (_) {}
+    return { status: "error", detail: String(e?.message ?? e).slice(0, 120) };
+  }
+}
 
 // Модуль саморегистрации (manage/run): адрес телефона в settings.
 const REGISTER_MODULE = [
@@ -164,7 +331,7 @@ async function register(url) {
 function startTunnel() {
   const cf = spawn(
     "cloudflared",
-    ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${PORT}`],
+    ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${port()}`],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
   const scan = (d) => {
@@ -349,7 +516,8 @@ async function runTask(task) {
   }
 }
 
-const server = createServer(async (req, res) => {
+function createAgentServer() {
+  const server = createServer(async (req, res) => {
   try {
     if (req.method === "GET" && req.url === "/health") {
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -447,24 +615,44 @@ const server = createServer(async (req, res) => {
   }
 });
 
-server.on("error", (e) => {
-  log("FATAL: сервер не смог занять порт", PORT, "—", String(e?.message ?? e));
-  process.exit(1);
-});
-server.listen(PORT, "127.0.0.1", () => {
-  log("agent listening on 127.0.0.1:" + PORT);
-  startTunnel();
-});
+  server.on("error", (e) => {
+    log("FATAL: сервер не смог занять порт", port(), "—", String(e?.message ?? e));
+    process.exit(1);
+  });
+  return server;
+}
 
-setInterval(() => {
-  manageRun("endpoints/phoneRegister", REGISTER_MODULE, { heartbeat: true }).catch((e) =>
-    log("heartbeat error:", String(e?.message ?? e).slice(0, 120)),
+function isDirectRun() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return path.resolve(entry) === path.resolve(fileURLToPath(import.meta.url));
+  } catch (_) {
+    return false;
+  }
+}
+
+function main() {
+  loadConfig();
+  log("СТАРТ", AGENT_VERSION);
+
+  createAgentServer().listen(port(), "127.0.0.1", () => {
+    log("agent listening on 127.0.0.1:" + port());
+    startTunnel();
+  });
+
+  setInterval(() => {
+    manageRun("endpoints/phoneRegister", REGISTER_MODULE, { heartbeat: true }).catch((e) =>
+      log("heartbeat error:", String(e?.message ?? e).slice(0, 120)),
+    );
+  }, 60000).unref();
+
+  process.on("uncaughtException", (e) =>
+    log("uncaughtException:", String(e?.stack ?? e).slice(0, 400)),
   );
-}, 60000).unref();
+  process.on("unhandledRejection", (e) =>
+    log("unhandledRejection:", String(e?.stack ?? e).slice(0, 400)),
+  );
+}
 
-process.on("uncaughtException", (e) =>
-  log("uncaughtException:", String(e?.stack ?? e).slice(0, 400)),
-);
-process.on("unhandledRejection", (e) =>
-  log("unhandledRejection:", String(e?.stack ?? e).slice(0, 400)),
-);
+if (isDirectRun()) main();
