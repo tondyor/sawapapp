@@ -68,7 +68,7 @@ export async function compactIfNeeded(conv) {
         { role: "system", content: CHECKPOINT_PROMPT },
         { role: "user", content: body.slice(0, 120e3) },
       ],
-      opts: { temperature: 0.2, maxTokens: 3e3 },
+      opts: { temperature: 0.2, maxTokens: 3e3, reasoningEffort: "low" },
     });
     return { ...base, compacted: "queued" };
   } catch (_) {
