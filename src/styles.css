@@ -10,6 +10,12 @@
 }
 * {
   box-sizing: border-box;
+  scrollbar-width: none; /* никаких полос прокрутки в интерфейсе */
+}
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 html,
 body,
@@ -250,6 +256,7 @@ button {
 .pending-row {
   display: flex;
   gap: 8px;
+  margin: 0 12px;
   padding: 0 4px 8px;
   flex-wrap: wrap;
 }
@@ -660,7 +667,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px calc(env(safe-area-inset-bottom, 0px) + 10px);
+  padding: 10px 0 calc(env(safe-area-inset-bottom, 0px) + 10px);
   background: rgba(7, 10, 18, 0.82);
   border-top: 1px solid var(--border);
   backdrop-filter: blur(16px);
@@ -766,18 +773,29 @@ button {
   font-size: 13px;
   line-height: 1;
 }
-/* Поле-пилюля как в ChatGPT: слева полный кап, справа уходит до края
-   экрана без скругления; «+», ввод и отправка/стоп — внутри одной пилюли. */
+/* Поле-пилюля как в ChatGPT: оба края — впритык к границам экрана,
+   слева полный кап, справа без скругления. Без рамки. Пока поле пустое —
+   одна строка; при вводе текст поднимается наверх, внизу «+» и отправка. */
 .composer {
   display: flex;
   align-items: flex-end;
   gap: 4px;
-  margin-right: -12px; /* добирают правый паддинг стека: пилюля до края */
   background: #1a2030;
-  border: 1px solid var(--border);
-  border-right: none;
-  border-radius: 28px 0 0 28px;
-  padding: 5px 8px 5px 5px;
+  border-radius: 25px 0 0 25px;
+  padding: 0 8px 6px 6px;
+}
+.composer.open {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  padding-top: 6px;
+}
+.composer.open textarea {
+  order: -1;
+  flex: 1 1 100%;
+}
+.composer.open .send,
+.composer.open .stop-send {
+  margin-left: auto;
 }
 .composer textarea {
   flex: 1;
@@ -785,7 +803,7 @@ button {
   background: transparent;
   color: var(--text);
   border-radius: 0;
-  padding: 11px 6px;
+  padding: 10px 6px;
   font-family: inherit;
   font-size: 16px;
   line-height: 1.4;
@@ -793,13 +811,6 @@ button {
   resize: none;
   min-height: 44px;
   max-height: 132px;
-}
-.composer textarea::placeholder {
-  color: var(--muted);
-}
-.composer textarea:focus {
-  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .composer textarea::placeholder {
   color: var(--muted);

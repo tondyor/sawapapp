@@ -292,6 +292,12 @@ export default function Chat({
     ta.style.height = "auto";
     ta.style.height = Math.min(ta.scrollHeight, 132) + "px";
   };
+  // При вводе текста поле уходит на верхнюю строку пилюли, снизу остаются
+  // «+» и отправка/стоп. Пересчёт высоты — ширина поля меняется.
+  const expanded = text.length > 0;
+  useEffect(() => {
+    autosize();
+  }, [expanded]);
   const submit = () => {
     const t = text.trim();
     if ((!t && !pending.length) || sending) return;
@@ -435,7 +441,7 @@ export default function Chat({
             ))}
           </div>
         )}
-        <div className="composer">
+        <div className={"composer" + (expanded ? " open" : "")}>
           <div className="attach-wrap" ref={attachWrapRef}>
             <button
               className="plus"
