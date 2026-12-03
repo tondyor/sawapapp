@@ -346,18 +346,20 @@ button {
 .attach-menu button:hover {
   background: var(--panel-strong);
 }
-.attach-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 25;
-  background: transparent;
-}
 .attach-menu {
   z-index: 30;
 }
+/* Оверлей камеры рендерится порталом в body — fixed от экрана, а не от
+   композера (backdrop-filter композера иного сделал бы содержащим блоком). */
 .camera-overlay {
   position: fixed;
-  inset: 0;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
   z-index: 100;
   background: #000;
   display: flex;
@@ -371,7 +373,7 @@ button {
 }
 .camera-controls {
   position: absolute;
-  bottom: 28px;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 34px);
   left: 0;
   right: 0;
   display: flex;
@@ -387,7 +389,7 @@ button {
 }
 .camera-close {
   position: absolute;
-  top: 18px;
+  top: calc(env(safe-area-inset-top, 0px) + 18px);
   right: 18px;
   background: rgba(0, 0, 0, 0.55);
   border: 1px solid rgba(255, 255, 255, 0.25);

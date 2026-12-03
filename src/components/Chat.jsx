@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AgentIcon,
   IconSend,
@@ -87,7 +88,10 @@ function CameraCapture({ onShot, onClose }) {
     if (!blob) return;
     onShot(new File([blob], "camera.webp", { type: "image/webp" }));
   };
-  return (
+  // Портал в body: композер с backdrop-filter становится содержащим
+  // блоком для position:fixed потомков — оверлей внутри него схлопывается
+  // до размера композера. Через портал fixed снова работает от экрана.
+  return createPortal(
     <div className="camera-overlay">
       {failed ? (
         <div className="camera-failed">
@@ -123,7 +127,8 @@ function CameraCapture({ onShot, onClose }) {
           </button>
         </>
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -266,6 +271,18 @@ export default function Chat({
   const photoInputRef = useRef(null);
   const cameraInputRef = useRef(null);
   const fileInputRef = useRef(null);
+  const attachWrapRef = useRef(null);
+  // Клик/тап вне меню плюсика закрывает его. Слушатель на document, потому
+  // что fixed-подложка внутри композера не работает: backdrop-filter
+  // композера делает его содержащим блоком для position:fixed.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e) => {
+      if (!attachWrapRef.current?.contains(e.target)) setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [menuOpen]);
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages.length, sending, liveTurn?.answerText, liveTurn?.thinking]);
@@ -419,7 +436,7 @@ export default function Chat({
           </div>
         )}
         <div className="composer">
-          <div className="attach-wrap">
+          <div className="attach-wrap" ref={attachWrapRef}>
             <button
               className="plus"
               onClick={() => setMenuOpen((v) => !v)}
@@ -429,39 +446,31 @@ export default function Chat({
               +
             </button>
             {menuOpen && (
-              <div
-                className="attach-backdrop"
-                onClick={() => setMenuOpen(false)}
-              >
-                <div
-                  className="attach-menu"
-                  onClick={(e) => e.stopPropagation()}
+              <div className="attach-menu">
+                <button
+                  onClick={() => {
+                    setMenuOpen(false);
+                    photoInputRef.current?.click();
+                  }}
                 >
-                  <button
-                    onClick={() => {
-                      setMenuOpen(false);
-                      photoInputRef.current?.click();
-                    }}
-                  >
-                    Фото с устройства
-                  </button>
-                  <button
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setCameraOpen(true);
-                    }}
-                  >
-                    Сделать фото
-                  </button>
-                  <button
-                    onClick={() => {
-                      setMenuOpen(false);
-                      fileInputRef.current?.click();
-                    }}
-                  >
-                    Файл
-                  </button>
-                </div>
+                  Фото с устройства
+                </button>
+                <button
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setCameraOpen(true);
+                  }}
+                >
+                  Сделать фото
+                </button>
+                <button
+                  onClick={() => {
+                    setMenuOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                >
+                  Файл
+                </button>
               </div>
             )}
           </div>
