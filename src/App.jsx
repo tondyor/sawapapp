@@ -2,7 +2,7 @@ import React, { useEffect, useState, useRef, useCallback } from "react";
 import { IconPlus, Background } from "./components/icons.jsx";
 import Chat from "./components/Chat.jsx";
 import Intro from "./components/Intro.jsx";
-import { initTelegram, haptic, isTelegram } from "./lib/tg.js";
+import { initTelegram, haptic } from "./lib/tg.js";
 import {
   fetchHistory,
   fetchConversations,
@@ -65,11 +65,6 @@ export default function App() {
 
   useEffect(() => {
     initTelegram();
-    if (!isTelegram()) {
-      setNotice(
-        "Открой этот экран через Telegram — приложение работает внутри бота SAWAP.",
-      );
-    }
     // Стартовое состояние: заставка нового чата; последний чат сам не
     // открываем, новый диалог создаётся только первым сообщением.
     setConversationId(null);

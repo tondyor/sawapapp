@@ -17,16 +17,6 @@ import { shortModelName } from "../lib/models.js";
 
 const ACCENT = "#7C8CF8";
 
-// Человекочитаемые названия уровней рассуждений (в API уходят как есть:
-// low/medium/high/xhigh/max — заданы на сервере в MODEL_OPTIONS).
-const EFFORT_LABELS = {
-  low: "Низкий",
-  medium: "Средний",
-  high: "Высокий",
-  xhigh: "Сверх",
-  max: "Максимум",
-};
-
 const SUGGESTIONS = [
   "Расскажи что-нибудь удивительное",
   "Помоги составить план на день",
@@ -202,7 +192,7 @@ function ModelSheet({ options, model, effort, onPick, onClose }) {
                 if (current) onPick(current.id, e);
               }}
             >
-              {EFFORT_LABELS[e] ?? e}
+              {e}
             </button>
           ))}
         </div>
@@ -271,10 +261,7 @@ function Message({
           <div className="model-label">
             {[
               shortModelName(modelOptions, m.meta?.model),
-              m.meta?.reasoningEffort
-                ? (EFFORT_LABELS[m.meta.reasoningEffort] ??
-                  m.meta.reasoningEffort).toLowerCase()
-                : null,
+              m.meta?.reasoningEffort ?? null,
             ]
               .filter(Boolean)
               .join(" · ")}
