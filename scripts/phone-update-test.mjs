@@ -362,6 +362,14 @@ test("AGENT_VERSION агента соответствует формату", () 
   assert.match(AGENT_VERSION, /^sawap-agent-v\d+$/);
 });
 
+test("версия агента в репо и фейковые исходники тестов согласованы", () => {
+  const n = Number(AGENT_VERSION.match(/v(\d+)$/)[1]);
+  // Тесты обновления используют v4 -> v6; текущая версия репо должна быть
+  // между ними, чтобы сценарии сравнения оставались осмысленными.
+  assert.ok(n >= 5 && n <= 6, `AGENT_VERSION=${AGENT_VERSION}, тесты рассчитаны на v5/v6`);
+  assert.ok(V7_SRC.includes("v7"));
+});
+
 // --- аутентификация команд сервера ---
 
 test("authorizeRequest принимает и cfg.key, и cfg.manageToken", () => {
@@ -604,6 +612,8 @@ function runSupervisor({ curSrc, prevSrc, rc, seconds = 7 }) {
 
 const V5_SRC = 'export const AGENT_VERSION = "sawap-agent-v5";\n';
 const V6_SRC = 'export const AGENT_VERSION = "sawap-agent-v6";\n';
+// Проверка: версия в репо соответствует фейковым исходникам в тестах.
+const V7_SRC = 'export const AGENT_VERSION = "sawap-agent-v7";\n';
 
 test("супервизор: штатный выход (rc=0) после обновления — откат не делается", () => {
   const r = runSupervisor({ curSrc: V6_SRC, prevSrc: V5_SRC, rc: 0 });

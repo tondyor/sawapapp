@@ -56,7 +56,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v5";
+export const AGENT_VERSION = "sawap-agent-v6";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
