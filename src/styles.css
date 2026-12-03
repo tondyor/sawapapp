@@ -816,7 +816,7 @@ button {
   color: var(--text); /* белый, как «+» */
   font-family: inherit;
   font-size: 17px;
-  font-weight: 800;
+  font-weight: 400; /* обычная насыщенность — без жирности */
   line-height: 1;
   display: flex;
   align-items: center;
