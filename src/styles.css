@@ -89,6 +89,19 @@ button {
   color: var(--text);
   transition: background 0.15s;
 }
+/* Название приложения в центре шапки: абсолютное центрирование, чтобы не
+   зависело от ширины кнопок по краям. */
+.header-title {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text);
+  pointer-events: none;
+  user-select: none;
+}
 .icon-btn:active {
   background: var(--panel-strong);
 }
@@ -619,11 +632,6 @@ button {
   filter: drop-shadow(
     0 10px 32px color-mix(in srgb, var(--accent) 45%, transparent)
   );
-}
-.empty-name {
-  font-size: 22px;
-  font-weight: 800;
-  margin-top: 14px;
 }
 .empty-tagline {
   color: var(--accent);
