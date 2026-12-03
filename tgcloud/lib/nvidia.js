@@ -4,7 +4,7 @@
 import { db } from "sdk";
 import { eq } from "sdk/db";
 import { settings } from "../schema.js";
-import { DEFAULT_MODEL } from "./config.js";
+import { DEFAULT_MODEL, THINKING_EFFORT } from "./config.js";
 import { relayJson } from "./relay.js";
 
 export async function getSettingOr(key, fallback) {
@@ -24,6 +24,11 @@ export async function getSettingOr(key, fallback) {
 // Одна модель на весь диалог (переопределяется настройкой DEFAULT_MODEL).
 export function getChatModel() {
   return getSettingOr("DEFAULT_MODEL", DEFAULT_MODEL);
+}
+
+// Бюджет размышлений (переопределяется настройкой THINKING_EFFORT).
+export function getThinkingEffort() {
+  return getSettingOr("THINKING_EFFORT", THINKING_EFFORT);
 }
 
 // Список моделей — служебный JSON-запрос, тоже только через телефон.

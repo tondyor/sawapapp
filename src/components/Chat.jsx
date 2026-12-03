@@ -113,6 +113,19 @@ function Message({
   );
 }
 
+function ThinkingBlock({ thinking, open, onToggle }) {
+  if (!thinking) return null;
+  return (
+    <div className="thinking">
+      <button className="thinking-toggle" onClick={onToggle}>
+        <span className="thinking-caret">{open ? "▾" : "▸"}</span>
+        Размышления
+      </button>
+      {open && <div className="thinking-body">{thinking}</div>}
+    </div>
+  );
+}
+
 export default function Chat({
   messages,
   sending,
@@ -153,6 +166,8 @@ export default function Chat({
   };
   const isEmpty = messages.length === 0 && !sending;
   const liveText = liveTurn?.answerText ?? "";
+  const liveThinking = liveTurn?.thinking ?? "";
+  const [thinkOpen, setThinkOpen] = useState(false);
   return (
     <>
       <div className="chat-scroll">
@@ -199,6 +214,11 @@ export default function Chat({
               <AgentIcon agentId="chat" color={ACCENT} size={30} idp="typing" />
             </div>
             <div className="bubble-wrap">
+              <ThinkingBlock
+                thinking={liveThinking}
+                open={thinkOpen}
+                onToggle={() => setThinkOpen((v) => !v)}
+              />
               {liveText ? (
                 <div
                   className="bubble bot md"

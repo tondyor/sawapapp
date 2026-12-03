@@ -14,7 +14,7 @@ import {
   getConversationById,
 } from "../chat.js";
 import { sendFinal } from "../chatDraft.js";
-import { getChatModel } from "../nvidia.js";
+import { getChatModel, getThinkingEffort } from "../nvidia.js";
 import { MAX_OUTPUT_TOKENS, TEMPERATURE } from "../config.js";
 
 function genNonce() {
@@ -71,6 +71,7 @@ async function loadCtx(turnId, tgId) {
 async function chatTask(ctx) {
   const { conv, history } = ctx;
   const model = await getChatModel();
+  const reasoningEffort = await getThinkingEffort();
   const messages = await buildLlmMessages(history, {
     checkpoint: conv?.checkpoint ?? null,
   });
@@ -78,7 +79,11 @@ async function chatTask(ctx) {
     kind: "chat",
     model,
     messages,
-    opts: { temperature: TEMPERATURE, maxTokens: MAX_OUTPUT_TOKENS },
+    opts: {
+      temperature: TEMPERATURE,
+      maxTokens: MAX_OUTPUT_TOKENS,
+      reasoningEffort,
+    },
   };
 }
 

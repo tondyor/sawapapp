@@ -20,7 +20,9 @@ import {
   applyAgentUpdate,
   authorizeRequest,
   bootScript,
+  buildNvidiaBody,
   compareAgentVersions,
+  extractDeltas,
   handleUpdateCommand,
   installScripts,
   maybeApplyRelease,
@@ -356,6 +358,56 @@ test("applyAgentUpdate: две записи в agent.crash ещё не блок�
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// --- разбор SSE-дельт модели (контент + размышления) ---
+
+test("extractDeltas извлекает content и reasoning_content из дельты", () => {
+  assert.deepEqual(
+    extractDeltas({ choices: [{ delta: { content: "при" } }] }),
+    { content: "при", reasoning: "" },
+  );
+  assert.deepEqual(
+    extractDeltas({ choices: [{ delta: { reasoning_content: "думаю" } }] }),
+    { content: "", reasoning: "думаю" },
+  );
+  assert.deepEqual(
+    extractDeltas({ choices: [{ delta: {} }], usage: { total_tokens: 5 } }),
+    { content: "", reasoning: "" },
+  );
+  assert.deepEqual(extractDeltas({ choices: [] }), { content: "", reasoning: "" });
+  assert.deepEqual(extractDeltas(null), { content: "", reasoning: "" });
+});
+
+test("extractDeltas: пустая строка content не считается контентом", () => {
+  assert.deepEqual(
+    extractDeltas({ choices: [{ delta: { content: "", role: "assistant" } }] }),
+    { content: "", reasoning: "" },
+  );
+});
+
+// --- тело запроса к NVIDIA ---
+
+test("buildNvidiaBody передаёт модель, сообщения и reasoning_effort из opts", () => {
+  const body = buildNvidiaBody({
+    model: "z-ai/glm-5.3-flash",
+    messages: [{ role: "user", content: "привет" }],
+    opts: { temperature: 0.4, maxTokens: 2048, reasoningEffort: "low" },
+  });
+  assert.equal(body.model, "z-ai/glm-5.3-flash");
+  assert.equal(body.temperature, 0.4);
+  assert.equal(body.max_tokens, 2048);
+  assert.equal(body.stream, true);
+  assert.equal(body.reasoning_effort, "low");
+  assert.deepEqual(body.messages, [{ role: "user", content: "привет" }]);
+});
+
+test("buildNvidiaBody: дефолты temperature/max_tokens и без reasoning_effort, если не задан", () => {
+  const body = buildNvidiaBody({ model: "m", messages: [], opts: {} });
+  assert.equal(body.temperature, 0.7);
+  assert.equal(body.max_tokens, 8192);
+  assert.equal(body.stream, true);
+  assert.equal("reasoning_effort" in body, false);
 });
 
 test("AGENT_VERSION агента соответствует формату", () => {

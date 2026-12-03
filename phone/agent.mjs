@@ -56,7 +56,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v7";
+export const AGENT_VERSION = "sawap-agent-v8";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -409,21 +409,31 @@ const INGEST_MODULE = [
   "  const now = new Date();",
   "  const fresh = Boolean(input.nonce && ctxN && String(t.llmCtx?.streamed ?? \"\") !== String(input.nonce));",
   "  const patch = { updatedAt: now };",
+  "  const prevThinking = String((t.llmCtx && t.llmCtx.thinking) ?? \"\");",
   "  if (fresh) {",
-  "    patch.llmCtx = { ...(t.llmCtx ?? {}), streamed: input.nonce };",
+  "    patch.llmCtx = { ...(t.llmCtx ?? {}), streamed: input.nonce, thinking: String(input.thinking ?? \"\") };",
   '    patch.answerText = "";',
+  "  } else if (input.thinking) {",
+  "    patch.llmCtx = { ...(t.llmCtx ?? {}), thinking: prevThinking + input.thinking };",
   "  }",
   "  if (input.content) {",
   '    patch.answerText = (fresh ? "" : (t.answerText ?? "")) + input.content;',
   "  }",
   "  await db.update(turns).set(patch).where(eq(turns.turnId, t.turnId)).run();",
-  "  if (patch.answerText != null) {",
-  "    try {",
-  "      const draftId = draftIdFor(t.turnId);",
-  "      try { await api.sendRichMessageDraft({ chat_id: t.tgId, draft_id: draftId, rich_message: { markdown: String(patch.answerText).slice(0, 32000) }, can_stop: true }); }",
-  "      catch (_) { await api.sendMessageDraft({ chat_id: t.tgId, draft_id: draftId, text: String(patch.answerText).slice(0, 4095), can_stop: true }); }",
-  "    } catch (_) {}",
-  "  }",
+  "  try {",
+  "    const draftId = draftIdFor(t.turnId);",
+  '    const answerText = String(patch.answerText ?? t.answerText ?? "");',
+  "    const thinkText = String((patch.llmCtx && patch.llmCtx.thinking) ?? prevThinking);",
+  "    if (answerText.length > 0) {",
+  "      try { await api.sendRichMessageDraft({ chat_id: t.tgId, draft_id: draftId, rich_message: { markdown: answerText.slice(0, 32000) }, can_stop: true }); }",
+  "      catch (_) { await api.sendMessageDraft({ chat_id: t.tgId, draft_id: draftId, text: answerText.slice(0, 4095), can_stop: true }); }",
+  "    } else if (thinkText) {",
+  '      const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");',
+  '      const html = "<tg-thinking>" + esc(thinkText.slice(0, 30000)) + "</tg-thinking>";',
+  "      try { await api.sendRichMessageDraft({ chat_id: t.tgId, draft_id: draftId, rich_message: { html }, can_stop: true }); }",
+  '      catch (_) { await api.sendMessageDraft({ chat_id: t.tgId, draft_id: draftId, text: "", can_stop: true }); }',
+  "    }",
+  "  } catch (_) {}",
   "  return { ok: true };",
   "}",
 ].join("\n");
@@ -544,21 +554,37 @@ function readBody(req) {
 // === Выполнение задания: стрим NVIDIA + реальный токен-поток в Telegram ===
 const controllers = new Map(); // turnId -> AbortController (последнее задание)
 
-function buildNvidiaBody(task) {
+export function buildNvidiaBody(task) {
   const opts = task.opts ?? {};
   return {
     model: task.model,
     messages: task.messages,
     temperature: opts.temperature ?? 0.7,
     max_tokens: opts.maxTokens ?? 8192,
+    // Бюджет размышлений GLM: low/high/max (сервер задаёт из настроек).
+    ...(opts.reasoningEffort ? { reasoning_effort: opts.reasoningEffort } : {}),
     stream: true,
     stream_options: { include_usage: true },
   };
 }
 
-async function ingest(task, { content, done, result, error }) {
-  if (task.ingest === "none" && !done) return;
-  if (!done && !content) return;
+// Одна SSE-дельта модели: контент и/или размышления (reasoning_content).
+export function extractDeltas(j) {
+  const d = j?.choices?.[0]?.delta ?? {};
+  return {
+    content: typeof d.content === "string" && d.content ? d.content : "",
+    reasoning:
+      typeof d.reasoning_content === "string" && d.reasoning_content
+        ? d.reasoning_content
+        : "",
+  };
+}
+
+// Возвращает true, если сервер принял флаш; false — колбэк не дошёл
+// (вызывающий код вернёт данные в буфер и повторит на следующем флаше).
+async function ingest(task, { content, thinking, done, result, error }) {
+  if (task.ingest === "none" && !done) return true;
+  if (!done && !content && !thinking) return true;
   try {
     await manageRun(
       "endpoints/phoneIngest",
@@ -569,11 +595,14 @@ async function ingest(task, { content, done, result, error }) {
         ingest: task.ingest,
         kind: task.kind,
         content: content || "",
+        thinking: thinking || "",
         ...(done ? { done: true, result: result ?? null, error: error ?? null } : {}),
       },
     );
+    return true;
   } catch (e) {
     log("ingest error:", String(e?.message ?? e).slice(0, 150));
+    return false;
   }
 }
 
@@ -583,7 +612,9 @@ async function runTask(task) {
   if (task.turnId) controllers.set(task.turnId, ac);
   const t0 = Date.now();
   let content = "";
+  let thinking = "";
   let pendContent = "";
+  let pendThinking = "";
   let usage = null;
   let finish = null;
   let model = null;
@@ -592,13 +623,26 @@ async function runTask(task) {
     cancelled = true;
   });
   let lastFlush = Date.now();
+  // Флаш отправляет накопленное и, только если сервер ПРИНЯЛ, очищает буфер.
+  // Неудачный флаш не теряет токены: они уйдут со следующим флашем.
   const flush = async (force = false) => {
-    if (!force && pendContent.length < 120 && Date.now() - lastFlush < 1000)
+    if (
+      !force &&
+      pendContent.length < 120 &&
+      pendThinking.length < 240 &&
+      Date.now() - lastFlush < 1000
+    )
       return;
     const c = pendContent;
-    pendContent = "";
-    lastFlush = Date.now();
-    await ingest(task, { content: c });
+    const th = pendThinking;
+    const ok = await ingest(task, { content: c, thinking: th });
+    if (ok) {
+      pendContent = pendContent.slice(c.length);
+      pendThinking = pendThinking.slice(th.length);
+      lastFlush = Date.now();
+    } else {
+      lastFlush = Date.now() - 700; // повтор через ~0.3 с
+    }
   };
   try {
     const up = await fetch(`${NVIDIA_BASE}/chat/completions`, {
@@ -640,26 +684,39 @@ async function runTask(task) {
         }
         if (j?.usage) usage = j.usage;
         if (j?.model && !model) model = j.model;
-        const ch = j?.choices?.[0];
-        if (!ch) continue;
-        const d = ch.delta ?? {};
-        if (typeof d.content === "string" && d.content) {
+        const d = extractDeltas(j);
+        if (d.content) {
           content += d.content;
           pendContent += d.content;
         }
-        if (ch.finish_reason) finish = ch.finish_reason;
+        if (d.reasoning) {
+          thinking += d.reasoning;
+          pendThinking += d.reasoning;
+        }
+        if (j?.choices?.[0]?.finish_reason) finish = j.choices[0].finish_reason;
       }
-      if (pendContent.length >= 120 || Date.now() - lastFlush >= 1000) {
+      if (
+        pendContent.length >= 120 ||
+        pendThinking.length >= 240 ||
+        Date.now() - lastFlush >= 1000
+      ) {
         await flush();
       }
     }
-    await flush(true);
+    // Финальный флаш с повторами: пока не принят (или ход не отменён).
+    for (let i = 0; i < 5 && (pendContent.length || pendThinking.length); i++) {
+      await flush(true);
+      if (pendContent.length || pendThinking.length) {
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    }
     log(
       "task", task.kind, "stream done:",
-      `${Date.now() - t0}ms, content ${content.length}, finish ${finish}`,
+      `${Date.now() - t0}ms, content ${content.length}, thinking ${thinking.length}, finish ${finish}`,
     );
     const result = {
       content,
+      thinking,
       usage,
       model: model ? String(model).replace(/^private\//, "") : null,
       finish: finish ?? null,
@@ -670,8 +727,13 @@ async function runTask(task) {
       return;
     }
     // Финал: результат складывается в ход коротким колбэком; продвижение
-    // делает сервер при следующем опросе клиента (sweepTurns).
-    await ingest(task, { done: true, result, error: null });
+    // делает сервер при следующем опросе клиента (sweepTurns). Повторы:
+    // без финала ход зависнет до перевыдачи сервером.
+    for (let i = 0; i < 4; i++) {
+      const ok = await ingest(task, { done: true, result, error: null });
+      if (ok) break;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
   } catch (e) {
     if (cancelled) {
       log("task", task.kind, "cancelled");

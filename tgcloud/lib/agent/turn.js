@@ -160,6 +160,8 @@ async function stepTurn(turn) {
     turnId: tid,
     conversationId: turn.conversationId,
     answerText: turn.answerText ?? "",
+    // Размышления модели стримятся в llmCtx.thinking (пишет phoneIngest).
+    thinking: String(ctx.thinking ?? ""),
   };
   // Готовый результат генерации продвигается при любом статусе.
   if (turn.llmPending && ctx.stage === "result_ready") {
@@ -274,6 +276,7 @@ export async function sweepTurns({ tgId }) {
         conversationId: turn.conversationId,
         status: turn.status,
         answerText: turn.answerText ?? "",
+        thinking: String(turn.llmCtx?.thinking ?? ""),
         waiting: true,
         sweepError: String(e?.message ?? e).slice(0, 120),
       });

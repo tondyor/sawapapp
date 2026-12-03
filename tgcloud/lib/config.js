@@ -4,7 +4,7 @@
 export const ADMIN_TG_IDS = [1707415385];
 
 // Не-секретные настройки, которые можно менять без деплоя (adminSetSetting).
-export const ALLOWED_SETTING_KEYS = ["DEFAULT_MODEL"];
+export const ALLOWED_SETTING_KEYS = ["DEFAULT_MODEL", "THINKING_EFFORT"];
 
 // Единственная модель для всего диалога (build.nvidia.com/z-ai/glm-5-3-flash,
 // точный id в NVIDIA API — z-ai/glm-5.3-flash, проверено по /models).
@@ -23,6 +23,10 @@ export const MAX_HISTORY_MESSAGES = 24;
 export const MAX_MESSAGE_CHARS = 6e3;
 export const MAX_OUTPUT_TOKENS = 8192;
 export const TEMPERATURE = 0.7;
+
+// Бюджет размышлений GLM (reasoning_effort): low | high | max.
+// По умолчанию high; меняется настройкой THINKING_EFFORT без деплоя.
+export const THINKING_EFFORT = "high";
 
 export const APP_URL = "https://app8872967138.tgcloud.ai/";
 export const BOT_COMMANDS = [

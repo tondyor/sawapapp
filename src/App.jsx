@@ -142,6 +142,7 @@ export default function App() {
                   turnId: t.turnId,
                   status: t.status,
                   answerText: t.answerText ?? "",
+                  thinking: t.thinking ?? "",
                   startedAt: Date.now(),
                 },
               }));
@@ -152,6 +153,7 @@ export default function App() {
                   ...current,
                   status: t.status,
                   answerText: t.answerText ?? current.answerText ?? "",
+                  thinking: t.thinking ?? current.thinking ?? "",
                 },
               }));
             }
