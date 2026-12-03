@@ -304,6 +304,48 @@ export function Background() {
     </svg>
   );
 }
+// Пара одинаковых кнопок композера: «S» (выбор модели) и «+» (вложения).
+// Один viewBox, один размер 20px и одинаковый штрих 2 — кнопки выглядят
+// идентично, в отличие от текстовых глифов (у «S» и «+» разная высота
+// чернил в шрифте).
+export function IconPlusGlyph({ size = 20, color = "currentColor" }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M12 3.5V20.5M3.5 12H20.5"
+        stroke={color}
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function IconSawapS({ size = 20, color = "currentColor" }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M18.5 6.3C18.5 4.4 15.9 3.2 12.6 3.2C9.1 3.2 6.4 5 6.4 7.7C6.4 10.5 9.5 11.3 12.3 11.9C15.1 12.5 18.2 13.3 18.2 16.1C18.2 18.9 15.5 20.6 12.1 20.6C8.9 20.6 6.3 19.1 6.3 17"
+        stroke={color}
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 export function TypingDots({ color = "#8B93FF" }) {
   return (
     <svg

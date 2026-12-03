@@ -61,7 +61,7 @@ button {
   inset: 0;
   width: 100%;
   height: 100%;
-  z-index: 0;
+  z-index: -1; /* самый задний слой под всем интерфейсом */
   pointer-events: none;
 }
 .header {
@@ -72,7 +72,7 @@ button {
   gap: 10px;
   padding: calc(env(safe-area-inset-top, 0px) + 10px) 14px 10px;
   border-bottom: 1px solid var(--border);
-  background: rgba(7, 10, 18, 0.72);
+  background: rgba(7, 10, 18, 0.45); /* фон видно сквозь шапку */
   backdrop-filter: blur(14px);
 }
 .header .icon-btn:last-child {
@@ -322,18 +322,13 @@ button {
   align-items: flex-end;
 }
 .plus {
-  width: 36px;
+  width: 28px;
   height: 28px;
-  border-radius: 50%;
   border: none;
   background: transparent;
   color: var(--text);
-  font-size: 28px;
-  line-height: 1;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start; /* «+» у левого края кнопки — рядом с «S» */
-  padding-left: 3px;
+  display: grid;
+  place-items: center;
   cursor: pointer;
   flex: 0 0 auto;
 }
@@ -438,8 +433,8 @@ button {
   cursor: pointer;
 }
 .stop-send {
-  width: 28px;
-  height: 28px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   border: 1px solid rgba(255, 107, 122, 0.5);
   background: rgba(255, 107, 122, 0.14);
@@ -676,7 +671,7 @@ button {
   flex-direction: column;
   gap: 8px;
   padding: 10px 0 calc(env(safe-area-inset-bottom, 0px) + 10px);
-  background: rgba(7, 10, 18, 0.82);
+  background: rgba(7, 10, 18, 0.55); /* фон видно сквозь панель композера */
   border-top: 1px solid var(--border);
   backdrop-filter: blur(16px);
 }
@@ -790,8 +785,8 @@ button {
   gap: 4px;
   background: #1a2030;
   border-radius: 25px 0 0 25px;
-  /* Вертикальные отступы = зазору между «S» и «+» (3px): пилюля обжимает ряд */
-  padding: 3px 8px 3px 6px;
+  /* Без вертикальных отступов: кружок отправки занимает всю высоту пилюли */
+  padding: 0 8px 0 6px;
 }
 .composer.open {
   flex-wrap: wrap;
@@ -817,22 +812,16 @@ button {
 /* Значок «S»: выбор модели и уровня рассуждений. Простой глиф без
    подложки — стоит в левом капе пилюли, непосредственно перед «+». */
 .model-btn {
-  width: 20px;
+  width: 28px;
   height: 28px;
   border: none;
   background: transparent;
   color: var(--text); /* белый, как «+» */
-  font-family: inherit;
-  /* Тот же кегль, что у «+» — одинаковая толщина штриха и общая базовая линия */
-  font-size: 28px;
-  font-weight: 400;
-  line-height: 1;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end; /* буква у правого края: «S» впритык к «+» */
+  display: grid;
+  place-items: center;
   cursor: pointer;
   flex: 0 0 auto;
-  margin-right: -4px; /* добирают gap композера */
+  margin-right: -4px; /* добирают gap композера: кнопки вплотную */
   padding: 0;
 }
 .composer.open .model-btn {
@@ -959,8 +948,8 @@ button {
 .send {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   color: #fff;
   background: linear-gradient(

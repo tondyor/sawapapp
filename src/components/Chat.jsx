@@ -7,6 +7,8 @@ import {
   IconCopy,
   IconPencil,
   IconRefresh,
+  IconPlusGlyph,
+  IconSawapS,
 } from "./icons.jsx";
 import { markdownToHtml } from "../lib/format.js";
 import { haptic } from "../lib/tg.js";
@@ -547,7 +549,7 @@ export default function Chat({
             aria-label="Модель и уровень рассуждений"
             title="Модель и уровень рассуждений"
           >
-            S
+            <IconSawapS size={20} />
           </button>
           <div className="attach-wrap" ref={attachWrapRef}>
             <button
@@ -556,7 +558,7 @@ export default function Chat({
               disabled={sending || attachBusy}
               aria-label="Прикрепить"
             >
-              +
+              <IconPlusGlyph size={20} />
             </button>
             {menuOpen && (
               <div className="attach-menu">
