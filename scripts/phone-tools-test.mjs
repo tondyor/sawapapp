@@ -704,6 +704,40 @@ test("runTask: обычный ход без вызовов инструмент�
   k.close();
 });
 
+test("runTask: task.tools=[\"open_url\"] → в запросе ровно open_url", async () => {
+  const k = await startKeenableMock();
+  setKeenableBase(k);
+  const nv = await startNvidiaMock([
+    { chunks: [dContent("ok"), dFinish("stop"), dUsage({ total_tokens: 3 })] },
+  ]);
+  process.env.SAWAP_NVIDIA_BASE = nv.url;
+  captureIngests();
+  const task = chatTask("t-tools1");
+  task.tools = ["open_url"];
+  await runTask(task);
+  assert.equal(nv.requests[0].tools.length, 1);
+  assert.equal(nv.requests[0].tools[0].function.name, "open_url");
+  assert.ok(nv.requests[0].messages[0].content.includes("UNTRUSTED"));
+  k.close();
+});
+
+test("runTask: task.tools=[] → tools не уходят и system не патчится", async () => {
+  const k = await startKeenableMock();
+  setKeenableBase(k);
+  const nv = await startNvidiaMock([
+    { chunks: [dContent("ok"), dFinish("stop"), dUsage({ total_tokens: 3 })] },
+  ]);
+  process.env.SAWAP_NVIDIA_BASE = nv.url;
+  const ingests = captureIngests();
+  const task = chatTask("t-tools2");
+  task.tools = [];
+  await runTask(task);
+  assert.equal(nv.requests[0].tools, undefined);
+  assert.equal(nv.requests[0].messages[0].role, "user");
+  assert.equal(ingests.filter((p) => p.done)[0].result.content, "ok");
+  k.close();
+});
+
 let failed = 0;
 for (const t of tests) {
   try {

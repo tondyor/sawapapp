@@ -60,7 +60,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v12";
+export const AGENT_VERSION = "sawap-agent-v13";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -1090,8 +1090,15 @@ export async function runTask(task) {
   });
   // Инструменты — только обычный диалог (chat): компактизация (checkpoint)
   // никогда не ходит в интернет. Прогрева нет: keenable дергается по вызову.
+  // Сервер (v13) присылает task.tools — подмножество включённых пользователем;
+  // отсутствующее поле = все включены (совместимость со старыми заданиями),
+  // пустой список = инструментов нет вовсе: без tools и без [TOOLS]-патча.
   const chatMode = task.kind === "chat";
-  let messages = chatMode ? patchSystemMessages(task.messages) : task.messages;
+  const allowedTools = Array.isArray(task.tools)
+    ? OPENAI_TOOLS.filter((t) => task.tools.includes(t.function.name))
+    : OPENAI_TOOLS;
+  const toolsReady = chatMode && allowedTools.length > 0;
+  let messages = toolsReady ? patchSystemMessages(task.messages) : task.messages;
   let toolBudget = 40000;
   let lastFinish = null;
   try {
@@ -1100,7 +1107,7 @@ export async function runTask(task) {
       // Последний раунд зарезервирован под финальный ответ: tools убираем и
       // явно велим ответить по уже полученным результатам (без новых вызовов).
       const lastRound = round === 4;
-      if (lastRound && chatMode) {
+      if (lastRound && toolsReady) {
         messages = [
           ...messages,
           {
@@ -1110,10 +1117,10 @@ export async function runTask(task) {
           },
         ];
       }
-      const useTools = chatMode && !noToolsModels.has(task.model) && !lastRound;
+      const useTools = toolsReady && !noToolsModels.has(task.model) && !lastRound;
       const body = buildNvidiaBody(
         { ...task, messages },
-        { tools: useTools ? OPENAI_TOOLS : null },
+        { tools: useTools ? allowedTools : null },
       );
       const r = await runCompletionRound(task, body, ac, acc);
       if (r.httpStatus !== 200) {
