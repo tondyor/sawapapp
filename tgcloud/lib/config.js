@@ -59,6 +59,14 @@ export const MODEL_OPTIONS = [
     defaultEffort: "high",
     contextWindow: 1e6,
   },
+  {
+    id: "moonshotai/kimi-k3.1-pro",
+    title: "Kimi K3.1 Pro",
+    short: "Kimi K3.1",
+    efforts: ["low", "medium", "high", "xhigh", "max"],
+    defaultEffort: "high",
+    contextWindow: 1e6,
+  },
 ];
 
 export const APP_URL = "https://app8872967138.tgcloud.ai/";

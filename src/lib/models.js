@@ -28,6 +28,13 @@ export const FALLBACK_OPTIONS = [
     efforts: ["low", "medium", "high", "xhigh", "max"],
     defaultEffort: "high",
   },
+  {
+    id: "moonshotai/kimi-k3.1-pro",
+    title: "Kimi K3.1 Pro",
+    short: "Kimi K3.1",
+    efforts: ["low", "medium", "high", "xhigh", "max"],
+    defaultEffort: "high",
+  },
 ];
 
 export function loadCachedOptions() {
