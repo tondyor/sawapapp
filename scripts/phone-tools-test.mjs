@@ -256,7 +256,7 @@ test("keenableSearch: пустые results → ok:true, честный текс�
   setKeenableBase(k);
   const r = await keenableSearch("q", 5);
   assert.equal(r.ok, true);
-  assert.ok(/no results/i.test(r.text));
+  assert.ok(/no search results/i.test(r.text));
   k.close();
 });
 

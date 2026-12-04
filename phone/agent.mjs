@@ -587,70 +587,10 @@ function readBody(req) {
   });
 }
 
-// === MCP-клиент (удалённые Streamable HTTP серверы) ===
-// Телефон-агент исполняет инструменты модели (web_search/open_url) через
-// внешние MCP-серверы: JSON-RPC 2.0 поверх HTTP POST, ответ JSON или SSE.
-// Без npm-зависимостей: однофайловый релиз агента не меняется.
-
-let mcpReqId = 0;
-
-export function jsonRpcRequest(id, method, params = {}) {
-  return { jsonrpc: "2.0", id, method, params };
-}
-
-// Ответ MCP может быть application/json ИЛИ text/event-stream: парсим оба.
-// Непарсимые кадры игнорируются, никогда не бросаем.
-export function parseMcpResponses(contentType, text) {
-  const s = String(text ?? "");
-  if (!/text\/event-stream/i.test(String(contentType ?? ""))) {
-    if (!s.trim()) return [];
-    try {
-      const j = JSON.parse(s);
-      return Array.isArray(j) ? j : [j];
-    } catch (_) {
-      return [];
-    }
-  }
-  const out = [];
-  for (const raw of s.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line.startsWith("data:")) continue;
-    const payload = line.slice(5).trim();
-    if (!payload || payload === "[DONE]") continue;
-    try {
-      out.push(JSON.parse(payload));
-    } catch (_) {}
-  }
-  return out;
-}
-
-export function extractSessionId(headers) {
-  if (!headers) return "";
-  const v =
-    typeof headers.get === "function"
-      ? headers.get("mcp-session-id")
-      : headers["mcp-session-id"];
-  return String(v ?? "");
-}
-
-// tools/call отвечает массивом контент-блоков: текст склеиваем,
-// прочие блоки сериализуем как есть.
-export function flattenMcpContent(content) {
-  if (content == null) return "";
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((p) =>
-        p && typeof p === "object" && p.type === "text"
-          ? String(p.text ?? "")
-          : JSON.stringify(p),
-      )
-      .join("\n");
-  }
-  if (typeof content === "object" && content.type === "text")
-    return String(content.text ?? "");
-  return JSON.stringify(content);
-}
+// === Инструменты интернета (keenable, без ключей) ===
+// Телефон-агент исполняет инструменты модели (web_search/open_url) прямыми
+// HTTP-вызовами keenable: безключевые маршруты /v1/search/public и
+// /v1/fetch/public. Ключи не нужны, npm-зависимостей нет: релиз однофайловый.
 
 // Таймаут поверх внешнего signal (без AbortSignal.any — совместимость).
 export function timeoutSignal(signal, ms) {
@@ -670,272 +610,104 @@ export function timeoutSignal(signal, ms) {
   };
 }
 
-// POST JSON-RPC на MCP-сервер. Не-2xx НЕ бросает: вызывающий решает
-// (например, пере-инициализация при потерянной сессии).
-export async function mcpFetchJsonRpc(
-  server,
-  method,
-  params,
-  { session, signal, timeoutMs = 25000, notify = false, protocolVersion } = {},
+// === keenable: безключевые маршруты поиска и чтения страниц ===
+// Тот же бесплатный публичный API, что под капотом использует плагин
+// qwen-mm-plugins-search: POST /v1/search/public {query, max_results} и
+// GET /v1/fetch/public?url=…, заголовок X-Keenable-Title обязателен.
+// Ключ не нужен (он только поднимает лимиты — пока не используется).
+
+// Тестовый шов: env SAWAP_KEENABLE_BASE переопределяет адрес (mock в тестах).
+function keenableBase() {
+  return process.env.SAWAP_KEENABLE_BASE || "https://api.keenable.ai";
+}
+const KEENABLE_TITLE = "Qwen-MM-Plugins";
+
+function keenableResult(ok, text) {
+  return { ok, text };
+}
+
+// Поиск: нормализация в нумерованный список «title — url — snippet (дата)».
+export async function keenableSearch(
+  query,
+  maxResults = 5,
+  { signal, timeoutMs = 25000 } = {},
 ) {
   const ts = timeoutSignal(signal, timeoutMs);
   try {
-    const res = await fetch(String(server.url), {
+    const n = Math.floor(Number(maxResults));
+    const maxResultsClamped = Number.isFinite(n)
+      ? Math.max(1, Math.min(10, n))
+      : 5;
+    const res = await fetch(`${keenableBase()}/v1/search/public`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-        ...(server.headers ?? {}),
-        ...(session ? { "mcp-session-id": session } : {}),
-        // Согласованная на initialize версия протокола (строгие серверы её требуют).
-        ...(protocolVersion ? { "MCP-Protocol-Version": protocolVersion } : {}),
+        "X-Keenable-Title": KEENABLE_TITLE,
       },
-      body: JSON.stringify(
-        notify
-          ? { jsonrpc: "2.0", method, params }
-          : jsonRpcRequest(++mcpReqId, method, params),
-      ),
+      body: JSON.stringify({
+        query: String(query ?? "").slice(0, 500),
+        max_results: maxResultsClamped,
+      }),
       signal: ts.signal,
     });
-    const text = await res.text();
-    return {
-      status: res.status,
-      sessionId: extractSessionId(res.headers),
-      responses: parseMcpResponses(res.headers.get("content-type"), text),
-    };
+    if (!res.ok) return keenableResult(false, `keenable HTTP ${res.status}`);
+    const j = await res.json().catch(() => null);
+    const results = Array.isArray(j?.results) ? j.results : [];
+    if (!results.length)
+      return keenableResult(true, "no search results for this query");
+    const lines = results.map((r, i) => {
+      const title = String(r?.title ?? "N/A");
+      const url = String(r?.url ?? "");
+      const snippet = String(r?.snippet ?? "").slice(0, 1000) || "N/A";
+      const date = String(r?.published_at ?? "").slice(0, 10);
+      return `${i + 1}. ${title} — ${url} — ${snippet}${date ? ` (${date})` : ""}`;
+    });
+    return keenableResult(true, lines.join("\n"));
+  } catch (e) {
+    return keenableResult(
+      false,
+      `keenable search failed: ${String(e?.message ?? e).slice(0, 200)}`,
+    );
   } finally {
     ts.clear();
   }
 }
 
-// Конфиг MCP: ~/.sawap/config.json → секция mcp.servers; env SAWAP_MCP_SERVERS;
-// иначе дефолт (Tavily keyless + Exa). Перечитывается при каждом задании —
-// правка конфига действует без перезапуска агента.
-export function mcpDefaultServers() {
-  return [
-    {
-      name: "tavily",
-      url: "https://mcp.tavily.com/mcp/",
-      headers: { "X-Tavily-Access-Mode": "keyless" },
-    },
-    { name: "exa", url: "https://mcp.exa.ai/mcp", headers: {} },
-  ];
-}
-
-export function readMcpServers() {
-  let list = null;
+// Чтение страницы: markdown/текст из content; пустой контент — честный отказ.
+export async function keenableFetch(url, { signal, timeoutMs = 25000 } = {}) {
+  const u = String(url ?? "").trim();
+  if (!/^https?:\/\//i.test(u)) return keenableResult(false, "invalid url");
+  const ts = timeoutSignal(signal, timeoutMs);
   try {
-    const c = JSON.parse(readFileSync(CFG_PATH, "utf8"));
-    if (Array.isArray(c?.mcp?.servers)) list = c.mcp.servers;
-  } catch (_) {}
-  if (!list) {
-    try {
-      const env = JSON.parse(process.env.SAWAP_MCP_SERVERS || "null");
-      if (Array.isArray(env)) list = env;
-    } catch (_) {}
-  }
-  if (!list) list = mcpDefaultServers();
-  return list
-    .filter((s) => s && s.url && s.enabled !== false)
-    .map((s) => ({
-      name: String(s.name ?? s.url),
-      url: String(s.url),
-      headers: s.headers ?? {},
-    }));
-}
-
-// Кэш готовности MCP: name -> {server, id (MCP-Session-Id), tools, at, ok}.
-// Ход НИКОГДА не ждёт сеть MCP: биндинг строится только из этого кэша;
-// обновление — фоновое (warmUpMcp при старте агента и при устаревании).
-export const mcpCache = new Map();
-export const MCP_CACHE_TTL_MS = 10 * 60 * 1000;
-
-// initialize + notifications/initialized + tools/list → {id, tools, protocolVersion}.
-// JSON-RPC error (даже на HTTP 200) — это неудача handshake, а не «пустой список».
-async function mcpHandshake(server, { signal } = {}) {
-  const init = await mcpFetchJsonRpc(
-    server,
-    "initialize",
-    {
-      protocolVersion: "2025-06-18",
-      capabilities: {},
-      clientInfo: { name: "sawap-agent", version: AGENT_VERSION },
-    },
-    { signal },
-  );
-  if (init.status < 200 || init.status >= 300)
-    throw new Error(`init ${init.status}`);
-  const initResp = init.responses.find((r) => r && (r.result !== undefined || r.error));
-  if (!initResp || initResp.error || !initResp.result)
-    throw new Error("init: некорректный ответ");
-  const protocolVersion = String(initResp.result.protocolVersion ?? "2025-06-18");
-  const session = init.sessionId;
-  try {
-    await mcpFetchJsonRpc(
-      server,
-      "notifications/initialized",
-      {},
-      { session, signal, notify: true, protocolVersion },
+    const res = await fetch(
+      `${keenableBase()}/v1/fetch/public?url=${encodeURIComponent(u)}`,
+      {
+        method: "GET",
+        headers: { "X-Keenable-Title": KEENABLE_TITLE },
+        signal: ts.signal,
+      },
     );
-  } catch (_) {}
-  const list = await mcpFetchJsonRpc(
-    server,
-    "tools/list",
-    {},
-    { session, signal, protocolVersion },
-  );
-  if (list.status < 200 || list.status >= 300)
-    throw new Error(`tools/list ${list.status}`);
-  const resp = list.responses.find((r) => r && (r.result !== undefined || r.error));
-  if (!resp || resp.error || !resp.result)
-    throw new Error("tools/list: некорректный ответ");
-  const tools = Array.isArray(resp.result.tools) ? resp.result.tools : [];
-  return { id: session, tools, protocolVersion };
-}
-
-// Обновляет кэш по всем включённым серверам; ошибки не роняют обновление.
-export async function refreshMcpCache({ signal } = {}) {
-  const servers = readMcpServers();
-  for (const server of servers) {
-    try {
-      const { id, tools, protocolVersion } = await mcpHandshake(server, { signal });
-      mcpCache.set(server.name, {
-        server,
-        id,
-        tools,
-        protocolVersion,
-        at: Date.now(),
-        ok: true,
-      });
-    } catch (e) {
-      const prev = mcpCache.get(server.name);
-      mcpCache.set(server.name, {
-        ...(prev ?? { server, id: "", tools: [] }),
-        at: Date.now(),
-        ok: false,
-      });
-      log("mcp refresh error:", server.name, String(e?.message ?? e).slice(0, 150));
-    }
-  }
-  // Серверы, исчезнувшие из конфига (удалены/отключены), выпадают из кэша.
-  const names = new Set(servers.map((s) => s.name));
-  for (const name of mcpCache.keys()) {
-    if (!names.has(name)) mcpCache.delete(name);
+    if (!res.ok) return keenableResult(false, `keenable HTTP ${res.status}`);
+    const j = await res.json().catch(() => null);
+    const content = String(j?.content ?? "");
+    if (!content.trim())
+      return keenableResult(false, "page has no extractable text content");
+    const title = String(j?.title ?? "").trim();
+    return keenableResult(true, title ? `# ${title}\n\n${content}` : content);
+  } catch (e) {
+    return keenableResult(
+      false,
+      `keenable fetch failed: ${String(e?.message ?? e).slice(0, 200)}`,
+    );
+  } finally {
+    ts.clear();
   }
 }
 
-// Биндинг инструментов модели на MCP-инструменты: search — первый сервер с
-// инструментом /search/i, extract — первый с /extract|fetch|read|crawl/i.
-// Независимо друг от друга (смешанный биндинг разрешён). Нет готовых → null.
-export function getMcpBinding() {
-  // Только серверы из АКТУАЛЬНОГО конфига: удалённый/отключённый сервер не
-  // используется, даже если его запись ещё жива в кэше.
-  const allowed = new Set(readMcpServers().map((s) => s.name));
-  const ready = [...mcpCache.values()].filter(
-    (e) => e.ok && e.server && allowed.has(e.server.name),
-  );
-  const pick = (re) => {
-    for (const e of ready) {
-      const t = e.tools.find((t) => re.test(String(t?.name ?? "")));
-      if (t)
-        return {
-          server: e.server,
-          tool: String(t.name),
-          session: e.id,
-          protocolVersion: e.protocolVersion,
-        };
-    }
-    return null;
-  };
-  const search = pick(/search/i);
-  const extract = pick(/extract|fetch|read|crawl/i);
-  if (!search && !extract) return null;
-  return { search, extract };
-}
-
-export function mcpCacheStale() {
-  const now = Date.now();
-  let newest = 0;
-  let hasOk = false;
-  for (const e of mcpCache.values()) {
-    newest = Math.max(newest, e.at);
-    if (e.ok) hasOk = true;
-  }
-  return !hasOk || now - newest > MCP_CACHE_TTL_MS;
-}
-
-// Фоновое обновление кэша: single-flight (параллельные вызовы делят один
-// прогрев) + cooldown после полной неудачи (не дёргаем мёртвые серверы).
-let mcpInflight = null;
-let mcpFailAt = 0;
-const MCP_FAIL_COOLDOWN_MS = 30000;
-
-export function warmUpMcp() {
-  if (mcpInflight) return mcpInflight;
-  if (Date.now() - mcpFailAt < MCP_FAIL_COOLDOWN_MS) return Promise.resolve();
-  mcpInflight = (async () => {
-    try {
-      await refreshMcpCache();
-      const hasOk = [...mcpCache.values()].some((e) => e.ok);
-      mcpFailAt = hasOk ? 0 : Date.now();
-    } finally {
-      mcpInflight = null;
-    }
-  })();
-  return mcpInflight;
-}
-
-// Вызов MCP-инструмента. Потерянная сессия (404/400) → одна пере-инициализация
-// и повтор; ошибка → человеческий текст для модели, ход не падает.
-export async function mcpCallTool(entry, args, { signal, timeoutMs = 25000 } = {}) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const r = await mcpFetchJsonRpc(
-        entry.server,
-        "tools/call",
-        { name: entry.tool, arguments: args },
-        {
-          session: entry.session,
-          signal,
-          timeoutMs,
-          protocolVersion: entry.protocolVersion,
-        },
-      );
-      if (r.status === 404 || r.status === 400) {
-        const { id, tools, protocolVersion } = await mcpHandshake(entry.server, { signal });
-        mcpCache.set(entry.server.name, {
-          server: entry.server,
-          id,
-          tools,
-          protocolVersion,
-          at: Date.now(),
-          ok: true,
-        });
-        entry = { ...entry, session: id, protocolVersion };
-        continue;
-      }
-      if (r.status < 200 || r.status >= 300)
-        return { ok: false, text: `MCP HTTP ${r.status}` };
-      const resp = r.responses.find((x) => x && (x.result !== undefined || x.error));
-      if (!resp) return { ok: false, text: "MCP: пустой ответ" };
-      if (resp.error)
-        return { ok: false, text: `MCP error: ${JSON.stringify(resp.error).slice(0, 300)}` };
-      return { ok: true, text: flattenMcpContent(resp.result?.content ?? resp.result) };
-    } catch (e) {
-      if (attempt === 1)
-        return {
-          ok: false,
-          text: `MCP call failed: ${String(e?.message ?? e).slice(0, 200)}`,
-        };
-    }
-  }
-  return { ok: false, text: "MCP call failed" };
-}
-
-// === Инструменты модели через MCP (web_search / open_url) ===
-// Модели отдаём ровно два стабильных инструмента; их OpenAI-схемы не зависят
-// от конкретного MCP-сервера (биндинг — выше, getMcpBinding).
-export const MCP_OPENAI_TOOLS = [
+// === Инструменты модели (web_search / open_url): исполнение на телефоне ===
+// Модели отдаём ровно два стабильных инструмента; исполнение — keenable
+// (keenableSearch / keenableFetch выше), схемы от провайдера не зависят.
+export const OPENAI_TOOLS = [
   {
     type: "function",
     function: {
@@ -1056,8 +828,8 @@ export function buildNvidiaBody(task, { tools = null } = {}) {
     max_tokens: opts.maxTokens ?? 8192,
     // Бюджет размышлений GLM: low/high/max (сервер задаёт из настроек).
     ...(opts.reasoningEffort ? { reasoning_effort: opts.reasoningEffort } : {}),
-    // Инструменты (web_search/open_url через MCP) — только когда телефон готов
-    // их исполнять; модели без function calling просто не зовут их.
+    // Инструменты (web_search/open_url через keenable) — только в обычном
+    // диалоге; модели без function calling просто не зовут их.
     ...(tools ? { tools, tool_choice: "auto" } : {}),
     stream: true,
     stream_options: { include_usage: true },
@@ -1065,7 +837,7 @@ export function buildNvidiaBody(task, { tools = null } = {}) {
 }
 
 // Одна SSE-дельта модели: контент, размышления (reasoning_content) и
-// куски tool_calls (function calling — инструменты через MCP).
+// куски tool_calls (function calling — инструменты через keenable).
 export function extractDeltas(j) {
   const d = j?.choices?.[0]?.delta ?? {};
   return {
@@ -1247,21 +1019,13 @@ async function runCompletionRound(task, body, ac, acc) {
 }
 
 // Исполнение одного tool_call: человеческий статус в thinking-черновик,
-// MCP tools/call, обёртка результата с урезкой по остатку бюджета хода.
-async function execTool(binding, call, ac, acc, task, budget) {
-  const entry =
-    call.name === "web_search"
-      ? binding.search
-      : call.name === "open_url"
-        ? binding.extract
-        : null;
-  if (!entry)
-    return wrapToolResult(false, "mcp", `unknown or unavailable tool: ${call.name}`);
+// вызов keenable, обёртка результата с урезкой по остатку бюджета хода.
+async function execTool(call, ac, acc, task, budget) {
   let args = {};
   try {
     args = call.argsRaw ? JSON.parse(call.argsRaw) : {};
   } catch (_) {
-    return wrapToolResult(false, entry.server.name, "invalid JSON arguments");
+    return wrapToolResult(false, "keenable", "invalid JSON arguments");
   }
   acc.pendThinking +=
     (acc.pendThinking ? "\n" : "") + toolStatusText(call.name, args);
@@ -1270,15 +1034,22 @@ async function execTool(binding, call, ac, acc, task, budget) {
     // Бюджет инструментов хода исчерпан: новые данные не добавляем.
     return wrapToolResult(
       false,
-      entry.server.name,
+      "keenable",
       "turn tool budget exhausted; answer with the results already received",
     );
   }
-  const r = await mcpCallTool(entry, args, { signal: ac.signal });
-  // Жёсткие лимиты спеки: один результат ≤ 12000, сумма за ход ≤ 40000.
+  let r;
+  if (call.name === "web_search") {
+    r = await keenableSearch(args?.query, args?.max_results, { signal: ac.signal });
+  } else if (call.name === "open_url") {
+    r = await keenableFetch(args?.url, { signal: ac.signal });
+  } else {
+    return wrapToolResult(false, "keenable", `unknown tool: ${call.name}`);
+  }
+  // Жёсткие лимиты: один результат ≤ 12000, сумма за ход ≤ 40000.
   return wrapToolResult(
     r.ok,
-    entry.server.name,
+    "keenable",
     truncateForTool(r.text, Math.min(12000, budget)),
   );
 }
@@ -1302,9 +1073,9 @@ export async function runTask(task) {
     acc.cancelled = true;
   });
   // Инструменты — только обычный диалог (chat): компактизация (checkpoint)
-  // никогда не ходит в интернет. Холодный кэш → ход идёт без tools.
-  const binding = task.kind === "chat" ? getMcpBinding() : null;
-  let messages = binding ? patchSystemMessages(task.messages) : task.messages;
+  // никогда не ходит в интернет. Прогрева нет: keenable дергается по вызову.
+  const chatMode = task.kind === "chat";
+  let messages = chatMode ? patchSystemMessages(task.messages) : task.messages;
   let toolBudget = 40000;
   let lastFinish = null;
   try {
@@ -1313,7 +1084,7 @@ export async function runTask(task) {
       // Последний раунд зарезервирован под финальный ответ: tools убираем и
       // явно велим ответить по уже полученным результатам (без новых вызовов).
       const lastRound = round === 4;
-      if (lastRound && binding) {
+      if (lastRound && chatMode) {
         messages = [
           ...messages,
           {
@@ -1323,10 +1094,10 @@ export async function runTask(task) {
           },
         ];
       }
-      const useTools = binding && !noToolsModels.has(task.model) && !lastRound;
+      const useTools = chatMode && !noToolsModels.has(task.model) && !lastRound;
       const body = buildNvidiaBody(
         { ...task, messages },
-        { tools: useTools ? MCP_OPENAI_TOOLS : null },
+        { tools: useTools ? OPENAI_TOOLS : null },
       );
       const r = await runCompletionRound(task, body, ac, acc);
       if (r.httpStatus !== 200) {
@@ -1362,7 +1133,7 @@ export async function runTask(task) {
         ];
         for (let i = 0; i < r.toolCalls.length; i++) {
           if (acc.cancelled) break;
-          const text = await execTool(binding, r.toolCalls[i], ac, acc, task, toolBudget);
+          const text = await execTool(r.toolCalls[i], ac, acc, task, toolBudget);
           toolBudget = Math.max(0, toolBudget - text.length);
           messages = [
             ...messages,
@@ -1534,8 +1305,6 @@ function createAgentServer() {
       "nonce", task.nonce,
       "messages", task.messages.length,
     );
-    // MCP: фоновое обновление кэша при устаревании — задание его НЕ ждёт.
-    if (String(task?.kind ?? "") === "chat" && mcpCacheStale()) warmUpMcp();
     runTask(task).catch((e) => log("runTask error:", String(e?.message ?? e).slice(0, 200)));
   } catch (e) {
     log("handler error:", String(e?.message ?? e).slice(0, 200));
@@ -1610,9 +1379,6 @@ function main() {
     log("agent listening on 127.0.0.1:" + port());
     startTunnel();
   });
-
-  // MCP: фоновый прогрев кэша готовности при старте агента.
-  warmUpMcp();
 
   // Heartbeat: сервер заодно отдаёт объявленный релиз телефона.
   const checkRelease = () => {
