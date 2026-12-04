@@ -13,6 +13,9 @@ export const users = table(
     languageCode: text("language_code"),
     photoUrl: text("photo_url"),
     isPremium: boolean("is_premium"),
+    // Настройки инструментов интернета (Mini App, меню «+» → MCP):
+    // { web_search: boolean, open_url: boolean }; null = оба включены.
+    tools: json("tools"),
     agentId: text("agent_id")
       .default("chat")
       .deprecated("режимы агентов удалены — остался один общий диалог"),

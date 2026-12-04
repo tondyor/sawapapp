@@ -5,7 +5,7 @@
 // шагов и «продолжай с места обрыва» не существует.
 import { db } from "sdk";
 import { eq } from "sdk/db";
-import { turns } from "../../schema.js";
+import { turns, users } from "../../schema.js";
 import {
   buildLlmMessages,
   finishTurn,
@@ -56,6 +56,9 @@ async function dispatch(turn, task, extra = {}) {
     model: task.model,
     messages: task.messages,
     opts: task.opts ?? {},
+    // Включённые пользователем инструменты (v13 телефон фильтрует по списку;
+    // отсутствующее поле = «все включены» — совместимость со старыми ходами).
+    ...(Array.isArray(task.tools) ? { tools: task.tools } : {}),
   };
 }
 
@@ -90,6 +93,18 @@ async function chatTask(ctx) {
     checkpoint: conv?.checkpoint ?? null,
     attachments,
   });
+  // Инструменты интернета — per-user выбор (users.tools, меню «+» → MCP).
+  // null/битая колонка = оба включены; выключенный инструмент не уходит
+  // в задание, и телефон его модели не покажет.
+  const urow = await db
+    .select()
+    .from(users)
+    .where(eq(users.tgId, ctx.turn.tgId))
+    .get();
+  const prefs = urow?.tools ?? null;
+  const tools = ["web_search", "open_url"].filter(
+    (n) => prefs?.[n] !== false,
+  );
   return {
     kind: "chat",
     model,
@@ -97,6 +112,7 @@ async function chatTask(ctx) {
     // resendStalled пересобирает задание по нему.
     effort: reasoningEffort,
     messages,
+    tools,
     opts: {
       temperature: TEMPERATURE,
       maxTokens: MAX_OUTPUT_TOKENS,
