@@ -79,7 +79,7 @@ button {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: calc(env(safe-area-inset-top, 0px) + 10px) 14px 10px;
+  padding: calc(env(safe-area-inset-top, 0px) + 5px) 14px 5px;
   border-bottom: 1px solid var(--border);
   background: rgba(7, 10, 18, 0.45); /* фон видно сквозь шапку */
   backdrop-filter: blur(14px);
@@ -116,6 +116,67 @@ button {
   overflow-y: auto;
   padding: 16px 14px 8px;
   scroll-behavior: smooth;
+  background: #000;
+}
+/* Анимация размышлений: четыре цветных пятна (зелёный → оранжевый →
+   глубокий синий → терракотовый) мечутся по фону хаотично. Появляется
+   только пока модель думает и текста ответа ещё нет. */
+.thinking-fx {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+.fx-blob {
+  position: absolute;
+  width: 70vmax;
+  height: 70vmax;
+  border-radius: 50%;
+  filter: blur(90px);
+  opacity: 0.16;
+  will-change: transform;
+}
+.fx-a {
+  background: radial-gradient(circle, #17c964 0%, transparent 62%);
+  animation: fx-a 7s ease-in-out infinite alternate;
+}
+.fx-b {
+  background: radial-gradient(circle, #ff8a00 0%, transparent 62%);
+  animation: fx-b 9s ease-in-out infinite alternate;
+}
+.fx-c {
+  background: radial-gradient(circle, #2340c8 0%, transparent 62%);
+  animation: fx-c 11s ease-in-out infinite alternate;
+}
+.fx-d {
+  background: radial-gradient(circle, #c96f4a 0%, transparent 62%);
+  animation: fx-d 13s ease-in-out infinite alternate;
+}
+@keyframes fx-a {
+  0% { transform: translate(-45%, -55%) scale(0.8); }
+  30% { transform: translate(40%, -20%) scale(1.25); }
+  55% { transform: translate(10%, 45%) scale(0.7); }
+  80% { transform: translate(-25%, 15%) scale(1.1); }
+  100% { transform: translate(55%, -35%) scale(0.9); }
+}
+@keyframes fx-b {
+  0% { transform: translate(55%, 40%) scale(1.1); }
+  35% { transform: translate(-35%, 55%) scale(0.75); }
+  60% { transform: translate(-10%, -30%) scale(1.2); }
+  100% { transform: translate(45%, -55%) scale(0.85); }
+}
+@keyframes fx-c {
+  0% { transform: translate(-30%, 55%) scale(0.9); }
+  40% { transform: translate(55%, 35%) scale(1.15); }
+  70% { transform: translate(35%, -45%) scale(0.8); }
+  100% { transform: translate(-45%, -15%) scale(1.05); }
+}
+@keyframes fx-d {
+  0% { transform: translate(20%, -50%) scale(0.85); }
+  30% { transform: translate(-50%, -10%) scale(1.2); }
+  65% { transform: translate(15%, 55%) scale(0.75); }
+  100% { transform: translate(60%, 30%) scale(1.0); }
 }
 .row {
   display: flex;
@@ -634,9 +695,9 @@ button {
   );
 }
 .empty-tagline {
-  color: var(--accent);
+  color: #fff;
   font-weight: 600;
-  font-size: 14px;
+  font-size: 13.5px;
   margin-top: 3px;
 }
 .empty-desc {
@@ -1226,12 +1287,8 @@ button {
   margin: -4px -2px -4px 0;
   border-radius: 50%;
   color: #fff;
-  background: linear-gradient(
-    135deg,
-    var(--accent),
-    color-mix(in srgb, var(--accent) 60%, #2a1a55)
-  );
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 35%, transparent);
+  background: #0a7d43; /* глубокий зелёный, непрозрачный */
+  box-shadow: 0 6px 18px rgba(10, 125, 67, 0.4);
   transition:
     transform 0.12s,
     opacity 0.15s;

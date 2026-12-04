@@ -515,6 +515,14 @@ export default function Chat({
   return (
     <>
       <div className="chat-scroll">
+        {sending && !liveText && (
+          <div className="thinking-fx" aria-hidden="true">
+            <span className="fx-blob fx-a" />
+            <span className="fx-blob fx-b" />
+            <span className="fx-blob fx-c" />
+            <span className="fx-blob fx-d" />
+          </div>
+        )}
         {isEmpty && (
           <div className="empty">
             <div className="empty-center">
