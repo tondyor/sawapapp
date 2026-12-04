@@ -6,63 +6,6 @@ import React, {
   useLayoutEffect,
 } from "react";
 import "../intro.css";
-const AGENTS = [
-  "SAWAP",
-  "Правовед",
-  "Маркетолог",
-  "Дизайнер",
-  "Копирайтер",
-  "Медицина",
-  "Психология",
-  "Спорт и фитнес",
-  "Питание",
-  "Питомцы и ветеринария",
-  "Красота и уход",
-  "Мода и стиль",
-  "Дом и ремонт",
-  "Недвижимость",
-  "ЖКХ и энергетика",
-  "Кулинария",
-  "Сельское хозяйство и садоводство",
-  "Экология",
-  "Финансы",
-  "Бухгалтерия и налоги",
-  "Страхование",
-  "Бизнес",
-  "Продажи и торговля",
-  "Труд и карьера",
-  "Программирование",
-  "Аналитика данных",
-  "ИИ и нейросети",
-  "Кибербезопасность",
-  "Инженерия и техника",
-  "Производство",
-  "Экономика",
-  "Транспорт и логистика",
-  "Туризм",
-  "Педагогика",
-  "Наука",
-  "История и культура",
-  "Языки и перевод",
-  "Безопасность и ЧС",
-  "Государство и документы",
-  "Урбанистика",
-  "Семья и отношения",
-  "Социальная сфера",
-  "Покупки",
-  "Игры",
-  "Ремесло и хобби",
-  "Музыка",
-  "Изобразительное искусство",
-  "Фото и видео",
-  "Сценические искусства",
-  "Медиа и журналистика",
-  "Архитектура",
-  "Философия и религия",
-  "Саморазвитие",
-  "Риторика",
-  "Гостеприимство и события",
-];
 const T = { END: 6e3, DIVE: 5500, SKIP: 180 };
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const smooth = (x) => {
@@ -94,22 +37,6 @@ function bezier(p1x, p1y, p2x, p2y) {
 }
 const RISE = bezier(0.22, 1, 0.36, 1);
 const EASE = bezier(0.25, 0.1, 0.25, 1);
-function ribbonState(tMs, V, C1, W) {
-  const T1 = 1;
-  const T2 = (T.DIVE - 100) / 1e3 - T1;
-  const D1 = V + C1;
-  const D2 = W - C1;
-  const v1 = D1 / T1;
-  const vE = (2 * D2) / T2 - v1;
-  const t = tMs / 1e3;
-  if (t <= 0) return { p: V, v: v1 };
-  if (t >= T1 + T2) return { p: -W, v: vE };
-  if (t <= T1) return { p: V - v1 * t, v: v1 };
-  const u = t - T1;
-  const S = D1 + v1 * u + ((vE - v1) * u * u) / (2 * T2);
-  const v = v1 + ((vE - v1) * u) / T2;
-  return { p: V - S, v };
-}
 export default function Intro({ onDone, onExit }) {
   const params = React.useMemo(
     () => new URLSearchParams(window.location.search),
@@ -128,8 +55,6 @@ export default function Intro({ onDone, onExit }) {
   const skipTimer = useRef(null);
   const t0Ref = useRef(0);
   const skipAtRef = useRef(null);
-  const trackRef = useRef(null);
-  const dimsRef = useRef(null);
   const rootRef = useRef(null);
   const elsRef = useRef(null);
   const finish = useCallback(() => {
@@ -169,11 +94,6 @@ export default function Intro({ onDone, onExit }) {
   const applyFrame = useCallback((tMs) => {
     const els = elsRef.current;
     if (!els) return;
-    const d = dimsRef.current;
-    if (d && els.track) {
-      const { p } = ribbonState(tMs, d.vw, d.c1, d.w);
-      els.track.style.transform = `translate3d(${p.toFixed(1)}px, 0, 0)`;
-    }
     const skipAt = skipAtRef.current;
     if (skipAt != null) {
       els.root.style.opacity = String(1 - clamp01((tMs - skipAt) / T.SKIP));
@@ -185,7 +105,6 @@ export default function Intro({ onDone, onExit }) {
       const dim = String(1 - clamp01(p / 0.15));
       els.tag.style.opacity = dim;
       els.facts.style.opacity = dim;
-      els.ribbon.style.opacity = dim;
       els.hint.style.opacity = dim;
       els.word.style.opacity = String(1 - smooth((p - 0.5) / 0.5));
       els.word.style.transform = `scale(${(1 + 25 * p * p).toFixed(3)})`;
@@ -204,39 +123,26 @@ export default function Intro({ onDone, onExit }) {
     els.facts.style.opacity = String(EASE((tMs - 420) / 420));
     els.hint.style.opacity = String(EASE((tMs - 1100) / 420));
   }, []);
-  const measure = useCallback(() => {
-    const track = trackRef.current;
-    if (!track) return;
-    const chips = track.querySelectorAll(".si-chip");
-    if (chips.length < 6) return;
-    const vw = window.innerWidth;
-    const colBoundary = chips[3].offsetLeft - chips[0].offsetLeft - 6;
-    dimsRef.current = { vw, c1: colBoundary, w: track.scrollWidth };
-  }, []);
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;
     elsRef.current = {
       root,
-      track: trackRef.current,
       word: root.querySelector(".si-word"),
       tag: root.querySelector(".si-tag"),
       facts: root.querySelector(".si-facts"),
-      ribbon: root.querySelector(".si-ribbon"),
       hint: root.querySelector(".si-hint"),
       halo: root.querySelector(".si-halo"),
     };
-    measure();
     applyFrame(frozen != null ? frozen : 0);
-  }, [measure, applyFrame, frozen]);
+  }, [applyFrame, frozen]);
   useEffect(() => {
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(() => {
-        measure();
         applyFrame(frozen != null ? frozen : 0);
       });
     }
-  }, [measure, applyFrame, frozen]);
+  }, [applyFrame, frozen]);
   useEffect(() => {
     if (frozen != null) return void 0;
     let raf;
@@ -281,15 +187,6 @@ export default function Intro({ onDone, onExit }) {
         </div>
       </div>
 
-      <div className="si-ribbon" aria-hidden="true">
-        <div className="si-track" ref={trackRef}>
-          {AGENTS.map((name) => (
-            <span key={name} className="si-chip">
-              {name}
-            </span>
-          ))}
-        </div>
-      </div>
 
       <div className="si-hint">нажми, чтобы пропустить</div>
 

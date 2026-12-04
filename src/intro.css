@@ -77,33 +77,12 @@
   gap: 8px;
 }
 .si-fact {
-  font-size: 13px;
+  /* на 10% меньше кегля названия SAWAP (44px) */
+  font-size: 39.6px;
   font-weight: 700;
   letter-spacing: 0.09em;
   text-transform: uppercase;
   color: var(--muted);
-}
-.si-ribbon {
-  position: relative;
-  z-index: 1;
-  width: 100%;
-  flex-shrink: 0;
-  overflow: hidden;
-}
-.si-track {
-  display: grid;
-  grid-auto-flow: column;
-  grid-template-rows: repeat(3, auto);
-  grid-auto-columns: max-content;
-  gap: 10px 12px;
-  width: max-content;
-  will-change: transform;
-}
-.si-chip {
-  font-size: 12px;
-  font-weight: 600;
-  color: #c9cfdd;
-  white-space: nowrap;
 }
 .si-hint {
   position: absolute;
