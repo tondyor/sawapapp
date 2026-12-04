@@ -1297,8 +1297,10 @@ button {
 .send:active {
   transform: scale(0.93);
 }
+/* Неактивная кнопка — без прозрачности: сплошной тёмно-зелёный. */
 .send:disabled {
-  opacity: 0.35;
+  opacity: 1;
+  background: #0a5230;
   box-shadow: none;
   cursor: default;
 }
