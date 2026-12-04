@@ -30,7 +30,7 @@ function nonce() {
 
 // --- Одноразовые состояния OAuth-флоу ---
 
-export async function createPending(deps, { tgId, service }) {
+export async function createPending(deps, { tgId, service, verifier }) {
   const state = nonce();
   const signed = await signState(deps.keys, {
     tg: tgId,
@@ -38,7 +38,7 @@ export async function createPending(deps, { tgId, service }) {
     nonce: state,
     ts: now(),
   });
-  await deps.dbq.insertPending({ state, tgId, service, createdAt: now() });
+  await deps.dbq.insertPending({ state, tgId, service, verifier: verifier ?? "", createdAt: now() });
   return { state, signed };
 }
 
@@ -72,7 +72,7 @@ export async function consumePending(deps, { payload, initDataTgId, service }) {
     return null;
   }
   await deps.dbq.deletePending(data.nonce);
-  return { tgId: data.tg, service: svc, code };
+  return { tgId: data.tg, service: svc, code, verifier: row.verifier ?? "" };
 }
 
 // --- Шифрованное хранение токенов ---
@@ -111,6 +111,27 @@ export async function loadEntry(deps, { tgId, service }) {
 
 export async function deleteEntry(deps, { tgId, service }) {
   await deps.dbq.deleteOauth(tgId, service);
+}
+
+// --- Кэш DCR-клиента MCP Authorization (в защищённой таблице app_secrets) ---
+// Не секреты, но по решению владельца всё инфраструктурное хранится
+// шифротекстом в app_secrets (ключ из BOT_TOKEN). AAD = "mcp:<service>".
+
+export async function saveMcpClientMeta(deps, { service, meta }) {
+  const enc = await encryptField(deps.keys, `mcp-client|${service}`, JSON.stringify(meta ?? {}));
+  await deps.dbq.upsertAppSecret({ key: `mcp:${service}`, enc, updatedAt: new Date() });
+}
+
+export async function loadMcpClientMeta(deps, { service }) {
+  try {
+    const row = await deps.dbq.getAppSecret(`mcp:${service}`);
+    if (!row?.enc) return null;
+    const pt = await decryptField(deps.keys, `mcp-client|${service}`, row.enc);
+    const data = JSON.parse(pt);
+    return data && typeof data === "object" ? data : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 // Расшифровка access-токена БЕЗ refresh-логики (статусные проверки,
@@ -180,19 +201,19 @@ export async function mcpTokensForTask(deps, { tgId }) {
       out[service] = tokens.accessToken;
       continue;
     }
-    // Access истекает — обновляем по refresh-токену (секреты из secrets.js
-    // приходят в deps.clientIds). Ошибка → needs_reauth, сервис пропускается.
+    // Access истекает — обновляем по refresh-токену на token_endpoint AS
+    // (MCP Authorization: публичный клиент, без client_secret).
+    // Ошибка → needs_reauth, сервис пропускается.
     try {
       const ids = deps.clientIds?.[service];
-      if (!ids?.clientId || !ids?.clientSecret) {
+      if (!ids?.clientId || !ids?.tokenEndpoint) {
         out[service] = tokens.accessToken;
         continue;
       }
-      const { refreshTokens } = await import("./oauth.js");
-      const fresh = await refreshTokens(deps, service, {
+      const { refreshMcpTokens } = await import("./mcpAuth.js");
+      const fresh = await refreshMcpTokens(deps, ids.tokenEndpoint, {
         refreshToken: tokens.refreshToken,
         clientId: ids.clientId,
-        clientSecret: ids.clientSecret,
       });
       await saveTokens(deps, {
         tgId,

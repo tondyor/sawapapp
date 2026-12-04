@@ -15,7 +15,7 @@
     "run": "tgcloud run",
     "test:phone": "node scripts/phone-update-test.mjs",
     "test:tools": "node scripts/phone-tools-test.mjs",
-    "test:server": "node scripts/server-crypto-test.mjs && node scripts/server-oauth-test.mjs && node scripts/server-oauthstore-test.mjs",
+    "test:server": "node scripts/server-crypto-test.mjs && node scripts/server-crypto-raw-test.mjs && node scripts/server-oauth-test.mjs && node scripts/server-mcpauth-test.mjs && node scripts/server-oauthstore-test.mjs",
     "test:web": "node scripts/oauth-cb-test.mjs",
     "test:mcp": "node scripts/phone-mcp-test.mjs",
     "phone:release": "node scripts/phone-release.mjs"

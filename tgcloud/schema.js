@@ -167,10 +167,12 @@ export const userOauth = table(
 
 // oauth_pending — одноразовые состояния OAuth-флоу: HMAC-подписанный state
 // живёт 10 минут, сгорает после использования (строка удаляется).
+// verifier — PKCE-verifier (RFC 7636): живёт столько же, сгорает с state.
 export const oauthPending = table("oauth_pending", {
   state: text("state").primaryKey(),
   tgId: integer("tg_id").notNull(),
   service: text("service").notNull(),
+  verifier: text("verifier"),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).default(
     sql`(unixepoch() * 1000)`,
   ),

@@ -1,9 +1,10 @@
-// Отключение сервиса: best-effort отзыв токена у провайдера, затем
-// физическое удаление строки (шифротокены исчезают из БД полностью).
+// Отключение сервиса: best-effort отзыв токена (RFC 7009, если AS объявил
+// revocation_endpoint), затем физическое удаление строки (шифротокены
+// исчезают из БД полностью).
 import { ensureUser } from "../lib/chat.js";
 import { oauthDepsOrNull } from "../lib/oauthDeps.js";
 import { loadEntry, getAccessToken, deleteEntry } from "../lib/oauthStore.js";
-import { revokeToken } from "../lib/oauth.js";
+import { revokeMcpToken } from "../lib/mcpAuth.js";
 
 const SERVICES = ["github", "gmail"];
 
@@ -19,10 +20,9 @@ export default async function (input, ctx) {
         const ids = deps.clientIds?.[service];
         const token = await getAccessToken(deps, { tgId: userRow.tgId, service });
         if (token && ids) {
-          await revokeToken(deps, service, {
+          await revokeMcpToken(deps, ids.revocationEndpoint ?? "", {
             token,
             clientId: ids.clientId,
-            clientSecret: ids.clientSecret,
           });
         }
       }

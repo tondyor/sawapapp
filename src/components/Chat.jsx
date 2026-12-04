@@ -19,7 +19,6 @@ import {
   fetchMcpStatus,
   oauthStart,
   oauthDisconnect,
-  adminOauthSetup,
 } from "../lib/api.js";
 
 const ACCENT = "#7C8CF8";
@@ -423,10 +422,6 @@ export default function Chat({
   const [connBusy, setConnBusy] = useState({});
   const [svcNotice, setSvcNotice] = useState(null);
   const [svcSettings, setSvcSettings] = useState(null);
-  // Админ-ввод OAuth-ключей сервисов (решение владельца: ключи вводятся
-  // прямо в приложении и хранятся только в защищённой таблице сервера).
-  const [adminDraft, setAdminDraft] = useState({});
-  const [adminSaved, setAdminSaved] = useState(null);
   const [skillsOpen, setSkillsOpen] = useState(false);
   const statusTimers = useRef([]);
 
@@ -577,22 +572,8 @@ export default function Chat({
     }
   };
 
-  // Сохранение OAuth-ключей сервиса владельцем (шифруются на сервере,
-  // наружу не возвращаются). Автосохранение по уходу из поля.
-  const saveAdminSecret = async (svc) => {
-    const clientId = (adminDraft[`${svc}.clientId`] ?? "").trim();
-    const clientSecret = (adminDraft[`${svc}.clientSecret`] ?? "").trim();
-    const slug = (adminDraft[`${svc}.slug`] ?? "").trim();
-    if (!clientId || !clientSecret) return;
-    try {
-      await adminOauthSetup(svc, { clientId, clientSecret, slug });
-      setAdminSaved(svc);
-      setTimeout(() => setAdminSaved((p) => (p === svc ? null : p)), 2500);
-      refreshMcpStatuses();
-    } catch (_) {
-      setSvcNotice({ svc, text: "Не удалось сохранить ключи" });
-    }
-  };
+  // OAuth-ключи сервисов не вводятся никем: подключение — через официальный
+  // MCP Authorization flow (пользователь подтверждает авторизацию платформы).
   const [attachBusy, setAttachBusy] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -906,21 +887,19 @@ export default function Chat({
                         const connected = svcConnected(svc);
                         const title = svc === "github" ? "GitHub" : "Gmail";
                         const desc = !connected
-                          ? st?.configured
-                            ? svc === "github"
-                              ? "Репозитории, код, issues"
-                              : "Поиск и отправка писем"
-                            : "Требуется настройка"
+                          ? svc === "github"
+                            ? "Репозитории, код, issues"
+                            : "Поиск и отправка писем"
                           : st?.status === "needs_reauth"
                             ? "Требует переподключения"
-                            : st?.accountLabel || "Подключено";
+                            : "Подключено";
                         return (
                           <div key={svc} className="mcp-row">
                             <span className="mcp-row-text">
                               <span className="mcp-row-title">{title}</span>
                               <span className="mcp-row-desc">{desc}</span>
                             </span>
-                            {(connected || mcpStatuses?.admin) && (
+                            {connected && (
                               <button
                                 className="mcp-gear"
                                 aria-label={`Настройки ${title}`}
@@ -957,64 +936,13 @@ export default function Chat({
                           {(() => {
                             const st = mcpStatuses?.services?.[svcSettings] ?? {};
                             const title = svcSettings === "github" ? "GitHub" : "Gmail";
-                            const isAdmin = Boolean(mcpStatuses?.admin);
                             return (
                               <>
                                 <div className="mcp-svc-row">
                                   {st.connected
                                     ? `Подключено${st.accountLabel ? `: ${st.accountLabel}` : ""}`
-                                    : st.configured
-                                      ? "Не подключено"
-                                      : isAdmin
-                                        ? "Введите ключи сервиса"
-                                        : "Сервис ещё не настроен"}
+                                    : "Не подключено"}
                                 </div>
-                                {isAdmin && (
-                                  <div className="mcp-admin">
-                                    <input
-                                      className="mcp-admin-input"
-                                      placeholder="Client ID"
-                                      value={adminDraft[`${svcSettings}.clientId`] ?? ""}
-                                      onChange={(e) =>
-                                        setAdminDraft((p) => ({
-                                          ...p,
-                                          [`${svcSettings}.clientId`]: e.target.value,
-                                        }))
-                                      }
-                                      onBlur={() => saveAdminSecret(svcSettings)}
-                                    />
-                                    <input
-                                      className="mcp-admin-input"
-                                      placeholder="Client Secret"
-                                      type="password"
-                                      value={adminDraft[`${svcSettings}.clientSecret`] ?? ""}
-                                      onChange={(e) =>
-                                        setAdminDraft((p) => ({
-                                          ...p,
-                                          [`${svcSettings}.clientSecret`]: e.target.value,
-                                        }))
-                                      }
-                                      onBlur={() => saveAdminSecret(svcSettings)}
-                                    />
-                                    {svcSettings === "github" && (
-                                      <input
-                                        className="mcp-admin-input"
-                                        placeholder="App slug (для ссылки на репозитории)"
-                                        value={adminDraft[`${svcSettings}.slug`] ?? ""}
-                                        onChange={(e) =>
-                                          setAdminDraft((p) => ({
-                                            ...p,
-                                            [`${svcSettings}.slug`]: e.target.value,
-                                          }))
-                                        }
-                                        onBlur={() => saveAdminSecret(svcSettings)}
-                                      />
-                                    )}
-                                    {adminSaved === svcSettings && (
-                                      <div className="mcp-admin-saved">Сохранено</div>
-                                    )}
-                                  </div>
-                                )}
                                 {st.status === "needs_reauth" && (
                                   <button
                                     className="mcp-svc-btn"
@@ -1023,20 +951,6 @@ export default function Chat({
                                     Переподключить
                                   </button>
                                 )}
-                                {svcSettings === "github" &&
-                                  st.connected &&
-                                  st.installed === false &&
-                                  st.installUrl && (
-                                    <button
-                                      className="mcp-svc-btn"
-                                      onClick={() => {
-                                        haptic();
-                                        openExternal(st.installUrl);
-                                      }}
-                                    >
-                                      Выбрать репозитории
-                                    </button>
-                                  )}
                                 {st.connected && (
                                   <button
                                     className="mcp-svc-btn danger"

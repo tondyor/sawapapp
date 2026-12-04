@@ -1,18 +1,21 @@
-// Начало OAuth-флоу: одноразовый HMAC-state → authorize URL провайдера.
-// Авторизация открывается в браузере (tg.openLink), редирект приходит на
-// адрес Mini App (?code&state), мост перепрыгивает в t.me → Mini App →
-// oauthCallback (см. спеку, подход A.4). Username бота берётся из getMe
-// платформы (публичное значение) — ввод от владельца не требуется.
+// Начало MCP Authorization flow (по официальной спецификации MCP):
+// 401-challenge → метаданные → динамическая регистрация клиента →
+// authorize URL с PKCE. Пользователь ТОЛЬКО подтверждает авторизацию на
+// платформе (GitHub/Google) — как в ChatGPT/Claude; никаких ключей ни у кого.
 import { ensureUser } from "../lib/chat.js";
-import { oauthDepsOrNull } from "../lib/oauthDeps.js";
+import { oauthDepsOrNull, ensureMcpClient } from "../lib/oauthDeps.js";
 import { createPending } from "../lib/oauthStore.js";
-import { buildAuthorizeUrl, fetchBotUsername, MINIAPP_URL } from "../lib/oauth.js";
+import {
+  buildAuthorizeUrlMcp,
+  pkcePair,
+  fetchBotUsername,
+  MINIAPP_URL,
+} from "../lib/mcpAuth.js";
 import { BOT_TOKEN } from "../lib/secrets.js";
 
 const SERVICES = ["github", "gmail"];
 
-// Username кэшируется в settings (не секрет): изолят перезапускается —
-// кэш экономит getMe, но при пустом значении просто получаем заново.
+// Username бота для моста OAuth (публичное значение) — getMe платформы.
 async function botUsernameOf(deps) {
   try {
     const cached = await deps.dbq.getSetting("BOT_USERNAME");
@@ -30,16 +33,26 @@ export default async function (input, ctx) {
   const service = String(input?.service ?? "");
   if (!SERVICES.includes(service)) return { error: "bad_service" };
   const deps = await oauthDepsOrNull();
-  if (!deps?.clientIds?.[service]) return { error: "not_configured" };
-  const { signed } = await createPending(deps, { tgId: userRow.tgId, service });
-  const ids = deps.clientIds[service];
-  const botUsername = await botUsernameOf(deps);
+  let ids;
+  try {
+    ids = await ensureMcpClient(deps, service);
+  } catch (e) {
+    // AS не дал зарегистрироваться — честно сообщаем, ход не падает.
+    return { error: "not_configured" };
+  }
+  const { verifier, challenge } = pkcePair();
+  const { signed } = await createPending(deps, { tgId: userRow.tgId, service, verifier });
   return {
-    url: buildAuthorizeUrl(service, {
-      clientId: ids.clientId,
-      redirectUri: MINIAPP_URL,
-      state: signed,
-    }),
-    botUsername,
+    url: buildAuthorizeUrlMcp(
+      { authorization_endpoint: ids.authorizationEndpoint },
+      {
+        clientId: ids.clientId,
+        redirectUri: MINIAPP_URL,
+        state: signed,
+        challenge,
+        scope: ids.scope,
+      },
+    ),
+    botUsername: await botUsernameOf(deps),
   };
 }
