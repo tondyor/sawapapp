@@ -60,7 +60,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v10";
+export const AGENT_VERSION = "sawap-agent-v11";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -1446,6 +1446,8 @@ function createAgentServer() {
       "nonce", task.nonce,
       "messages", task.messages.length,
     );
+    // MCP: фоновое обновление кэша при устаревании — задание его НЕ ждёт.
+    if (String(task?.kind ?? "") === "chat" && mcpCacheStale()) warmUpMcp();
     runTask(task).catch((e) => log("runTask error:", String(e?.message ?? e).slice(0, 200)));
   } catch (e) {
     log("handler error:", String(e?.message ?? e).slice(0, 200));
@@ -1520,6 +1522,9 @@ function main() {
     log("agent listening on 127.0.0.1:" + port());
     startTunnel();
   });
+
+  // MCP: фоновый прогрев кэша готовности при старте агента.
+  warmUpMcp();
 
   // Heartbeat: сервер заодно отдаёт объявленный релиз телефона.
   const checkRelease = () => {
