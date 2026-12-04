@@ -24,11 +24,15 @@ export default async function (input, ctx) {
       if (typeof input.tools[key] === "boolean") patch[key] = input.tools[key];
     }
     // Неизвестные ключи отбрасываются: сохраняем только валидные поля.
-    await db
-      .update(users)
-      .set({ tools: patch })
-      .where(eq(users.id, userRow.id))
-      .run();
+    // Пустой patch (нечего сохранить) колонку не трогает — иначе он затёр бы
+    // ранее сохранённые настройки значениями по умолчанию.
+    if (Object.keys(patch).length) {
+      await db
+        .update(users)
+        .set({ tools: patch })
+        .where(eq(users.id, userRow.id))
+        .run();
+    }
   }
   const fresh = await db
     .select()

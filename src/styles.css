@@ -1079,6 +1079,16 @@ button {
   flex-direction: column;
   gap: 6px;
 }
+/* Мостик через 6px-зазор между пунктом и попапом: курсор остаётся внутри
+   поддерева .mcp-item, pointerLeave не срабатывает на пути к попапу. */
+.mcp-pop::before {
+  content: "";
+  position: absolute;
+  top: -8px;
+  height: 8px;
+  left: 0;
+  right: 0;
+}
 .mcp-pop-title {
   font-size: 11px;
   font-weight: 700;

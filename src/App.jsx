@@ -68,6 +68,7 @@ export default function App() {
   // Инструменты интернета (меню «+» → MCP): { web_search, open_url };
   // сервер хранит per-user, null-колонка = оба включены.
   const [userTools, setUserTools] = useState(null);
+  const userToolsTouched = useRef(false);
   const lastSent = useRef(null);
   const turnMapRef = useRef({});
   const convIdRef = useRef(null);
@@ -86,8 +87,12 @@ export default function App() {
     setLoading(false);
     refreshConversations();
     refreshModelOptions().then(setModelOptions).catch(() => {});
+    // Загрузка настроек инструментов. Поздний ответ не перезаписывает
+    // только что сохранённое пользователем (гонка mount-fetch и save).
     fetchUserTools()
-      .then((r) => setUserTools(r?.tools ?? null))
+      .then((r) => {
+        if (!userToolsTouched.current) setUserTools(r?.tools ?? null);
+      })
       .catch(() => {});
   }, []);
 
@@ -96,6 +101,13 @@ export default function App() {
       const res = await fetchConversations();
       setConversations(res.conversations ?? []);
     } catch (_) {}
+  }, []);
+
+  // Сохранение инструментов из меню «+»: отмечаем «тронуто», чтобы поздний
+  // mount-fetch не затёр свежесохранённое серверное состояние.
+  const handleUserTools = useCallback((t) => {
+    userToolsTouched.current = true;
+    setUserTools(t);
   }, []);
 
   const updateTurnMap = useCallback((fn) => {
@@ -584,7 +596,7 @@ export default function App() {
             onPickModel={handlePickModel}
             ctxInfo={ctxInfo}
             userTools={userTools}
-            onUserTools={setUserTools}
+            onUserTools={handleUserTools}
           />
         )}
 
