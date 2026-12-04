@@ -56,11 +56,11 @@ button {
   position: relative;
   display: flex;
   flex-direction: column;
-  /* Высота = ФАКТИЧЕСКАЯ видимая высота вьюпорта Telegram (ставится из
-     viewportChanged/resize в tg.js). Fallback — 100dvh. */
-  height: 100vh;
-  height: 100dvh;
-  height: var(--tg-vh, 100dvh);
+  /* Высота приложения ТОЛЬКО от браузера: body зафиксирован к вьюпорту
+     (position:fixed inset:0), .app занимает его 100%. Никаких vh/dvh и
+     высот из JS-событий Telegram: на Android они приходят устаревшими
+     или переходными и уводят интерфейс за границу экрана. */
+  height: 100%;
   max-width: 720px;
   margin: 0 auto;
   overflow: hidden;
@@ -913,18 +913,49 @@ button {
 .model-entry .effort-row {
   margin-top: 0;
 }
-/* Кнопки-пустышки агентов в шторке модели. */
-.agents-block {
-  margin-top: 12px;
+/* Корень шторки: две кнопки — «Модели» и «Агенты». */
+.sheet-root {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
-.agents-title {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+.sheet-root-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 14px;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.sheet-root-btn:active {
+  background: var(--panel-strong);
+}
+.sheet-root-hint {
   color: var(--muted);
-  margin-bottom: 6px;
+  font-size: 15px;
+  line-height: 1;
 }
+.model-sheet-back {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+/* Кнопки-пустышки агентов в шторке модели. */
 .agents-row {
   display: flex;
   flex-direction: column;

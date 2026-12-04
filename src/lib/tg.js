@@ -11,19 +11,12 @@ export function initTelegram() {
   try {
     tg.disableVerticalSwipes?.();
   } catch (_) {}
-  // Сворачивание/разворачивание и клавиатура меняют высоту вьюпорта, а
-  // viewportStableHeight после восстановления бывает УСТАРЕВШЕЙ (больше
-  // реального экрана) — приложение, собранное по ней, уводит низ (композер)
-  // под невидимую границу. Поэтому высоту берём из ФАКТИЧЕСКОГО события
-  // viewportChanged / window.innerHeight и отдаём в CSS как --tg-vh.
-  const setVh = (h) => {
-    try {
-      const v = Math.max(200, Math.round(Number(h) || 0));
-      if (v > 0) document.documentElement.style.setProperty("--tg-vh", v + "px");
-    } catch (_) {}
-  };
-  const applyViewport = (data) => {
-    setVh(data?.height ?? tg.viewportStableHeight ?? window.innerHeight);
+  // Высоту приложения из JS НЕ берём никогда (на Android значения
+  // viewportStableHeight / событий / innerHeight после сворачивания
+  // приходят устаревшими или переходными). Высоту даёт браузер:
+  // body fixed к вьюпорту + .app height:100% (см. styles.css).
+  // Здесь только защитный сброс прокрутки документа на событиях Telegram.
+  const resetScroll = () => {
     try {
       window.scrollTo(0, 0);
       document.documentElement.scrollTop = 0;
@@ -31,15 +24,12 @@ export function initTelegram() {
     } catch (_) {}
   };
   try {
-    setVh(tg.viewportStableHeight || window.innerHeight);
-    tg.onEvent?.("viewportChanged", applyViewport);
-    tg.onEvent?.("contentSafeAreaChanged", applyViewport);
+    tg.onEvent?.("viewportChanged", resetScroll);
+    tg.onEvent?.("contentSafeAreaChanged", resetScroll);
   } catch (_) {}
   try {
-    document.addEventListener("visibilitychange", () => applyViewport());
-    window.addEventListener("orientationchange", () => applyViewport());
-    // resize = самый надёжный источник фактической видимой высоты.
-    window.addEventListener("resize", () => setVh(window.innerHeight));
+    document.addEventListener("visibilitychange", resetScroll);
+    window.addEventListener("orientationchange", resetScroll);
   } catch (_) {}
   try {
     tg.setHeaderColor("#070a12");

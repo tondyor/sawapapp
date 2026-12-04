@@ -147,15 +147,31 @@ function ModelSheet({ options, model, effort, onPick, onClose }) {
   // Пока пользователь не выбрал уровень — подсвечиваем дефолт модели
   // (сервер применит его же: resolveSelection -> defaultEffort).
   const activeEffort = effort ?? current?.defaultEffort ?? null;
+  // Две кнопки в корне шторки: «Модели» и «Агенты» — каждое открывается
+  // отдельным экраном шторки (по запросу владельца).
+  const [view, setView] = useState("root");
   // Отдельное меню на каждую модель: тап по модели раскрывает её уровни.
   const [expanded, setExpanded] = useState(current?.id ?? null);
-  // Кнопки-пустышки агентов (пока без функциональности — по запросу владельца).
-  const DUMMY_AGENTS = ["Дизайнер", "Маркетолог", "Программист и помощник"];
+  // Агенты — 4 пустышки (функциональность будет позже).
+  const AGENTS = ["Помощник", "Дизайнер", "Маркетолог", "Программист"];
+  const title = view === "agents" ? "Агенты" : "Модель";
   return createPortal(
     <div className="model-sheet-overlay" onClick={onClose}>
       <div className="model-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="model-sheet-head">
-          <span className="model-sheet-title">Модель</span>
+          {view !== "root" && (
+            <button
+              className="model-sheet-back"
+              onClick={() => {
+                haptic();
+                setView("root");
+              }}
+              aria-label="Назад"
+            >
+              ‹
+            </button>
+          )}
+          <span className="model-sheet-title">{title}</span>
           <button
             className="model-sheet-close"
             onClick={onClose}
@@ -164,64 +180,77 @@ function ModelSheet({ options, model, effort, onPick, onClose }) {
             ×
           </button>
         </div>
-        <div className="model-list">
-          {options.map((m) => {
-            const isExpanded = expanded === m.id;
-            return (
-              <div key={m.id} className="model-entry">
-                <button
-                  className={"model-item" + (m.id === current?.id ? " active" : "")}
-                  aria-expanded={isExpanded}
-                  onClick={() => {
-                    haptic();
-                    setExpanded(isExpanded ? null : m.id);
-                  }}
-                >
-                  <span className="model-item-title">{m.title}</span>
-                  <span className="model-item-check">
-                    {m.id === current?.id ? "✓" : isExpanded ? "›" : ""}
-                  </span>
-                </button>
-                {isExpanded && (
-                  <div className="effort-row">
-                    {(m.efforts ?? []).map((e) => (
-                      <button
-                        key={e}
-                        className={
-                          "effort-chip" +
-                          (e === activeEffort && m.id === current?.id
-                            ? " active"
-                            : "")
-                        }
-                        title={e}
-                        onClick={() => {
-                          haptic();
-                          // Уровень приводится к набору выбранной модели.
-                          const eff = m.efforts.includes(e)
-                            ? e
-                            : m.defaultEffort;
-                          onPick(m.id, eff);
-                        }}
-                      >
-                        {e}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-        <div className="agents-block">
-          <div className="agents-title">Агенты</div>
+        {view === "root" && (
+          <div className="sheet-root">
+            <button className="sheet-root-btn" onClick={() => { haptic(); setView("models"); }}>
+              <span>Модели</span>
+              <span className="sheet-root-hint">›</span>
+            </button>
+            <button className="sheet-root-btn" onClick={() => { haptic(); setView("agents"); }}>
+              <span>Агенты</span>
+              <span className="sheet-root-hint">›</span>
+            </button>
+          </div>
+        )}
+        {view === "models" && (
+          <div className="model-list">
+            {options.map((m) => {
+              const isExpanded = expanded === m.id;
+              return (
+                <div key={m.id} className="model-entry">
+                  <button
+                    className={"model-item" + (m.id === current?.id ? " active" : "")}
+                    aria-expanded={isExpanded}
+                    onClick={() => {
+                      haptic();
+                      setExpanded(isExpanded ? null : m.id);
+                    }}
+                  >
+                    <span className="model-item-title">{m.title}</span>
+                    <span className="model-item-check">
+                      {m.id === current?.id ? "✓" : isExpanded ? "›" : ""}
+                    </span>
+                  </button>
+                  {isExpanded && (
+                    <div className="effort-row">
+                      {(m.efforts ?? []).map((e) => (
+                        <button
+                          key={e}
+                          className={
+                            "effort-chip" +
+                            (e === activeEffort && m.id === current?.id
+                              ? " active"
+                              : "")
+                          }
+                          title={e}
+                          onClick={() => {
+                            haptic();
+                            // Уровень приводится к набору выбранной модели.
+                            const eff = m.efforts.includes(e)
+                              ? e
+                              : m.defaultEffort;
+                            onPick(m.id, eff);
+                          }}
+                        >
+                          {e}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {view === "agents" && (
           <div className="agents-row">
-            {DUMMY_AGENTS.map((a) => (
+            {AGENTS.map((a) => (
               <button key={a} className="agent-dummy" type="button">
                 {a}
               </button>
             ))}
           </div>
-        </div>
+        )}
       </div>
     </div>,
     document.body,
