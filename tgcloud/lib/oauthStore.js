@@ -43,9 +43,10 @@ export async function createPending(deps, { tgId, service }) {
 }
 
 // payload — сырое значение startapp ("cb_" снято на фронте):
-// base64url("<signed>|<code>"). Возвращает { tgId, code } либо null.
+// base64url("<signed>|<code>"). Возвращает { tgId, service, code } либо null.
 // Проверки: HMAC, TTL, single-use (строка pending удаляется), совпадение
-// initData-пользователя и сервиса с подписанным state.
+// initData-пользователя с подписанным state. service опционален: если задан —
+// обязан совпасть с подписанным; если нет — берётся из подписи.
 export async function consumePending(deps, { payload, initDataTgId, service }) {
   let decoded;
   try {
@@ -60,17 +61,18 @@ export async function consumePending(deps, { payload, initDataTgId, service }) {
   if (!code) return null;
   const data = await verifyState(deps.keys, signed, STATE_TTL_MS);
   if (!data || typeof data.tg !== "number") return null;
-  if (data.service !== service) return null;
+  const svc = service ? service : data.service;
+  if (svc !== data.service) return null;
   if (Number(initDataTgId) !== data.tg) return null;
   const row = await deps.dbq.getPending(data.nonce);
   if (!row) return null; // одноразовость: строки нет = state использован/не существует
-  if (row.tgId !== data.tg || row.service !== service) return null;
+  if (row.tgId !== data.tg || row.service !== svc) return null;
   if (row.createdAt && now() - row.createdAt > STATE_TTL_MS) {
     await deps.dbq.deletePending(data.nonce);
     return null;
   }
   await deps.dbq.deletePending(data.nonce);
-  return { tgId: data.tg, code };
+  return { tgId: data.tg, service: svc, code };
 }
 
 // --- Шифрованное хранение токенов ---
@@ -109,6 +111,24 @@ export async function loadEntry(deps, { tgId, service }) {
 
 export async function deleteEntry(deps, { tgId, service }) {
   await deps.dbq.deleteOauth(tgId, service);
+}
+
+// Расшифровка access-токена БЕЗ refresh-логики (статусные проверки,
+// отзыв при отключении). Нет записи/ошибка расшифровки → null.
+export async function getAccessToken(deps, { tgId, service }) {
+  let entry;
+  try {
+    entry = await loadEntry(deps, { tgId, service });
+  } catch (_) {
+    return null;
+  }
+  if (!entry?.enc) return null;
+  try {
+    const tokens = await decryptTokens(deps, tgId, service, entry.enc);
+    return tokens?.accessToken ?? null;
+  } catch (_) {
+    return null;
+  }
 }
 
 async function decryptTokens(deps, tgId, service, enc) {

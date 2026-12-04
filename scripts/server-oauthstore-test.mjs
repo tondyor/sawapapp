@@ -219,6 +219,25 @@ await test("mcpTokensForTask: пустая БД → пустой объект", 
   assert.deepEqual(out, {});
 });
 
+await test("getAccessToken: расшифровывает access, без refresh-логики", async () => {
+  const { saveTokens, getAccessToken } = await import("../tgcloud/lib/oauthStore.js");
+  const dbq = fakeDbq();
+  await saveTokens({ dbq, keys: await KEYS }, { tgId: 11, service: "github", bundle: BUNDLE, scope: "", accountLabel: "o" });
+  assert.equal(await getAccessToken({ dbq, keys: await KEYS }, { tgId: 11, service: "github" }), "gho_live");
+  assert.equal(await getAccessToken({ dbq, keys: await KEYS }, { tgId: 12, service: "github" }), null);
+});
+
+await test("consumePending: service опущен — берётся из подписи state", async () => {
+  const { createPending, consumePending } = await import("../tgcloud/lib/oauthStore.js");
+  const { base64urlEncode } = await import("../tgcloud/lib/crypto.js");
+  const dbq = fakeDbq();
+  const { signed } = await createPending({ dbq, keys: await KEYS }, { tgId: 42, service: "gmail" });
+  const payload = base64urlEncode(`${signed}|code9`);
+  const out = await consumePending({ dbq, keys: await KEYS }, { payload, initDataTgId: 42 });
+  assert.equal(out.service, "gmail");
+  assert.equal(out.code, "code9");
+});
+
 console.log(ok.length ? "ok   - " + ok.join("\nok   - ") : "");
 if (fail.length) {
   console.error("FAIL:\n" + fail.join("\n"));
