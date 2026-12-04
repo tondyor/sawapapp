@@ -331,7 +331,7 @@ button {
   text-align: left;
   color: var(--text);
   font-size: 14px;
-  padding: 8px 10px;
+  padding: 4px 5px;
   border-radius: 0;
   cursor: pointer;
 }
@@ -894,6 +894,43 @@ button {
 .model-item.active {
   border-color: color-mix(in srgb, var(--accent) 55%, transparent);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+/* Отдельное меню модели: пункт + своя строка уровней под ним. */
+.model-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.model-entry .effort-row {
+  margin-top: 0;
+}
+/* Кнопки-пустышки агентов в шторке модели. */
+.agents-block {
+  margin-top: 12px;
+}
+.agents-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.agents-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.agent-dummy {
+  border: 1px dashed var(--border);
+  background: none;
+  color: var(--muted);
+  border-radius: 12px;
+  padding: 8px 10px;
+  font-size: 13px;
+  font-family: inherit;
+  text-align: left;
+  cursor: default;
 }
 .model-item-check {
   color: var(--accent);

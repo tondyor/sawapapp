@@ -9,7 +9,6 @@ import {
   IconRefresh,
   IconPlusGlyph,
   IconSawapS,
-  LogoMark,
 } from "./icons.jsx";
 import { markdownToHtml } from "../lib/format.js";
 import { haptic } from "../lib/tg.js";
@@ -148,6 +147,10 @@ function ModelSheet({ options, model, effort, onPick, onClose }) {
   // Пока пользователь не выбрал уровень — подсвечиваем дефолт модели
   // (сервер применит его же: resolveSelection -> defaultEffort).
   const activeEffort = effort ?? current?.defaultEffort ?? null;
+  // Отдельное меню на каждую модель: тап по модели раскрывает её уровни.
+  const [expanded, setExpanded] = useState(current?.id ?? null);
+  // Кнопки-пустышки агентов (пока без функциональности — по запросу владельца).
+  const DUMMY_AGENTS = ["Дизайнер", "Маркетолог", "Программист и помощник"];
   return createPortal(
     <div className="model-sheet-overlay" onClick={onClose}>
       <div className="model-sheet" onClick={(e) => e.stopPropagation()}>
@@ -162,40 +165,62 @@ function ModelSheet({ options, model, effort, onPick, onClose }) {
           </button>
         </div>
         <div className="model-list">
-          {options.map((m) => (
-            <button
-              key={m.id}
-              className={"model-item" + (m.id === current?.id ? " active" : "")}
-              onClick={() => {
-                haptic();
-                // Уровень приводится к набору новой модели: у GLM нет medium.
-                const eff = m.efforts.includes(effort)
-                  ? effort
-                  : m.defaultEffort;
-                onPick(m.id, eff);
-              }}
-            >
-              <span className="model-item-title">{m.title}</span>
-              <span className="model-item-check">
-                {m.id === current?.id ? "✓" : ""}
-              </span>
-            </button>
-          ))}
+          {options.map((m) => {
+            const isExpanded = expanded === m.id;
+            return (
+              <div key={m.id} className="model-entry">
+                <button
+                  className={"model-item" + (m.id === current?.id ? " active" : "")}
+                  aria-expanded={isExpanded}
+                  onClick={() => {
+                    haptic();
+                    setExpanded(isExpanded ? null : m.id);
+                  }}
+                >
+                  <span className="model-item-title">{m.title}</span>
+                  <span className="model-item-check">
+                    {m.id === current?.id ? "✓" : isExpanded ? "›" : ""}
+                  </span>
+                </button>
+                {isExpanded && (
+                  <div className="effort-row">
+                    {(m.efforts ?? []).map((e) => (
+                      <button
+                        key={e}
+                        className={
+                          "effort-chip" +
+                          (e === activeEffort && m.id === current?.id
+                            ? " active"
+                            : "")
+                        }
+                        title={e}
+                        onClick={() => {
+                          haptic();
+                          // Уровень приводится к набору выбранной модели.
+                          const eff = m.efforts.includes(e)
+                            ? e
+                            : m.defaultEffort;
+                          onPick(m.id, eff);
+                        }}
+                      >
+                        {e}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
-        <div className="effort-row">
-          {(current?.efforts ?? []).map((e) => (
-            <button
-              key={e}
-              className={"effort-chip" + (e === activeEffort ? " active" : "")}
-              title={e}
-              onClick={() => {
-                haptic();
-                if (current) onPick(current.id, e);
-              }}
-            >
-              {e}
-            </button>
-          ))}
+        <div className="agents-block">
+          <div className="agents-title">Агенты</div>
+          <div className="agents-row">
+            {DUMMY_AGENTS.map((a) => (
+              <button key={a} className="agent-dummy" type="button">
+                {a}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
     </div>,
@@ -465,7 +490,7 @@ export default function Chat({
           <div className="empty">
             <div className="empty-center">
               <div className="empty-icon" style={{ "--accent": ACCENT }}>
-                <LogoMark size={92} />
+                <AgentIcon agentId="chat" color={ACCENT} size={92} idp="empty" />
               </div>
               <div className="empty-tagline">Просто спроси</div>
             </div>

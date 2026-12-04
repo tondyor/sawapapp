@@ -104,7 +104,7 @@ export default function Intro({ onDone, onExit }) {
       const p = clamp01((tMs - T.DIVE) / (T.END - T.DIVE));
       els.root.style.opacity = String(1 - smooth((p - 0.08) / 0.92));
       const dim = String(1 - clamp01(p / 0.15));
-      els.tag.style.opacity = dim;
+      if (els.tag) els.tag.style.opacity = dim;
       els.facts.style.opacity = dim;
       els.hint.style.opacity = dim;
       els.word.style.opacity = String(1 - smooth((p - 0.5) / 0.5));
@@ -119,8 +119,10 @@ export default function Intro({ onDone, onExit }) {
     els.word.style.opacity = String(rise);
     els.word.style.transform = `translate3d(0, ${(14 * (1 - rise)).toFixed(2)}px, 0)`;
     const tagP = RISE((tMs - 280) / 560);
-    els.tag.style.opacity = String(tagP);
-    els.tag.style.transform = `translate3d(0, ${(14 * (1 - tagP)).toFixed(2)}px, 0)`;
+    if (els.tag) {
+      els.tag.style.opacity = String(tagP);
+      els.tag.style.transform = `translate3d(0, ${(14 * (1 - tagP)).toFixed(2)}px, 0)`;
+    }
     els.facts.style.opacity = String(EASE((tMs - 420) / 420));
     els.hint.style.opacity = String(EASE((tMs - 1100) / 420));
   }, []);
@@ -207,7 +209,6 @@ export default function Intro({ onDone, onExit }) {
     <div ref={rootRef} className={rootClass} onPointerDown={handleSkip}>
       <div className="si-anchor">
         <h1 className="si-word">SAWAP</h1>
-        <p className="si-tag">Команда ИИ-агентов в чате</p>
         <div className="si-facts" ref={factsRef}>
           <span className="si-fact">Бесплатно</span>
           <span className="si-fact">Без регистрации</span>
