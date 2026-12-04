@@ -8,9 +8,9 @@ import { createPending } from "../lib/oauthStore.js";
 import {
   buildAuthorizeUrlMcp,
   pkcePair,
-  fetchBotUsername,
   MINIAPP_URL,
 } from "../lib/mcpAuth.js";
+import { fetchBotUsername } from "../lib/oauth.js";
 import { BOT_TOKEN } from "../lib/secrets.js";
 
 const SERVICES = ["github", "gmail"];
