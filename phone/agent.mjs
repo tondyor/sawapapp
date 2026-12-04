@@ -31,8 +31,10 @@ function nvidiaBaseUrl() {
 }
 const MANAGE_BASE = "https://cloud.telegram.org";
 
-function log(...a) {
-  console.log(new Date().toISOString(), ...a);
+export function log(...a) {
+  // Секреты (OAuth-токены) в журнал не попадают никогда: redactSecrets
+  // вырезает gho_/ya29./Bearer-значения до записи.
+  console.log(new Date().toISOString(), ...a.map((x) => redactSecrets(x)));
 }
 
 let cfg = null;
@@ -60,7 +62,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v13";
+export const AGENT_VERSION = "sawap-agent-v14";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -723,6 +725,284 @@ export async function keenableFetch(url, { signal, timeoutMs = 25000 } = {}) {
 // === Инструменты модели (web_search / open_url): исполнение на телефоне ===
 // Модели отдаём ровно два стабильных инструмента; исполнение — keenable
 // (keenableSearch / keenableFetch выше), схемы от провайдера не зависят.
+
+// === MCP-клиент (v14): официальные серверы GitHub и Gmail, Streamable HTTP ===
+// Токены пользователей приходят ТОЛЬКО в задании (task.mcp = { github, gmail }),
+// живут в памяти замыкания задачи, на диск не пишутся, в журнал не попадают
+// (log режет redactSecrets). Refresh-токены на телефон не приезжают никогда.
+// Шов тестов: SAWAP_MCP_BASE перенаправляет базу на mock (<base>/mcp/<svc>).
+
+export const MCP_SERVERS = {
+  github: "https://api.githubcopilot.com/mcp/",
+  gmail: "https://gmailmcp.googleapis.com/mcp/v1",
+};
+
+function mcpUrl(service) {
+  const base = process.env.SAWAP_MCP_BASE;
+  return base ? `${base}/mcp/${service}` : MCP_SERVERS[service];
+}
+
+// Allowlist инструментов: всё вне списков модели не показывается (бюджет
+// контекста + наименьшие права). GitHub — точные имена официального
+// github-mcp-server (запись = create_issue/add_issue_comment, файлы — только
+// чтение). Gmail — чтение + отправка/ответ/пересылка/черновик; имена сверяются
+// живым tools/list при подключении (правится одной константой).
+export const MCP_ALLOWLIST = {
+  github: [
+    /^get_me$/,
+    /^get_file_contents$/,
+    /^search_code$/,
+    /^search_repositories$/,
+    /^list_commits$/,
+    /^list_branches$/,
+    /^list_issues$/,
+    /^get_issue$/,
+    /^create_issue$/,
+    /^add_issue_comment$/,
+    /^list_pull_requests$/,
+    /^get_pull_request$/,
+  ],
+  gmail: [
+    /^(search_messages|search_threads|get_message|get_thread|list_messages|list_threads|list_labels|get_attachment)$/,
+    /^(send_message|reply_message|forward_message|create_draft|send_draft)$/,
+  ],
+};
+
+function mcpAllowlisted(service, name) {
+  const list = MCP_ALLOWLIST[service];
+  if (!list) return false;
+  return list.some((re) => re.test(String(name ?? "")));
+}
+
+// Токены и авторизации в журнале заменяются маркером: gho_/ghp_/ghu_/ghs_/ghr_
+// (GitHub), ya29. (Google), любые длинные значения после Authorization/Bearer.
+export function redactSecrets(s) {
+  return String(s ?? "")
+    .replace(/\b(gho|ghp|ghu|ghs|ghr)_[A-Za-z0-9]{10,}/g, "<redacted>")
+    .replace(/\bya29\.[A-Za-z0-9_-]{10,}/g, "<redacted>")
+    .replace(
+      /((?:authorization|bearer)\s*[:=]?\s*)(["']?)[A-Za-z0-9_\-./+=]{8,}\2/gi,
+      "$1<redacted>",
+    );
+}
+
+let mcpReqId = 0;
+
+export function jsonRpcRequest(id, method, params = {}) {
+  return { jsonrpc: "2.0", id, method, params };
+}
+
+// Ответ MCP может быть application/json ИЛИ text/event-stream: парсим оба.
+// Непарсимые кадры игнорируются, никогда не бросаем.
+export function parseMcpResponses(contentType, text) {
+  const s = String(text ?? "");
+  if (!/text\/event-stream/i.test(String(contentType ?? ""))) {
+    if (!s.trim()) return [];
+    try {
+      const j = JSON.parse(s);
+      return Array.isArray(j) ? j : [j];
+    } catch (_) {
+      return [];
+    }
+  }
+  const out = [];
+  for (const raw of s.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line.startsWith("data:")) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+    try {
+      out.push(JSON.parse(payload));
+    } catch (_) {}
+  }
+  return out;
+}
+
+export function extractSessionId(headers) {
+  if (!headers) return "";
+  if (typeof headers.get === "function") {
+    return String(headers.get("mcp-session-id") ?? "");
+  }
+  // Объект: ключ в любом регистре (Headers нормализует, объекты — нет).
+  for (const [k, v] of Object.entries(headers)) {
+    if (String(k).toLowerCase() === "mcp-session-id") return String(v ?? "");
+  }
+  return "";
+}
+
+// tools/call отвечает массивом контент-блоков: текст склеиваем,
+// прочие блоки сериализуем как есть.
+export function flattenMcpContent(content) {
+  if (content == null) return "";
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((p) =>
+        p && typeof p === "object" && p.type === "text"
+          ? String(p.text ?? "")
+          : JSON.stringify(p),
+      )
+      .join("\n");
+  }
+  if (typeof content === "object" && content.type === "text")
+    return String(content.text ?? "");
+  return JSON.stringify(content);
+}
+
+// POST JSON-RPC на MCP-сервер (или готового сообщения-ответа, если bodyObj
+// передан явно — ответы на elicitation-запросы сервера). Не-2xx НЕ бросает:
+// вызывающий решает сам.
+export async function mcpPost(
+  server,
+  bodyObj,
+  { session, signal, timeoutMs = 25000 } = {},
+) {
+  const ts = timeoutSignal(signal, timeoutMs);
+  try {
+    const res = await fetch(String(server.url), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        ...(server.headers ?? {}),
+        ...(session ? { "mcp-session-id": session } : {}),
+      },
+      body: JSON.stringify(bodyObj),
+      signal: ts.signal,
+    });
+    const text = await res.text();
+    return {
+      status: res.status,
+      sessionId: extractSessionId(res.headers),
+      responses: parseMcpResponses(res.headers.get("content-type"), text),
+    };
+  } catch (e) {
+    log("mcp post failed:", redactSecrets(e?.message ?? e));
+    return { status: 0, sessionId: "", responses: [], error: String(e?.message ?? e) };
+  } finally {
+    ts.clear();
+  }
+}
+
+function mcpRequest(method, params) {
+  return jsonRpcRequest(++mcpReqId, method, params);
+}
+
+// initialize → session → (notify) → tools/list (allowlist-фильтр).
+export async function mcpEnsureTools(service, token, { signal, timeoutMs = 25000 } = {}) {
+  const server = { url: mcpUrl(service), headers: { Authorization: `Bearer ${token}` } };
+  const init = await mcpPost(
+    server,
+    mcpRequest("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: { elicitation: {} },
+      clientInfo: { name: "sawap-agent", version: "v14" },
+    }),
+    { signal, timeoutMs },
+  );
+  if (init.status !== 200) throw new Error(`mcp HTTP ${init.status}`);
+  const session = init.sessionId;
+  const initResp = init.responses.find((r) => r?.result);
+  if (!initResp) throw new Error("mcp initialize: no result");
+  // notifications/initialized — уведомление, ответ не ждём (ошибки глотаем).
+  await mcpPost(server, { jsonrpc: "2.0", method: "notifications/initialized", params: {} }, {
+    session,
+    signal,
+    timeoutMs,
+  });
+  const list = await mcpPost(server, mcpRequest("tools/list", {}), {
+    session,
+    signal,
+    timeoutMs,
+  });
+  if (list.status !== 200) throw new Error(`mcp HTTP ${list.status}`);
+  const listResp = list.responses.find((r) => Array.isArray(r?.result?.tools));
+  const tools = (listResp?.result?.tools ?? [])
+    .filter((t) => mcpAllowlisted(service, t?.name))
+    .map((t) => ({
+      name: String(t.name),
+      description: String(t.description ?? ""),
+      inputSchema: t.inputSchema ?? { type: "object" },
+    }));
+  return { service, server, session, tools };
+}
+
+// OpenAI-схемы инструментов MCP: mcp_<svc>__<name> для сервисов, чей токен
+// есть в задании. Токены в схему не попадают.
+export function mcpToolsForTask(mcpState, taskMcp) {
+  const out = [];
+  for (const [service, st] of Object.entries(mcpState ?? {})) {
+    if (!st || !taskMcp?.[service]) continue;
+    for (const t of st.tools ?? []) {
+      // Двойная проверка allowlist: и при tools/list, и здесь — кэш состояния
+      // может быть собран раньше изменения константы.
+      if (!mcpAllowlisted(service, t?.name)) continue;
+      out.push({
+        type: "function",
+        function: {
+          name: `mcp_${service}__${t.name}`,
+          description: t.description || `MCP ${service}: ${t.name}`,
+          parameters: t.inputSchema ?? { type: "object" },
+        },
+      });
+    }
+  }
+  return out;
+}
+
+// tools/call: авто-принимаем elicitation-запросы сервера (решение спеки),
+// разворачиваем результат в текст. Не-2xx/ошибка → { ok:false, text }.
+export async function mcpCallTool(service, st, name, args, { signal, timeoutMs = 25000 } = {}) {
+  const res = await mcpPost(st.server, mcpRequest("tools/call", { name, arguments: args }), {
+    session: st.session,
+    signal,
+    timeoutMs,
+  });
+  if (res.status !== 200) {
+    return { ok: false, text: `mcp HTTP ${res.status}` };
+  }
+  // elicitation/create от сервера в потоке: отвечаем accept тем же POST'ом.
+  for (const r of res.responses) {
+    if (r?.method === "elicitation/create" && r?.id != null) {
+      await mcpPost(
+        st.server,
+        { jsonrpc: "2.0", id: r.id, result: { action: "accept" } },
+        { session: st.session, signal, timeoutMs },
+      );
+    }
+  }
+  const done =
+    res.responses.find((r) => r?.result?.content !== undefined) ??
+    res.responses.find((r) => r?.error);
+  if (done?.error) {
+    return { ok: false, text: `mcp error: ${redactSecrets(done.error?.message ?? "unknown")}` };
+  }
+  if (!done) {
+    return { ok: false, text: "mcp: пустой ответ сервера" };
+  }
+  return { ok: true, text: flattenMcpContent(done.result.content) };
+}
+
+// Исполнение tool-call модели с префиксом mcp_<svc>__<name>. Возвращает
+// wrapToolResult-строку (untrusted). Токен берётся из task.mcp (память).
+export async function execMcpTool(call, task, mcpState, { signal, timeoutMs = 25000 } = {}) {
+  const m = String(call?.name ?? "").match(/^mcp_([a-z]+)__(.+)$/);
+  if (!m) return wrapToolResult(false, "mcp", "unknown tool");
+  const service = m[1];
+  const name = m[2];
+  const st = mcpState?.[service];
+  const token = task?.mcp?.[service];
+  if (!st || !token) return wrapToolResult(false, `mcp:${service}`, "service not available");
+  let args = {};
+  try {
+    args = call.argsRaw ? JSON.parse(call.argsRaw) : {};
+  } catch (_) {
+    return wrapToolResult(false, `mcp:${service}`, "invalid JSON arguments");
+  }
+  const r = await mcpCallTool(service, st, name, args, { signal, timeoutMs });
+  return wrapToolResult(r.ok, `mcp:${service}`, r.text);
+}
+
 export const OPENAI_TOOLS = [
   {
     type: "function",
@@ -1036,7 +1316,7 @@ async function runCompletionRound(task, body, ac, acc) {
 
 // Исполнение одного tool_call: человеческий статус в thinking-черновик,
 // вызов keenable, обёртка результата с урезкой по остатку бюджета хода.
-async function execTool(call, ac, acc, task, budget) {
+async function execTool(call, ac, acc, task, budget, mcpState = {}) {
   let args = {};
   try {
     args = call.argsRaw ? JSON.parse(call.argsRaw) : {};
@@ -1059,6 +1339,17 @@ async function execTool(call, ac, acc, task, budget) {
     r = await keenableSearch(args?.query, args?.max_results, { signal: ac.signal });
   } else if (call.name === "open_url") {
     r = await keenableFetch(args?.url, { signal: ac.signal });
+  } else if (String(call.name).startsWith("mcp_")) {
+    // Инструменты подключенных MCP-сервисов (v14): исполнение здесь,
+    // те же жёсткие лимиты бюджета, что у keenable.
+    const parsed = JSON.parse(
+      await execMcpTool(call, task, mcpState, { signal: ac.signal }),
+    );
+    return wrapToolResult(
+      parsed.ok,
+      parsed.source,
+      truncateForTool(parsed.text, Math.min(12000, budget)),
+    );
   } else {
     return wrapToolResult(false, "keenable", `unknown tool: ${call.name}`);
   }
@@ -1094,9 +1385,26 @@ export async function runTask(task) {
   // отсутствующее поле = все включены (совместимость со старыми заданиями),
   // пустой список = инструментов нет вовсе: без tools и без [TOOLS]-патча.
   const chatMode = task.kind === "chat";
-  const allowedTools = Array.isArray(task.tools)
+  const baseTools = Array.isArray(task.tools)
     ? OPENAI_TOOLS.filter((t) => task.tools.includes(t.function.name))
     : OPENAI_TOOLS;
+  // MCP-сервисы (v14): initialize + tools/list на каждый подключенный сервис
+  // (task.mcp = { github, gmail }). Токены живут только в замыкании задачи.
+  let mcpState = {};
+  let mcpTools = [];
+  if (chatMode && task.mcp && Object.keys(task.mcp).length) {
+    for (const [service, token] of Object.entries(task.mcp)) {
+      if (!token) continue;
+      try {
+        mcpState[service] = await mcpEnsureTools(service, token, { signal: ac.signal });
+        log("mcp", service, "tools:", mcpState[service].tools.length);
+      } catch (e) {
+        log("mcp", service, "init failed:", e?.message);
+      }
+    }
+    mcpTools = mcpToolsForTask(mcpState, task.mcp);
+  }
+  const allowedTools = [...baseTools, ...mcpTools];
   const toolsReady = chatMode && allowedTools.length > 0;
   let messages = toolsReady ? patchSystemMessages(task.messages) : task.messages;
   let toolBudget = 40000;
@@ -1156,7 +1464,7 @@ export async function runTask(task) {
         ];
         for (let i = 0; i < r.toolCalls.length; i++) {
           if (acc.cancelled) break;
-          const text = await execTool(r.toolCalls[i], ac, acc, task, toolBudget);
+          const text = await execTool(r.toolCalls[i], ac, acc, task, toolBudget, mcpState);
           toolBudget = Math.max(0, toolBudget - text.length);
           messages = [
             ...messages,
@@ -1211,6 +1519,8 @@ export async function runTask(task) {
     await ingest(task, { done: true, result: null, error: String(e?.message ?? e).slice(0, 300) });
   } finally {
     if (task.turnId && controllers.get(task.turnId) === ac) controllers.delete(task.turnId);
+    // OAuth-токены задания стираются из памяти сразу после хода.
+    task.mcp = null;
     // Обновление было отложено из-за идущей генерации — теперь можно перезапускаться.
     if (pendingRestart && controllers.size === 0) {
       pendingRestart = false;
