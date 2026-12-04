@@ -181,7 +181,6 @@ function ModelSheet({ options, model, effort, onPick, onClose, ctxInfo }) {
             </button>
           ))}
         </div>
-        <div className="model-sheet-sub">Уровень рассуждений</div>
         <div className="effort-row">
           {(current?.efforts ?? []).map((e) => (
             <button
