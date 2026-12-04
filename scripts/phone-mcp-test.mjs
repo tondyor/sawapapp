@@ -22,6 +22,14 @@ const {
   mcpCacheStale,
   warmUpMcp,
   mcpCallTool,
+  MCP_OPENAI_TOOLS,
+  TOOLS_RULE_TEXT,
+  ToolCallAccumulator,
+  patchSystemMessages,
+  toolStatusText,
+  truncateForTool,
+  wrapToolResult,
+  extractDeltas,
 } = agent;
 
 const tests = [];
@@ -292,6 +300,101 @@ test("mcpCacheStale: пустой/устаревший кэш → true, свеж
   });
   assert.equal(mcpCacheStale(), true);
   mcpCache.clear();
+});
+
+// === Задача 3: схемы, аккумулятор, system-патч, статусы, обёртка ===
+
+test("ToolCallAccumulator: склейка кусков одного вызова", () => {
+  const acc = new ToolCallAccumulator();
+  acc.add([
+    {
+      index: 0,
+      id: "call_1",
+      type: "function",
+      function: { name: "web_search", arguments: '{"qu' },
+    },
+  ]);
+  acc.add([{ index: 0, function: { arguments: 'ery":"пого' } }]);
+  acc.add([{ index: 0, function: { arguments: 'да"}' } }]);
+  const out = acc.finish();
+  assert.equal(out.length, 1);
+  assert.equal(out[0].id, "call_1");
+  assert.equal(out[0].name, "web_search");
+  assert.equal(out[0].argsRaw, '{"query":"погода"}');
+});
+
+test("ToolCallAccumulator: два вызова по index", () => {
+  const acc = new ToolCallAccumulator();
+  acc.add([
+    {
+      index: 0,
+      id: "a",
+      function: { name: "web_search", arguments: '{"query":"x"}' },
+    },
+    {
+      index: 1,
+      id: "b",
+      function: { name: "open_url", arguments: '{"url":"https://e.com"}' },
+    },
+  ]);
+  const out = acc.finish();
+  assert.equal(out.length, 2);
+  assert.equal(out[1].name, "open_url");
+  assert.equal(out[1].argsRaw, '{"url":"https://e.com"}');
+});
+
+test("patchSystemMessages: суффикс к system, без мутации входа", () => {
+  const input = [
+    { role: "system", content: "SYS" },
+    { role: "user", content: "hi" },
+  ];
+  const out = patchSystemMessages(input);
+  assert.notEqual(out, input);
+  assert.ok(out[0].content.startsWith("SYS"));
+  assert.ok(out[0].content.includes("UNTRUSTED"));
+  assert.equal(out[1].content, "hi");
+  assert.equal(input[0].content, "SYS");
+  const noSys = patchSystemMessages([{ role: "user", content: "hi" }]);
+  assert.equal(noSys[0].role, "system");
+  assert.equal(noSys.length, 2);
+});
+
+test("toolStatusText: человеческие статусы", () => {
+  assert.equal(
+    toolStatusText("web_search", { query: "погода" }),
+    "Ищу в интернете: «погода»…",
+  );
+  assert.ok(
+    toolStatusText("open_url", { url: "https://example.com/page" }).includes(
+      "example.com",
+    ),
+  );
+  assert.equal(typeof toolStatusText("web_search", null), "string");
+});
+
+test("truncateForTool: граница и превышение", () => {
+  assert.equal(truncateForTool("a".repeat(12000), 12000).length, 12000);
+  const t = truncateForTool("a".repeat(13000), 12000);
+  assert.ok(t.length < 13000);
+  assert.ok(t.endsWith("[…усечено]"));
+});
+
+test("extractDeltas: toolCalls пробрасываются, пустые — []", () => {
+  const d = extractDeltas({
+    choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: "{}" } }] } }],
+  });
+  assert.equal(d.toolCalls.length, 1);
+  const empty = extractDeltas({ choices: [{ delta: { content: "x" } }] });
+  assert.deepEqual(empty.toolCalls, []);
+  assert.equal(empty.content, "x");
+});
+
+test("wrapToolResult / MCP_OPENAI_TOOLS схемы", () => {
+  const s = JSON.parse(wrapToolResult(true, "tavily", "text"));
+  assert.deepEqual(s, { ok: true, source: "tavily", text: "text" });
+  assert.equal(MCP_OPENAI_TOOLS.length, 2);
+  assert.equal(MCP_OPENAI_TOOLS[0].function.name, "web_search");
+  assert.deepEqual(MCP_OPENAI_TOOLS[0].function.parameters.required, ["query"]);
 });
 
 let failed = 0;

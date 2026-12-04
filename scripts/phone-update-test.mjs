@@ -368,24 +368,28 @@ test("applyAgentUpdate: две записи в agent.crash ещё не блок�
 test("extractDeltas извлекает content и reasoning_content из дельты", () => {
   assert.deepEqual(
     extractDeltas({ choices: [{ delta: { content: "при" } }] }),
-    { content: "при", reasoning: "" },
+    { content: "при", reasoning: "", toolCalls: [] },
   );
   assert.deepEqual(
     extractDeltas({ choices: [{ delta: { reasoning_content: "думаю" } }] }),
-    { content: "", reasoning: "думаю" },
+    { content: "", reasoning: "думаю", toolCalls: [] },
   );
   assert.deepEqual(
     extractDeltas({ choices: [{ delta: {} }], usage: { total_tokens: 5 } }),
-    { content: "", reasoning: "" },
+    { content: "", reasoning: "", toolCalls: [] },
   );
-  assert.deepEqual(extractDeltas({ choices: [] }), { content: "", reasoning: "" });
-  assert.deepEqual(extractDeltas(null), { content: "", reasoning: "" });
+  assert.deepEqual(extractDeltas({ choices: [] }), {
+    content: "",
+    reasoning: "",
+    toolCalls: [],
+  });
+  assert.deepEqual(extractDeltas(null), { content: "", reasoning: "", toolCalls: [] });
 });
 
 test("extractDeltas: пустая строка content не считается контентом", () => {
   assert.deepEqual(
     extractDeltas({ choices: [{ delta: { content: "", role: "assistant" } }] }),
-    { content: "", reasoning: "" },
+    { content: "", reasoning: "", toolCalls: [] },
   );
 });
 
