@@ -56,9 +56,11 @@ button {
   position: relative;
   display: flex;
   flex-direction: column;
+  /* Высота = ФАКТИЧЕСКАЯ видимая высота вьюпорта Telegram (ставится из
+     viewportChanged/resize в tg.js). Fallback — 100dvh. */
   height: 100vh;
   height: 100dvh;
-  height: var(--tg-viewport-stable-height, 100dvh);
+  height: var(--tg-vh, 100dvh);
   max-width: 720px;
   margin: 0 auto;
   overflow: hidden;

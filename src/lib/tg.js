@@ -11,11 +11,19 @@ export function initTelegram() {
   try {
     tg.disableVerticalSwipes?.();
   } catch (_) {}
-  // Сворачивание/разворачивание и клавиатура меняют высоту вьюпорта —
-  // WebView может оставить смещение документа, и интерфейс уезжает за
-  // экран. Сбрасываем позицию документа на каждом таком событии
-  // (прокрутка контента живёт внутри .chat-scroll и не затрагивается).
-  const resetScroll = () => {
+  // Сворачивание/разворачивание и клавиатура меняют высоту вьюпорта, а
+  // viewportStableHeight после восстановления бывает УСТАРЕВШЕЙ (больше
+  // реального экрана) — приложение, собранное по ней, уводит низ (композер)
+  // под невидимую границу. Поэтому высоту берём из ФАКТИЧЕСКОГО события
+  // viewportChanged / window.innerHeight и отдаём в CSS как --tg-vh.
+  const setVh = (h) => {
+    try {
+      const v = Math.max(200, Math.round(Number(h) || 0));
+      if (v > 0) document.documentElement.style.setProperty("--tg-vh", v + "px");
+    } catch (_) {}
+  };
+  const applyViewport = (data) => {
+    setVh(data?.height ?? tg.viewportStableHeight ?? window.innerHeight);
     try {
       window.scrollTo(0, 0);
       document.documentElement.scrollTop = 0;
@@ -23,12 +31,15 @@ export function initTelegram() {
     } catch (_) {}
   };
   try {
-    tg.onEvent?.("viewportChanged", resetScroll);
-    tg.onEvent?.("contentSafeAreaChanged", resetScroll);
+    setVh(tg.viewportStableHeight || window.innerHeight);
+    tg.onEvent?.("viewportChanged", applyViewport);
+    tg.onEvent?.("contentSafeAreaChanged", applyViewport);
   } catch (_) {}
   try {
-    document.addEventListener("visibilitychange", resetScroll);
-    window.addEventListener("orientationchange", resetScroll);
+    document.addEventListener("visibilitychange", () => applyViewport());
+    window.addEventListener("orientationchange", () => applyViewport());
+    // resize = самый надёжный источник фактической видимой высоты.
+    window.addEventListener("resize", () => setVh(window.innerHeight));
   } catch (_) {}
   try {
     tg.setHeaderColor("#070a12");
