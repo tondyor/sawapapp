@@ -139,7 +139,7 @@ function CameraCapture({ onShot, onClose }) {
 // Шторка выбора модели и уровня рассуждений. Портал в body по той же
 // причине, что и камера: композер с backdrop-filter становится содержащим
 // блоком для position:fixed — оверлей внутри него схлопнулся бы.
-function ModelSheet({ options, model, effort, onPick, onClose, ctxInfo }) {
+function ModelSheet({ options, model, effort, onPick, onClose }) {
   const current =
     options.find((m) => m.id === model) ??
     options[0] ??
@@ -147,7 +147,6 @@ function ModelSheet({ options, model, effort, onPick, onClose, ctxInfo }) {
   // Пока пользователь не выбрал уровень — подсвечиваем дефолт модели
   // (сервер применит его же: resolveSelection -> defaultEffort).
   const activeEffort = effort ?? current?.defaultEffort ?? null;
-  const ctxWindow = contextWindowOf(options, current?.id);
   return createPortal(
     <div className="model-sheet-overlay" onClick={onClose}>
       <div className="model-sheet" onClick={(e) => e.stopPropagation()}>
@@ -197,12 +196,6 @@ function ModelSheet({ options, model, effort, onPick, onClose, ctxInfo }) {
             </button>
           ))}
         </div>
-        {ctxInfo && (
-          <div className="model-sheet-ctx">
-            Контекст: {fmtTokens(ctxInfo.tokens)}
-            {ctxInfo.isEstimate ? " ≈" : ""} из {fmtTokens(ctxWindow)}
-          </div>
-        )}
       </div>
     </div>,
     document.body,
@@ -554,14 +547,7 @@ export default function Chat({
 
       <div className="composer-stack" style={{ "--accent": ACCENT }}>
         {ctxInfo && (
-          <button
-            className="ctx-row"
-            onClick={() => {
-              haptic();
-              setSheetOpen(true);
-            }}
-            aria-label="Контекст диалога — открыть выбор модели"
-          >
+          <div className="ctx-row" aria-label="Контекст диалога">
             <span className="ctx-row-bar">
               <span
                 className={"ctx-row-fill" + ctxCls}
@@ -571,7 +557,7 @@ export default function Chat({
             <span className="ctx-row-label">
               Контекст: {ctxLabel}
             </span>
-          </button>
+          </div>
         )}
         {pending.length > 0 && (
           <div className="pending-row">
@@ -778,7 +764,6 @@ export default function Chat({
             effort={modelSel?.effort}
             onPick={onPickModel}
             onClose={() => setSheetOpen(false)}
-            ctxInfo={ctxInfo}
           />
         )}
       </div>
