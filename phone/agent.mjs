@@ -702,6 +702,172 @@ export async function mcpFetchJsonRpc(
   }
 }
 
+// Конфиг MCP: ~/.sawap/config.json → секция mcp.servers; env SAWAP_MCP_SERVERS;
+// иначе дефолт (Tavily keyless + Exa). Перечитывается при каждом задании —
+// правка конфига действует без перезапуска агента.
+export function mcpDefaultServers() {
+  return [
+    {
+      name: "tavily",
+      url: "https://mcp.tavily.com/mcp/",
+      headers: { "X-Tavily-Access-Mode": "keyless" },
+    },
+    { name: "exa", url: "https://mcp.exa.ai/mcp", headers: {} },
+  ];
+}
+
+export function readMcpServers() {
+  let list = null;
+  try {
+    const c = JSON.parse(readFileSync(CFG_PATH, "utf8"));
+    if (Array.isArray(c?.mcp?.servers)) list = c.mcp.servers;
+  } catch (_) {}
+  if (!list) {
+    try {
+      const env = JSON.parse(process.env.SAWAP_MCP_SERVERS || "null");
+      if (Array.isArray(env)) list = env;
+    } catch (_) {}
+  }
+  if (!list) list = mcpDefaultServers();
+  return list
+    .filter((s) => s && s.url && s.enabled !== false)
+    .map((s) => ({
+      name: String(s.name ?? s.url),
+      url: String(s.url),
+      headers: s.headers ?? {},
+    }));
+}
+
+// Кэш готовности MCP: name -> {server, id (MCP-Session-Id), tools, at, ok}.
+// Ход НИКОГДА не ждёт сеть MCP: биндинг строится только из этого кэша;
+// обновление — фоновое (warmUpMcp при старте агента и при устаревании).
+export const mcpCache = new Map();
+export const MCP_CACHE_TTL_MS = 10 * 60 * 1000;
+
+// initialize + notifications/initialized + tools/list → {id, tools}.
+async function mcpHandshake(server, { signal } = {}) {
+  const init = await mcpFetchJsonRpc(
+    server,
+    "initialize",
+    {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "sawap-agent", version: AGENT_VERSION },
+    },
+    { signal },
+  );
+  if (init.status < 200 || init.status >= 300)
+    throw new Error(`init ${init.status}`);
+  const session = init.sessionId;
+  try {
+    await mcpFetchJsonRpc(
+      server,
+      "notifications/initialized",
+      {},
+      { session, signal, notify: true },
+    );
+  } catch (_) {}
+  const list = await mcpFetchJsonRpc(server, "tools/list", {}, { session, signal });
+  if (list.status < 200 || list.status >= 300)
+    throw new Error(`tools/list ${list.status}`);
+  const resp = list.responses.find((r) => r && r.result);
+  const tools = Array.isArray(resp?.result?.tools) ? resp.result.tools : [];
+  return { id: session, tools };
+}
+
+// Обновляет кэш по всем включённым серверам; ошибки не роняют обновление.
+export async function refreshMcpCache({ signal } = {}) {
+  for (const server of readMcpServers()) {
+    try {
+      const { id, tools } = await mcpHandshake(server, { signal });
+      mcpCache.set(server.name, { server, id, tools, at: Date.now(), ok: true });
+    } catch (e) {
+      const prev = mcpCache.get(server.name);
+      mcpCache.set(server.name, {
+        ...(prev ?? { server, id: "", tools: [] }),
+        at: Date.now(),
+        ok: false,
+      });
+      log("mcp refresh error:", server.name, String(e?.message ?? e).slice(0, 150));
+    }
+  }
+}
+
+// Биндинг инструментов модели на MCP-инструменты: search — первый сервер с
+// инструментом /search/i, extract — первый с /extract|fetch|read|crawl/i.
+// Независимо друг от друга (смешанный биндинг разрешён). Нет готовых → null.
+export function getMcpBinding() {
+  const ready = [...mcpCache.values()].filter((e) => e.ok);
+  const pick = (re) => {
+    for (const e of ready) {
+      const t = e.tools.find((t) => re.test(String(t?.name ?? "")));
+      if (t) return { server: e.server, tool: String(t.name), session: e.id };
+    }
+    return null;
+  };
+  const search = pick(/search/i);
+  const extract = pick(/extract|fetch|read|crawl/i);
+  if (!search && !extract) return null;
+  return { search, extract };
+}
+
+export function mcpCacheStale() {
+  const now = Date.now();
+  let newest = 0;
+  let hasOk = false;
+  for (const e of mcpCache.values()) {
+    newest = Math.max(newest, e.at);
+    if (e.ok) hasOk = true;
+  }
+  return !hasOk || now - newest > MCP_CACHE_TTL_MS;
+}
+
+// Фоновое обновление кэша (fire-and-forget).
+export function warmUpMcp() {
+  refreshMcpCache().catch(() => {});
+}
+
+// Вызов MCP-инструмента. Потерянная сессия (404/400) → одна пере-инициализация
+// и повтор; ошибка → человеческий текст для модели, ход не падает.
+export async function mcpCallTool(entry, args, { signal, timeoutMs = 25000 } = {}) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await mcpFetchJsonRpc(
+        entry.server,
+        "tools/call",
+        { name: entry.tool, arguments: args },
+        { session: entry.session, signal, timeoutMs },
+      );
+      if (r.status === 404 || r.status === 400) {
+        const { id, tools } = await mcpHandshake(entry.server, { signal });
+        mcpCache.set(entry.server.name, {
+          server: entry.server,
+          id,
+          tools,
+          at: Date.now(),
+          ok: true,
+        });
+        entry = { ...entry, session: id };
+        continue;
+      }
+      if (r.status < 200 || r.status >= 300)
+        return { ok: false, text: `MCP HTTP ${r.status}` };
+      const resp = r.responses.find((x) => x && (x.result !== undefined || x.error));
+      if (!resp) return { ok: false, text: "MCP: пустой ответ" };
+      if (resp.error)
+        return { ok: false, text: `MCP error: ${JSON.stringify(resp.error).slice(0, 300)}` };
+      return { ok: true, text: flattenMcpContent(resp.result?.content ?? resp.result) };
+    } catch (e) {
+      if (attempt === 1)
+        return {
+          ok: false,
+          text: `MCP call failed: ${String(e?.message ?? e).slice(0, 200)}`,
+        };
+    }
+  }
+  return { ok: false, text: "MCP call failed" };
+}
+
 // === Выполнение задания: стрим NVIDIA + реальный токен-поток в Telegram ===
 const controllers = new Map(); // turnId -> AbortController (последнее задание)
 

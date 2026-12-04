@@ -13,6 +13,15 @@ const {
   extractSessionId,
   flattenMcpContent,
   mcpFetchJsonRpc,
+  mcpDefaultServers,
+  readMcpServers,
+  mcpCache,
+  MCP_CACHE_TTL_MS,
+  refreshMcpCache,
+  getMcpBinding,
+  mcpCacheStale,
+  warmUpMcp,
+  mcpCallTool,
 } = agent;
 
 const tests = [];
@@ -121,6 +130,170 @@ test("jsonRpcRequest / extractSessionId", () => {
   assert.equal(extractSessionId({}), "");
 });
 
+// === Mock MCP-сервер (initialize/tools/list/tools/call) ===
+// Все созданные серверы закрываются в конце прогона: упавший тест не должен
+// оставлять слушающий сервер (он держит event loop и процесс не завершается).
+const mockServers = [];
+async function startMcpMock({ tools = [], callText = "RESULT", dropSession = false } = {}) {
+  let sessionSeq = 0;
+  let validSession = "";
+  const srv = createServer(async (req, res) => {
+    let raw = "";
+    for await (const c of req) raw += c;
+    let body = {};
+    try {
+      body = JSON.parse(raw || "{}");
+    } catch (_) {}
+    const method = body.method ?? "";
+    const session = String(req.headers["mcp-session-id"] ?? "");
+    const respond = (status, payload, headers = {}) => {
+      res.writeHead(status, { "Content-Type": "application/json", ...headers });
+      res.end(payload === undefined ? undefined : JSON.stringify(payload));
+    };
+    if (method === "initialize") {
+      sessionSeq += 1;
+      validSession = "s" + sessionSeq;
+      respond(
+        200,
+        {
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            protocolVersion: "2025-06-18",
+            capabilities: { tools: {} },
+            serverInfo: { name: "mock", version: "1" },
+          },
+        },
+        { "mcp-session-id": validSession },
+      );
+      return;
+    }
+    if (method === "notifications/initialized") {
+      respond(202);
+      return;
+    }
+    if (method === "tools/list") {
+      if (dropSession && session !== validSession) {
+        respond(404, { error: "no session" });
+        return;
+      }
+      respond(200, { jsonrpc: "2.0", id: body.id, result: { tools } });
+      return;
+    }
+    if (method === "tools/call") {
+      if (dropSession && session !== validSession) {
+        respond(404, { error: "no session" });
+        return;
+      }
+      respond(200, {
+        jsonrpc: "2.0",
+        id: body.id,
+        result: {
+          content: [
+            {
+              type: "text",
+              text: callText + ":" + (body.params?.arguments?.query ?? ""),
+            },
+          ],
+        },
+      });
+      return;
+    }
+    respond(400, { error: "bad method" });
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  mockServers.push(srv);
+  return srv;
+}
+const mockUrl = (s) => `http://127.0.0.1:${s.address().port}`;
+
+// === Задача 2: конфиг, кэш, биндинг, mcpCallTool ===
+
+test("readMcpServers: env, нормализация, enabled:false, дефолт", () => {
+  process.env.SAWAP_MCP_SERVERS = JSON.stringify([
+    { name: "a", url: "http://a", headers: { H: "1" } },
+    { name: "b", url: "http://b", enabled: false },
+  ]);
+  const list = readMcpServers();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].name, "a");
+  assert.deepEqual(list[0].headers, { H: "1" });
+  delete process.env.SAWAP_MCP_SERVERS;
+  const def = mcpDefaultServers();
+  assert.equal(def.length, 2);
+  assert.ok(def[0].url.startsWith("https://mcp.tavily.com/"));
+});
+
+test("refreshMcpCache + getMcpBinding: search/extract одного сервера", async () => {
+  const a = await startMcpMock({
+    tools: [{ name: "tavily-search" }, { name: "tavily-extract" }],
+  });
+  process.env.SAWAP_MCP_SERVERS = JSON.stringify([{ name: "a", url: mockUrl(a) }]);
+  mcpCache.clear();
+  await refreshMcpCache();
+  assert.equal(mcpCache.get("a").ok, true);
+  const b = getMcpBinding();
+  assert.equal(b.search.tool, "tavily-search");
+  assert.equal(b.extract.tool, "tavily-extract");
+  a.close();
+});
+
+test("getMcpBinding: смешанный биндинг двух серверов", async () => {
+  const a = await startMcpMock({ tools: [{ name: "web_search_exa" }] });
+  const b = await startMcpMock({ tools: [{ name: "web_fetch_exa" }] });
+  process.env.SAWAP_MCP_SERVERS = JSON.stringify([
+    { name: "a", url: mockUrl(a) },
+    { name: "b", url: mockUrl(b) },
+  ]);
+  mcpCache.clear();
+  await refreshMcpCache();
+  const bind = getMcpBinding();
+  assert.equal(bind.search.tool, "web_search_exa");
+  assert.equal(bind.extract.tool, "web_fetch_exa");
+  a.close();
+  b.close();
+});
+
+test("mcpCallTool: потерянная сессия → пере-инициализация и успех", async () => {
+  const a = await startMcpMock({
+    tools: [{ name: "tavily-search" }],
+    callText: "RESULT",
+    dropSession: true,
+  });
+  process.env.SAWAP_MCP_SERVERS = JSON.stringify([{ name: "a", url: mockUrl(a) }]);
+  mcpCache.clear();
+  await refreshMcpCache();
+  const entry = getMcpBinding().search;
+  const r = await mcpCallTool({ ...entry, session: "old-invalid" }, { query: "q" });
+  assert.equal(r.ok, true);
+  assert.ok(r.text.includes("RESULT"));
+  a.close();
+});
+
+test("getMcpBinding: все серверы недоступны → null", async () => {
+  process.env.SAWAP_MCP_SERVERS = JSON.stringify([
+    { name: "dead", url: "http://127.0.0.1:1" },
+  ]);
+  mcpCache.clear();
+  await refreshMcpCache();
+  assert.equal(getMcpBinding(), null);
+});
+
+test("mcpCacheStale: пустой/устаревший кэш → true, свежий ok → false", () => {
+  mcpCache.clear();
+  assert.equal(mcpCacheStale(), true);
+  mcpCache.set("x", { id: "s", tools: [], at: Date.now(), ok: true });
+  assert.equal(mcpCacheStale(), false);
+  mcpCache.set("x", {
+    id: "s",
+    tools: [],
+    at: Date.now() - MCP_CACHE_TTL_MS - 1,
+    ok: true,
+  });
+  assert.equal(mcpCacheStale(), true);
+  mcpCache.clear();
+});
+
 let failed = 0;
 for (const t of tests) {
   try {
@@ -131,6 +304,11 @@ for (const t of tests) {
     console.log("FAIL - " + t.name + ": " + (e?.message ?? e));
   }
 }
-srv.close();
+for (const s of [srv, ...mockServers]) {
+  try {
+    s.closeAllConnections?.();
+    s.close();
+  } catch (_) {}
+}
 console.log(failed ? `\n${failed} FAIL` : `\nВсе ${tests.length} тестов прошли`);
 if (failed) process.exitCode = 1;
