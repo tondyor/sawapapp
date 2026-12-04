@@ -1,31 +1,38 @@
-// Сборка deps для oauthStore. Решение владельца: никаких вводимых ключей —
-// MCP Authorization flow по спецификации: клиент САМОРЕГИСТРИРУЕТСЯ (DCR,
-// публичный клиент, PKCE) на authorization server'е сервисов; зарегистрированный
-// client_id и endpoints кэшируются в защищённой таблице app_secrets
-// (шифротекстом, ключ из BOT_TOKEN). Токены пользователей — в user_oauth.
+// Сборка deps для oauthStore. Архитектура (решение владельца): приложение
+// зарегистрировано ОДИН РАЗ владельцем (админ-панель в приложении; креденшелы
+// шифротекстом в app_secrets, ключ из BOT_TOKEN — агент их не видит);
+// ПОЛЬЗОВАТЕЛИ только подтверждают авторизацию на платформе.
 
 import { BOT_TOKEN } from "./secrets.js";
 import { deriveMasterKey, deriveKeysRaw } from "./crypto.js";
 import { oauthDbq } from "./oauthDb.js";
 import { secretsKeys, loadAppSecret, saveAppSecret } from "./secretsStore.js";
-import { discoverAuth, registerClient, MINIAPP_URL, MCP_SERVERS } from "./mcpAuth.js";
 
 let cachedDeps = null;
 
 async function buildDeps() {
   const dbq = oauthDbq();
   const keys = await secretsKeys(BOT_TOKEN);
-  // Зарегистрированные DCR-клиенты (mcp:<service> в app_secrets).
-  const github = await loadAppSecret({ dbq, keys }, { key: "mcp:github" });
-  const gmail = await loadAppSecret({ dbq, keys }, { key: "mcp:gmail" });
+  // Креденшелы зарегистрированных приложений ('github'/'gmail' в app_secrets).
+  const github = await loadAppSecret({ dbq, keys }, { key: "github" });
+  const gmail = await loadAppSecret({ dbq, keys }, { key: "gmail" });
   const clientIds = {};
-  if (github?.clientId && github?.tokenEndpoint) clientIds.github = github;
-  if (gmail?.clientId && gmail?.tokenEndpoint) clientIds.gmail = gmail;
+  if (github?.clientId && github?.clientSecret) {
+    clientIds.github = {
+      clientId: github.clientId,
+      clientSecret: github.clientSecret,
+      slug: String(github.slug ?? ""),
+    };
+  }
+  if (gmail?.clientId && gmail?.clientSecret) {
+    clientIds.gmail = {
+      clientId: gmail.clientId,
+      clientSecret: gmail.clientSecret,
+    };
+  }
   return { dbq, fetch: globalThis.fetch, keys, clientIds };
 }
 
-// Всегда возвращает deps (регистрация DCR-клиента наполняет clientIds по
-// ходу); конфигурация проверяется по наличию clientIds[service].
 export async function oauthDepsOrNull() {
   if (!cachedDeps) cachedDeps = await buildDeps();
   return cachedDeps;
@@ -37,32 +44,14 @@ export async function oauthServicesConfigured() {
   return Object.keys(deps.clientIds).length > 0;
 }
 
-// MCP Authorization: раскрыть метаданные и саморегистрировать клиента
-// (один раз на сервис; повторные вызовы — из кэша app_secrets).
-export async function ensureMcpClient(deps, service) {
-  const cached = deps.clientIds?.[service];
-  if (cached?.clientId) return cached;
-  const discovery = await discoverAuth(deps, MCP_SERVERS[service]);
-  const scope = discovery.scopesSupported.join(" ");
-  const reg = await registerClient(deps, discovery.asMeta, {
-    redirectUri: MINIAPP_URL,
-    clientName: "SAWAP",
-    scope,
-  });
-  const meta = {
-    clientId: reg.clientId,
-    authorizationEndpoint: discovery.asMeta.authorization_endpoint,
-    tokenEndpoint: discovery.asMeta.token_endpoint,
-    revocationEndpoint: discovery.asMeta.revocation_endpoint ?? "",
-    scope: reg.scope || scope,
-  };
-  await saveAppSecret(deps, { key: `mcp:${service}`, data: meta });
-  deps.clientIds[service] = meta;
-  return meta;
+// Slug GitHub App — для ссылки «Выбрать репозитории» (не секрет).
+export async function githubInstallUrl() {
+  const deps = await oauthDepsOrNull();
+  const slug = String(deps?.clientIds?.github?.slug ?? "").trim();
+  return slug ? `https://github.com/apps/${encodeURIComponent(slug)}/installations/new` : "";
 }
 
-// Сброс кэша (после записи нового клиента другим путём).
+// Сброс кэша после сохранения креденшелов владельцем (adminOauthSetup).
 export function resetOauthCache() {
   cachedDeps = null;
-  cachedConfigured = null;
 }

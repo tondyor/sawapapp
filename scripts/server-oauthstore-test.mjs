@@ -174,7 +174,7 @@ await test("saveTokens→mcpTokensForTask: шифротекст в БД, нар�
   assert.equal(row.status, "ok");
 });
 
-await test("mcpTokensForTask: просроченный access → refresh по token_endpoint (без секрета)", async () => {
+await test("mcpTokensForTask: просроченный access → refresh с креденшелами приложения", async () => {
   const { saveTokens, mcpTokensForTask } = await import("../tgcloud/lib/oauthStore.js");
   const dbq = fakeDbq();
   await saveTokens(
@@ -183,17 +183,17 @@ await test("mcpTokensForTask: просроченный access → refresh по t
   );
   let refreshCalls = 0;
   const fetchMock = async (url, init) => {
-    if (String(url) === "https://auth.example.com/token") {
+    if (String(url) === "https://oauth2.googleapis.com/token") {
       refreshCalls++;
       const p = new URLSearchParams(init.body);
       assert.equal(p.get("grant_type"), "refresh_token");
-      assert.equal(p.get("client_secret"), null, "публичный клиент — без секрета");
+      assert.equal(p.get("client_secret"), "s");
       return new Response(JSON.stringify({ access_token: "at_new", expires_in: 3600 }), { status: 200 });
     }
     return new Response("{}", { status: 404 });
   };
   const out = await mcpTokensForTask(
-    { dbq, keys: await KEYS, fetch: fetchMock, clientIds: { gmail: { clientId: "c", tokenEndpoint: "https://auth.example.com/token" } } },
+    { dbq, keys: await KEYS, fetch: fetchMock, clientIds: { gmail: { clientId: "c", clientSecret: "s" } } },
     { tgId: 7 },
   );
   assert.equal(refreshCalls, 1);
@@ -212,7 +212,7 @@ await test("mcpTokensForTask: invalid_grant → сервис пропущен, s
   const fetchMock = async () =>
     new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
   const out = await mcpTokensForTask(
-    { dbq, keys: await KEYS, fetch: fetchMock, clientIds: { gmail: { clientId: "c", tokenEndpoint: "https://auth.example.com/token" } } },
+    { dbq, keys: await KEYS, fetch: fetchMock, clientIds: { gmail: { clientId: "c", clientSecret: "s" } } },
     { tgId: 8 },
   );
   assert.equal(out.gmail, undefined);
@@ -235,17 +235,17 @@ await test("mcpTokensForTask: пустая БД → пустой объект", 
   assert.deepEqual(out, {});
 });
 
-await test("mcpClientMeta: кэш DCR-клиента в app_secrets (шифротекстом)", async () => {
-  const { saveMcpClientMeta, loadMcpClientMeta } = await import("../tgcloud/lib/oauthStore.js");
+await test("saveAppSecret/loadAppSecret: креденшелы приложения шифротекстом", async () => {
+  const { secretsKeys } = await import("../tgcloud/lib/secretsStore.js");
+  const { saveAppSecret, loadAppSecret } = await import("../tgcloud/lib/secretsStore.js");
   const dbq = fakeDbq();
-  const meta = { clientId: "dcr-1", tokenEndpoint: "https://auth.example.com/token", scope: "read write" };
-  await saveMcpClientMeta({ dbq, keys: await KEYS }, { service: "github", meta });
-  const raw = dbq.secrets.get("mcp:github");
-  assert.ok(raw, "блоб в app_secrets");
-  assert.ok(!JSON.stringify(raw).includes("auth.example.com"), "endpoints в шифротексте, не открытым текстом");
-  const back = await loadMcpClientMeta({ dbq, keys: await KEYS }, { service: "github" });
-  assert.equal(back.clientId, "dcr-1");
-  assert.equal(back.tokenEndpoint, meta.tokenEndpoint);
+  const keys = await secretsKeys("bot-token-abc");
+  await saveAppSecret({ dbq, keys }, { key: "github", data: { clientId: "Iv1.x", clientSecret: "sec", slug: "acme" } });
+  const raw = dbq.secrets.get("github");
+  assert.ok(!JSON.stringify(raw).includes("sec"), "открытого секрета в таблице нет");
+  const back = await loadAppSecret({ dbq, keys }, { key: "github" });
+  assert.equal(back.clientSecret, "sec");
+  assert.equal(back.slug, "acme");
 });
 
 await test("getAccessToken: расшифровывает access, без refresh-логики", async () => {

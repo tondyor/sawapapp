@@ -1,16 +1,11 @@
-// Начало MCP Authorization flow (по официальной спецификации MCP):
-// 401-challenge → метаданные → динамическая регистрация клиента →
-// authorize URL с PKCE. Пользователь ТОЛЬКО подтверждает авторизацию на
-// платформе (GitHub/Google) — как в ChatGPT/Claude; никаких ключей ни у кого.
+// Начало OAuth-флоу: одноразовый HMAC-state → authorize URL провайдера.
+// Приложение зарегистрировано владельцем ОДИН РАЗ (adminOauthSetup,
+// шифротекст в app_secrets); ПОЛЬЗОВАТЕЛИ только подтверждают авторизацию
+// на платформе (как в ChatGPT/Claude, где у разработчика свой клиент).
 import { ensureUser } from "../lib/chat.js";
-import { oauthDepsOrNull, ensureMcpClient } from "../lib/oauthDeps.js";
+import { oauthDepsOrNull } from "../lib/oauthDeps.js";
 import { createPending } from "../lib/oauthStore.js";
-import {
-  buildAuthorizeUrlMcp,
-  pkcePair,
-  MINIAPP_URL,
-} from "../lib/mcpAuth.js";
-import { fetchBotUsername } from "../lib/oauth.js";
+import { buildAuthorizeUrl, fetchBotUsername, MINIAPP_URL } from "../lib/oauth.js";
 import { BOT_TOKEN } from "../lib/secrets.js";
 
 const SERVICES = ["github", "gmail"];
@@ -33,26 +28,17 @@ export default async function (input, ctx) {
   const service = String(input?.service ?? "");
   if (!SERVICES.includes(service)) return { error: "bad_service" };
   const deps = await oauthDepsOrNull();
-  let ids;
-  try {
-    ids = await ensureMcpClient(deps, service);
-  } catch (e) {
-    // AS не дал зарегистрироваться — честно сообщаем, ход не падает.
-    return { error: "not_configured" };
+  const ids = deps.clientIds?.[service];
+  if (!ids) {
+    return { error: "not_configured", needSetup: true };
   }
-  const { verifier, challenge } = pkcePair();
-  const { signed } = await createPending(deps, { tgId: userRow.tgId, service, verifier });
+  const { signed } = await createPending(deps, { tgId: userRow.tgId, service });
   return {
-    url: buildAuthorizeUrlMcp(
-      { authorization_endpoint: ids.authorizationEndpoint },
-      {
-        clientId: ids.clientId,
-        redirectUri: MINIAPP_URL,
-        state: signed,
-        challenge,
-        scope: ids.scope,
-      },
-    ),
+    url: buildAuthorizeUrl(service, {
+      clientId: ids.clientId,
+      redirectUri: MINIAPP_URL,
+      state: signed,
+    }),
     botUsername: await botUsernameOf(deps),
   };
 }

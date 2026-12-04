@@ -43,10 +43,10 @@ export async function createPending(deps, { tgId, service, verifier }) {
 }
 
 // payload — сырое значение startapp ("cb_" снято на фронте):
-// base64url("<signed>|<code>"). Возвращает { tgId, service, code } либо null.
-// Проверки: HMAC, TTL, single-use (строка pending удаляется), совпадение
-// initData-пользователя с подписанным state. service опционален: если задан —
-// обязан совпасть с подписанным; если нет — берётся из подписи.
+// base64url("<signed>|<code>"). Возвращает { tgId, service, code, verifier }
+// либо null. Проверки: HMAC, TTL, single-use (строка pending удаляется),
+// совпадение initData-пользователя с подписанным state. service опционален:
+// если задан — обязан совпасть с подписанным; если нет — из подписи.
 export async function consumePending(deps, { payload, initDataTgId, service }) {
   let decoded;
   try {
@@ -113,27 +113,6 @@ export async function deleteEntry(deps, { tgId, service }) {
   await deps.dbq.deleteOauth(tgId, service);
 }
 
-// --- Кэш DCR-клиента MCP Authorization (в защищённой таблице app_secrets) ---
-// Не секреты, но по решению владельца всё инфраструктурное хранится
-// шифротекстом в app_secrets (ключ из BOT_TOKEN). AAD = "mcp:<service>".
-
-export async function saveMcpClientMeta(deps, { service, meta }) {
-  const enc = await encryptField(deps.keys, `mcp-client|${service}`, JSON.stringify(meta ?? {}));
-  await deps.dbq.upsertAppSecret({ key: `mcp:${service}`, enc, updatedAt: new Date() });
-}
-
-export async function loadMcpClientMeta(deps, { service }) {
-  try {
-    const row = await deps.dbq.getAppSecret(`mcp:${service}`);
-    if (!row?.enc) return null;
-    const pt = await decryptField(deps.keys, `mcp-client|${service}`, row.enc);
-    const data = JSON.parse(pt);
-    return data && typeof data === "object" ? data : null;
-  } catch (_) {
-    return null;
-  }
-}
-
 // Расшифровка access-токена БЕЗ refresh-логики (статусные проверки,
 // отзыв при отключении). Нет записи/ошибка расшифровки → null.
 export async function getAccessToken(deps, { tgId, service }) {
@@ -175,8 +154,9 @@ async function markNeedsReauth(deps, tgId, service) {
 }
 
 // Токены для задания телефону: { github?: accessToken, gmail?: accessToken }.
-// Подключенный сервис с истекающим access обновляется по refresh-токену;
-// invalid_grant → статус needs_reauth, сервис пропускается (ход не падает).
+// Подключенный сервис с истекающим access обновляется по refresh-токену
+// (креденшелы зарегистрированного приложения из deps.clientIds);
+// invalid_grant → статус needs_reauth, сервис пропускается.
 export async function mcpTokensForTask(deps, { tgId }) {
   const out = {};
   for (const service of ["github", "gmail"]) {
@@ -201,19 +181,18 @@ export async function mcpTokensForTask(deps, { tgId }) {
       out[service] = tokens.accessToken;
       continue;
     }
-    // Access истекает — обновляем по refresh-токену на token_endpoint AS
-    // (MCP Authorization: публичный клиент, без client_secret).
-    // Ошибка → needs_reauth, сервис пропускается.
+    // Access истекает — обновляем по refresh-токену. Ошибка → needs_reauth.
     try {
       const ids = deps.clientIds?.[service];
-      if (!ids?.clientId || !ids?.tokenEndpoint) {
+      if (!ids?.clientId || !ids?.clientSecret) {
         out[service] = tokens.accessToken;
         continue;
       }
-      const { refreshMcpTokens } = await import("./mcpAuth.js");
-      const fresh = await refreshMcpTokens(deps, ids.tokenEndpoint, {
+      const { refreshTokens } = await import("./oauth.js");
+      const fresh = await refreshTokens(deps, service, {
         refreshToken: tokens.refreshToken,
         clientId: ids.clientId,
+        clientSecret: ids.clientSecret,
       });
       await saveTokens(deps, {
         tgId,
@@ -240,5 +219,3 @@ export async function mcpTokensForTask(deps, { tgId }) {
   }
   return out;
 }
-
-export { deriveKeys, base64urlEncode, base64urlDecode };
