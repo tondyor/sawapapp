@@ -9,6 +9,7 @@ import {
   IconRefresh,
   IconPlusGlyph,
   IconSawapS,
+  LogoMark,
 } from "./icons.jsx";
 import { markdownToHtml } from "../lib/format.js";
 import { haptic } from "../lib/tg.js";
@@ -464,7 +465,7 @@ export default function Chat({
           <div className="empty">
             <div className="empty-center">
               <div className="empty-icon" style={{ "--accent": ACCENT }}>
-                <AgentIcon agentId="chat" color={ACCENT} size={92} idp="empty" />
+                <LogoMark size={92} />
               </div>
               <div className="empty-tagline">Просто спроси</div>
             </div>

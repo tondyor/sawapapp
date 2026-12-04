@@ -902,6 +902,8 @@ button {
 .effort-row {
   display: flex;
   gap: 5px;
+  /* Одинаковый отступ с промежутком между моделями в списке (4px). */
+  margin-top: 4px;
   flex-wrap: nowrap; /* уровни всегда в одну строку */
 }
 .effort-chip {
