@@ -214,37 +214,39 @@
 - [ ] **Step 1:** failing tests (`scripts/phone-mcp-test.mjs`, mock MCP-сервер на `node:http`, паттерн `scripts/phone-tools-test.mjs`): initialize+tools/list отдаёт список (JSON и SSE-варианты); mcpToolsForTask фильтрует по allowlist и ставит префиксы; execMcpTool шлёт Bearer-заголовок (mock проверяет), ответ flatten ≤12000; mock 500 → `ok:false` «mcp HTTP 500», ход не падает; elicitation/create в середине ответа → auto-accept и tool-результат доходит; redactSecrets прячет gho_/ya29. в логе; токен отсутствует в любых записях log-capture.
 - [ ] **Step 2:** `npm run test:mcp` → FAIL. **Step 3:** реализация (восстановление + адаптация). **Step 4:** `npm run test:mcp` PASS; `npm run test:phone` (51) и `npm run test:tools` (35) PASS. **Step 5:** Commit: `feat: телефон v14 — MCP-клиент Streamable HTTP (github/gmail), allowlist, redact` (без push — релиз в Task 10).
 
-### Task 10: Деплой, релиз телефона, живые пробники (совместно с владельцем)
+### Task 10: Деплой и релиз телефона (БЕЗ живых пробников — запрещены владельцем)
 
-**Files:** — (только деплой/проверки; правки allowlist по результатам пробников)
+**Files:** — (только деплой)
 
-- [ ] **Step 1:** Владелец добавляет в `.env` 5 ключей + создаёт GitHub App и Google-клиент (чек-лист из спеки §8, redirect = MINIAPP_URL, GitHub App «Any account», expire tokens ON) и присылает username бота → вписать в `src/lib/oauthCb.js BOT_USERNAME`.
-- [ ] **Step 2:** `npx esbuild`-парсинг изменённых файлов; `npm run deploy` → DEPLOY-OK; commit+push (push телефона = релиз v14); `gh run list --workflow phone-release.yml` → success.
-- [ ] **Step 3:** Живой пробник крипто в изоляте: oauthStart на проде (Mini App владельца) → если `crypto.subtle` недоступен, эндпоинт вернёт человеческую ошибку — тогда стоп и вопрос владельцу (pure-JS fallback — отдельное решение).
-- [ ] **Step 4:** Владелец подключает GitHub (OAuth → установка App на репозитории) и Gmail; проверить в UI: статусы, аккаунт, installed; живой ход с инструментами: «покажи мои репозитории» (github), «найди письмо от ...» (gmail) → tool-результаты приходят, `mcp_*` в логе телефона без токенов.
-- [ ] **Step 5:** Пробники по результатам: elicitation на send_message (если Google требует интерактива и auto-accept не проходит → переключить `MCP_SERVERS.gmail` на `/mcp/v1self` и доложить владельцу о потере отправки); сверить точные имена gmail-инструментов с allowlist.
-- [ ] **Step 6:** Финальные фикс-правки (если были) → деплой → push; проверка тестов всех четырёх (`test:server`, `test:web`, `test:tools`, `test:phone`).
+- [ ] **Step 1:** `npx esbuild`-парсинг изменённых серверных файлов; `npm run deploy` → DEPLOY-OK; commit+push (push телефона = релиз v14); `gh run list --workflow phone-release.yml` → success.
+- [ ] **Step 2:** Никаких живых OAuth-пробников и проверок с ключами владельца — владелец сам добавит ключи в `.env` и создаст GitHub App / Google-клиент; до тех пор UI честно показывает «сервис ещё не настроен». Living allowlist правок по живым ответам не делается.
 
-### Task 11: Раздел «MCP-сервисы» в настройках Mini App
+### Task 11: Сервисы в списке MCP — тумблеры и шестерёнка (правка владельца поверх спеки)
 
 **Files:**
-- Modify: `src/components/Chat.jsx` (попап «+» → MCP), `src/lib/api.js` (если функции ещё не легли в Task 8), `src/styles.css`
+- Modify: `src/components/Chat.jsx` (попап «+» → MCP), `src/App.jsx` (статусы), `tgcloud/endpoints/userTools.js` (ALLOWED += github/gmail), `tgcloud/lib/agent/chain.js` (учёт тумблера), `src/styles.css`
 
 **Interfaces:**
-- Consumes: `fetchMcpStatus`, `oauthStart`, `oauthDisconnect` (Task 8); контракты эндпоинтов Task 5.
-- Produces: в `.mcp-pop` после тумблеров инструментов — секция «Сервисы»: карточки GitHub и Gmail. Состояния карточки: не подключено (кнопка «Подключить» → `oauthStart(service)` → `tg.openLink(url)`; без openLink fallback `window.open`), подключено (аккаунт + кнопка «Отключить» → confirm внутри карточки → `oauthDisconnect`), `needs_reauth` (строка «Требует переподключения» + кнопка «Подключить»), github `installed === false` (строка «Выберите репозитории» → `tg.openLink(installUrl)`). `configured: false` → нейтральная строка «Сервисы появятся после настройки» (без технических деталей). Токены и части URL-строк в UI не показываются. Данные статуса — при каждом открытии попапа (`fetchMcpStatus`), ошибки сети → тихое «статус недоступен».
+- Список MCP получает две новые строки: **GitHub** и **Gmail** — в том же стиле, что web_search/open_url. Каждая строка: имя + тумблер; после успешного подключения рядом с тумблером появляется иконка шестерёнки.
+- Тумблер ON у неподключенного сервиса: оптимистично включается → сразу `oauthStart(service)` → `tg.openLink(url)`; пользователь отменил/окно не доведено → тумблер возвращается OFF (флаг «подключение в процессе» + сверка по mcpStatus при возврате).
+- Тумблер OFF у подключенного: сервис остаётся подключенным (токены в БД), но задание телефону `mcp`-токен не получает (выключен = агент не использует).
+- Шестерёнка: открывает подменю настройки — аккаунт, статус, для GitHub `installed === false` → «Выбрать репозитории» (`tg.openLink(installUrl)`), «Отключить» (с подтверждением в самой панели).
+- Состояние тумблеров сервисов хранится в `users.tools` (расширение ALLOWED: `github`, `gmail` boolean; дефолт false). chain.js: `task.mcp` формируется из сервисов, где (connected) AND (prefs[service] !== false).
+- `configured: false` (ключи не добавлены) → тумблер ON показывает «Сервис ещё не настроен» и возвращается OFF.
 
-- [ ] **Step 1:** Разметка карточек + состояния + haptic на действиях; стили в духе `.mcp-*` (тёмные карточки, зелёный акцент `#0a7d43` только на основных действиях).
-- [ ] **Step 2:** `npm run build` → OK; визуальная проверка во встроенном браузере (вне Telegram сохранения тихо деградируют — ожидаемо).
-- [ ] **Step 3:** Commit: `feat: раздел MCP-сервисов (подключение/статус/отключение GitHub и Gmail)`.
+- [ ] **Step 1:** userTools ALLOWED += github/gmail; chain.js фильтр.
+- [ ] **Step 2:** UI строк + тумблеров + шестерёнки + подменю настройки; api.js-функции из Task 8.
+- [ ] **Step 3:** `npm run build` → OK; визуальная проверка во встроенном браузере.
+- [ ] **Step 4:** Commit: `feat: GitHub/Gmail в списке MCP — тумблеры, окно подключения, шестерёнка`.
 
 ### Task 12: Раздел «Скиллы» — пустой (UI)
 
 **Files:**
 - Modify: `src/components/Chat.jsx` (попап MCP), `src/styles.css`
 
-- [ ] **Step 1:** Под секцией сервисов в MCP-попапе — секция «Скиллы» с пустым состоянием: заголовок + строка «Скоро здесь появятся навыки для агентов» (без тумблеров и данных).
+- [ ] **Step 1:** Под списком MCP — секция «Скиллы» с пустым состоянием: заголовок + строка «Скоро здесь появятся навыки для агентов» (без тумблеров и данных).
 - [ ] **Step 2:** `npm run build` → OK; визуальная проверка во встроенном браузере.
 - [ ] **Step 3:** Commit: `feat: пустой раздел «Скиллы» в настройках MCP`.
 
 > Порядок 10–12 взаимозаменяем; 11–12 можно выпустить вместе с 8–9 до ключей владельца.
+
