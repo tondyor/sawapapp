@@ -632,6 +632,8 @@ export async function keenableSearch(
   maxResults = 5,
   { signal, timeoutMs = 25000 } = {},
 ) {
+  const q = String(query ?? "").trim();
+  if (!q) return keenableResult(false, "empty search query");
   const ts = timeoutSignal(signal, timeoutMs);
   try {
     const n = Math.floor(Number(maxResults));
@@ -645,14 +647,23 @@ export async function keenableSearch(
         "X-Keenable-Title": KEENABLE_TITLE,
       },
       body: JSON.stringify({
-        query: String(query ?? "").slice(0, 500),
+        query: q.slice(0, 500),
         max_results: maxResultsClamped,
       }),
       signal: ts.signal,
     });
-    if (!res.ok) return keenableResult(false, `keenable HTTP ${res.status}`);
+    if (!res.ok) {
+      log("keenable search failed: HTTP", res.status);
+      return keenableResult(false, `keenable HTTP ${res.status}`);
+    }
     const j = await res.json().catch(() => null);
-    const results = Array.isArray(j?.results) ? j.results : [];
+    if (!j) {
+      // HTTP 200 без JSON — перехватывающая страница/портал: это сбой, а не
+      // «ничего не найдено».
+      log("keenable search failed: invalid JSON (HTTP 200, не-JSON тело)");
+      return keenableResult(false, "keenable returned invalid JSON");
+    }
+    const results = Array.isArray(j.results) ? j.results : [];
     if (!results.length)
       return keenableResult(true, "no search results for this query");
     const lines = results.map((r, i) => {
@@ -664,10 +675,9 @@ export async function keenableSearch(
     });
     return keenableResult(true, lines.join("\n"));
   } catch (e) {
-    return keenableResult(
-      false,
-      `keenable search failed: ${String(e?.message ?? e).slice(0, 200)}`,
-    );
+    const m = String(e?.message ?? e).slice(0, 200);
+    log("keenable search failed:", m);
+    return keenableResult(false, `keenable search failed: ${m}`);
   } finally {
     ts.clear();
   }
@@ -687,18 +697,24 @@ export async function keenableFetch(url, { signal, timeoutMs = 25000 } = {}) {
         signal: ts.signal,
       },
     );
-    if (!res.ok) return keenableResult(false, `keenable HTTP ${res.status}`);
+    if (!res.ok) {
+      log("keenable fetch failed: HTTP", res.status);
+      return keenableResult(false, `keenable HTTP ${res.status}`);
+    }
     const j = await res.json().catch(() => null);
+    if (!j) {
+      log("keenable fetch failed: invalid JSON (HTTP 200, не-JSON тело)");
+      return keenableResult(false, "keenable returned invalid JSON");
+    }
     const content = String(j?.content ?? "");
     if (!content.trim())
       return keenableResult(false, "page has no extractable text content");
     const title = String(j?.title ?? "").trim();
     return keenableResult(true, title ? `# ${title}\n\n${content}` : content);
   } catch (e) {
-    return keenableResult(
-      false,
-      `keenable fetch failed: ${String(e?.message ?? e).slice(0, 200)}`,
-    );
+    const m = String(e?.message ?? e).slice(0, 200);
+    log("keenable fetch failed:", m);
+    return keenableResult(false, `keenable fetch failed: ${m}`);
   } finally {
     ts.clear();
   }

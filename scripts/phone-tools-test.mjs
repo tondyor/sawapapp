@@ -3,6 +3,9 @@
 // Запуск: npm run test:tools
 // Динамический импорт агента ПОСЛЕ env-заглушек.
 process.env.SAWAP_NVIDIA_BASE = "http://127.0.0.1:1";
+// Страховка: если тест забудет setKeenableBase, запрос уйдёт в мёртвый адрес,
+// а не в реальный api.keenable.ai.
+process.env.SAWAP_KEENABLE_BASE = "http://127.0.0.1:1";
 
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -59,6 +62,8 @@ async function startKeenableMock({
       snippet: "snippet two",
     },
   ],
+  searchRaw = "",
+  fetchRaw = "",
   fetchTitle = "",
   fetchContent = "page content",
   fetchTruncated = false,
@@ -78,6 +83,11 @@ async function startKeenableMock({
     };
     if (req.method === "POST" && u.pathname === "/v1/search/public") {
       if (searchDelayMs) await new Promise((r) => setTimeout(r, searchDelayMs));
+      if (searchRaw) {
+        res.writeHead(200, { "Content-Type": "text/html" });
+        res.end(searchRaw);
+        return;
+      }
       if (searchStatus) {
         respond(searchStatus, { error: "boom" });
         return;
@@ -87,6 +97,11 @@ async function startKeenableMock({
     }
     if (req.method === "GET" && u.pathname === "/v1/fetch/public") {
       if (fetchDelayMs) await new Promise((r) => setTimeout(r, fetchDelayMs));
+      if (fetchRaw) {
+        res.writeHead(200, { "Content-Type": "text/html" });
+        res.end(fetchRaw);
+        return;
+      }
       if (fetchStatus) {
         respond(fetchStatus, { error: "boom" });
         return;
@@ -265,6 +280,52 @@ test("keenableSearch: таймаут → ok:false (не бросает)", async 
   setKeenableBase(k);
   const r = await keenableSearch("q", 5, { timeoutMs: 60 });
   assert.equal(r.ok, false);
+  k.close();
+});
+
+test("keenableSearch: HTTP 200 не-JSON (captive portal) → ok:false invalid JSON", async () => {
+  const k = await startKeenableMock({ searchRaw: "<html>portal</html>" });
+  setKeenableBase(k);
+  const r = await keenableSearch("q", 5);
+  assert.equal(r.ok, false);
+  assert.ok(/invalid JSON/i.test(r.text), r.text);
+  k.close();
+});
+
+test("keenableFetch: HTTP 200 не-JSON → ok:false invalid JSON", async () => {
+  const k = await startKeenableMock({ fetchRaw: "<html>portal</html>" });
+  setKeenableBase(k);
+  const r = await keenableFetch("https://example.com/");
+  assert.equal(r.ok, false);
+  assert.ok(/invalid JSON/i.test(r.text), r.text);
+  k.close();
+});
+
+test("keenableSearch: пустой/пробельный query → ok:false без сетевого запроса", async () => {
+  const k = await startKeenableMock();
+  setKeenableBase(k);
+  const r1 = await keenableSearch("", 5);
+  const r2 = await keenableSearch("   ", 5);
+  assert.equal(r1.ok, false);
+  assert.equal(r2.ok, false);
+  assert.equal(k.requests.length, 0);
+  k.close();
+});
+
+test("keenableSearch/keenableFetch: сбои пишутся в лог агента", async () => {
+  const k = await startKeenableMock({ searchStatus: 500, fetchStatus: 500 });
+  setKeenableBase(k);
+  const lines = [];
+  const orig = console.log;
+  console.log = (...a) => lines.push(a.map(String).join(" "));
+  try {
+    await keenableSearch("q", 5);
+    await keenableFetch("https://example.com/");
+  } finally {
+    console.log = orig;
+  }
+  assert.ok(lines.some((l) => l.includes("keenable search failed")), lines.join("\n"));
+  assert.ok(lines.some((l) => l.includes("keenable fetch failed")), lines.join("\n"));
   k.close();
 });
 
