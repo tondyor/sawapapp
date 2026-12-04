@@ -1,0 +1,120 @@
+// Мост OAuth-колбэка (два режима, см. lib/oauthCb.js):
+//  - browser: провайдер вернул ?code&state в обычный браузер (initData нет) —
+//    мгновенный перепрыг на t.me/<bot>?startapp=... ; Telegram запустит Mini App.
+//  - telegram: Mini App запущен по start_param=cb_... — вызываем
+//    initData-защищённый oauthCallback и показываем результат.
+import React, { useEffect, useState } from "react";
+import { haptic } from "../lib/tg.js";
+import {
+  buildTmeUrl,
+  buildBridgePayload,
+  parseBridgePayload,
+  BOT_USERNAME,
+} from "../lib/oauthCb.js";
+import { oauthCallback } from "../lib/api.js";
+
+const SERVICE_TITLES = { github: "GitHub", gmail: "Gmail" };
+
+function resultView(res) {
+  if (!res) return { text: "Завершаем авторизацию…" };
+  if (res.ok) {
+    const svc = SERVICE_TITLES[res.service] ?? "Сервис";
+    return {
+      ok: true,
+      text: res.accountLabel
+        ? `${svc} подключён — ${res.accountLabel}`
+        : `${svc} подключён`,
+    };
+  }
+  const errors = {
+    invalid_state: "Ссылка устарела. Подключите сервис заново в настройках.",
+    not_configured: "Сервис ещё не настроен.",
+    exchange_failed: "Не удалось завершить подключение. Попробуйте ещё раз.",
+    network: "Нет связи с сервером. Проверьте соединение и попробуйте ещё раз.",
+    bad_payload: "Некорректная ссылка авторизации.",
+    not_set_up: "Сервис ещё не настроен.",
+  };
+  return { text: errors[res.error] ?? "Что-то пошло не так. Попробуйте ещё раз." };
+}
+
+export default function OauthBridge({ bridge }) {
+  const [result, setResult] = useState(null);
+  const [tmeUrl, setTmeUrl] = useState(null);
+
+  // Режим browser: строим t.me-ссылку и сразу прыгаем (с фолбэк-кнопкой).
+  useEffect(() => {
+    if (bridge.mode !== "browser") return;
+    if (BOT_USERNAME === "SET_BY_OWNER") {
+      setResult({ error: "not_set_up" });
+      return;
+    }
+    let url;
+    try {
+      url = buildTmeUrl(buildBridgePayload(bridge.state, bridge.code));
+    } catch (_) {
+      setResult({ error: "bad_payload" });
+      return;
+    }
+    setTmeUrl(url);
+    const t = setTimeout(() => {
+      try {
+        window.location.replace(url);
+      } catch (_) {}
+    }, 400);
+    return () => clearTimeout(t);
+  }, [bridge]);
+
+  // Режим telegram: Mini App открыли по startapp=cb_... — финализируем.
+  useEffect(() => {
+    if (bridge.mode !== "telegram") return;
+    const parsed = parseBridgePayload(bridge.startParam);
+    if (!parsed) {
+      setResult({ error: "bad_payload" });
+      return;
+    }
+    oauthCallback({ payload: bridge.startParam.slice(3) })
+      .then((r) =>
+        setResult(
+          r?.ok
+            ? { ok: true, service: r.service, accountLabel: r.accountLabel }
+            : { error: r?.error ?? "network" },
+        ),
+      )
+      .catch(() => setResult({ error: "network" }));
+  }, [bridge]);
+
+  const view = resultView(result);
+  const backToApp = () => {
+    haptic();
+    try {
+      window.location.replace("/");
+    } catch (_) {}
+  };
+
+  return (
+    <div className="oauth-bridge">
+      <div className="oauth-bridge-card">
+        <div className="oauth-bridge-title">
+          {view.ok ? "Готово" : "SAWAP"}
+        </div>
+        <div className="oauth-bridge-text">{view.text}</div>
+        {bridge.mode === "browser" && tmeUrl && (
+          <button
+            className="oauth-bridge-btn"
+            onClick={() => {
+              haptic();
+              window.location.replace(tmeUrl);
+            }}
+          >
+            Открыть SAWAP в Telegram
+          </button>
+        )}
+        {bridge.mode === "telegram" && (
+          <button className="oauth-bridge-btn" onClick={backToApp}>
+            Открыть SAWAP
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}

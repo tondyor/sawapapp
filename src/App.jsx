@@ -2,7 +2,12 @@ import React, { useEffect, useState, useRef, useCallback } from "react";
 import { IconPlus, Background } from "./components/icons.jsx";
 import Chat from "./components/Chat.jsx";
 import Intro from "./components/Intro.jsx";
+import OauthBridge from "./components/OauthBridge.jsx";
 import { initTelegram, haptic } from "./lib/tg.js";
+import {
+  parseCallbackParams,
+  parseBridgePayload,
+} from "./lib/oauthCb.js";
 import {
   fetchHistory,
   fetchConversations,
@@ -75,9 +80,26 @@ export default function App() {
   // финалы несколько минут (защита от потерянного ответа), повторная
   // обработка должна быть бесплатной.
   const finalizedTurns = useRef(new Set());
+  // Режим моста OAuth-колбэка: провайдер вернул ?code&state в обычный браузер
+  // (browser) либо Mini App запущен по start_param=cb_... (telegram).
+  const [bridge, setBridge] = useState(null);
 
   useEffect(() => {
     initTelegram();
+    // Мост OAuth: провайдер прислал код на адрес Mini App. В browser-режиме
+    // initData нет (обычный браузер) — чат не инициализируем вовсе.
+    const cb = parseCallbackParams(window.location?.search ?? "");
+    if (cb) {
+      setBridge({ mode: "browser", ...cb });
+      return;
+    }
+    const sp = String(
+      window.Telegram?.WebApp?.initDataUnsafe?.start_param ?? "",
+    );
+    if (sp.startsWith("cb_") && parseBridgePayload(sp)) {
+      setBridge({ mode: "telegram", startParam: sp });
+      return;
+    }
     // Стартовое состояние: заставка нового чата; последний чат сам не
     // открываем, новый диалог создаётся только первым сообщением.
     setConversationId(null);
@@ -499,6 +521,8 @@ export default function App() {
   );
 
   const openTurn = turnMap[conversationId ?? "new"] ?? null;
+  // Мост OAuth-колбэка: только экран моста, чат не инициализируется.
+  if (bridge) return <OauthBridge bridge={bridge} />;
   return (
     <div className="app" style={{ "--accent": "#7C8CF8" }}>
       <Background />

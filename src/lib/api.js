@@ -69,6 +69,24 @@ export async function saveUserTools(tools) {
   return callEndpoint("userTools", { tools });
 }
 
+// === MCP-сервисы (GitHub, Gmail): статусы и OAuth-подключение ===
+// Токены через эти вызовы не ходят — только статусы и метки аккаунтов.
+export async function fetchMcpStatus() {
+  return callEndpoint("mcpStatus", {});
+}
+
+export async function oauthStart(service) {
+  return callEndpoint("oauthStart", { service }, { timeoutMs: 45e3 });
+}
+
+export async function oauthCallback(payload) {
+  return callEndpoint("oauthCallback", { payload }, { timeoutMs: 45e3 });
+}
+
+export async function oauthDisconnect(service) {
+  return callEndpoint("oauthDisconnect", { service });
+}
+
 export function errorText(err) {
   if (!err) return "Что-то пошло не так. Попробуйте ещё раз.";
   if (err.type === "UNAUTHORIZED")
