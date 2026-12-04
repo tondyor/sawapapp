@@ -5,6 +5,13 @@ process.env.SAWAP_NVIDIA_BASE = "http://127.0.0.1:1";
 
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+// HOME изолируем ДО импорта агента: реальный ~/.sawap/config.json на машине
+// разработчика не должен ни читаться тестами, ни направлять их во внешнюю сеть.
+process.env.HOME = mkdtempSync(path.join(tmpdir(), "sawap-mcp-test-"));
 
 const agent = await import("../phone/agent.mjs");
 const {
@@ -145,7 +152,16 @@ test("jsonRpcRequest / extractSessionId", () => {
 // Все созданные серверы закрываются в конце прогона: упавший тест не должен
 // оставлять слушающий сервер (он держит event loop и процесс не завершается).
 const mockServers = [];
-async function startMcpMock({ tools = [], callText = "RESULT", dropSession = false, callDelayMs = 0 } = {}) {
+async function startMcpMock({
+  tools = [],
+  callText = "RESULT",
+  dropSession = false,
+  callDelayMs = 0,
+  failInit = false,
+  initError = false,
+  listError = false,
+  protocolVersion = "2025-06-18",
+} = {}) {
   let sessionSeq = 0;
   let validSession = "";
   const srv = createServer(async (req, res) => {
@@ -156,12 +172,25 @@ async function startMcpMock({ tools = [], callText = "RESULT", dropSession = fal
       body = JSON.parse(raw || "{}");
     } catch (_) {}
     const method = body.method ?? "";
+    srv.requests.push({ method, headers: req.headers, body });
     const session = String(req.headers["mcp-session-id"] ?? "");
     const respond = (status, payload, headers = {}) => {
       res.writeHead(status, { "Content-Type": "application/json", ...headers });
       res.end(payload === undefined ? undefined : JSON.stringify(payload));
     };
     if (method === "initialize") {
+      if (failInit) {
+        respond(500, { error: "boom" });
+        return;
+      }
+      if (initError) {
+        respond(200, {
+          jsonrpc: "2.0",
+          id: body.id,
+          error: { code: -32000, message: "nope" },
+        });
+        return;
+      }
       sessionSeq += 1;
       validSession = "s" + sessionSeq;
       respond(
@@ -170,7 +199,7 @@ async function startMcpMock({ tools = [], callText = "RESULT", dropSession = fal
           jsonrpc: "2.0",
           id: body.id,
           result: {
-            protocolVersion: "2025-06-18",
+            protocolVersion,
             capabilities: { tools: {} },
             serverInfo: { name: "mock", version: "1" },
           },
@@ -186,6 +215,14 @@ async function startMcpMock({ tools = [], callText = "RESULT", dropSession = fal
     if (method === "tools/list") {
       if (dropSession && session !== validSession) {
         respond(404, { error: "no session" });
+        return;
+      }
+      if (listError) {
+        respond(200, {
+          jsonrpc: "2.0",
+          id: body.id,
+          error: { code: -32000, message: "list nope" },
+        });
         return;
       }
       respond(200, { jsonrpc: "2.0", id: body.id, result: { tools } });
@@ -218,6 +255,7 @@ async function startMcpMock({ tools = [], callText = "RESULT", dropSession = fal
     respond(400, { error: "bad method" });
   });
   srv.toolCalls = [];
+  srv.requests = [];
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
   mockServers.push(srv);
   return srv;
@@ -400,7 +438,7 @@ test("extractDeltas: toolCalls пробрасываются, пустые — []
 
 test("wrapToolResult / MCP_OPENAI_TOOLS схемы", () => {
   const s = JSON.parse(wrapToolResult(true, "tavily", "text"));
-  assert.deepEqual(s, { ok: true, source: "tavily", text: "text" });
+  assert.deepEqual(s, { ok: true, source: "tavily", text: "text", untrusted: true });
   assert.equal(MCP_OPENAI_TOOLS.length, 2);
   assert.equal(MCP_OPENAI_TOOLS[0].function.name, "web_search");
   assert.deepEqual(MCP_OPENAI_TOOLS[0].function.parameters.required, ["query"]);
@@ -461,6 +499,9 @@ function captureIngests() {
   return ingests;
 }
 const seedBinding = (mcpSrv) => {
+  // Кэш и конфиг должны совпадать: getMcpBinding фильтрует по актуальному
+  // конфигу (readMcpServers), поэтому env тоже указываем на mock.
+  process.env.SAWAP_MCP_SERVERS = JSON.stringify([{ name: "a", url: mockUrl(mcpSrv) }]);
   mcpCache.clear();
   mcpCache.set("a", {
     server: { name: "a", url: mockUrl(mcpSrv) },
@@ -606,6 +647,157 @@ test("runTask: битый JSON аргументов → tool-результат 
   assert.equal(JSON.parse(toolMsg.content).ok, false);
   assert.equal(ingests.filter((p) => p.done)[0].result.content, "final");
   mcp.close();
+});
+
+// === Fix-pass по финальному ревью: лимиты, финальный раунд, инвалидация
+// конфига, single-flight прогрев, валидация handshake, маркер untrusted ===
+
+test("fix: tool-результат >12000 символов урезается до 12000 + маркер", async () => {
+  const mcp = await startMcpMock({
+    tools: [{ name: "tavily-search" }],
+    callText: "X".repeat(20000),
+  });
+  seedBinding(mcp);
+  const nv = await startNvidiaMock([
+    {
+      chunks: [
+        dToolStart(0, "c1", "web_search", '{"query":"x"}'),
+        dFinish("tool_calls"),
+      ],
+    },
+    { chunks: [dContent("final"), dFinish("stop")] },
+  ]);
+  process.env.SAWAP_NVIDIA_BASE = nv.url;
+  captureIngests();
+  await runTask(chatTask("t-cap"));
+  const toolMsg = nv.requests[1].messages.find((m) => m.role === "tool");
+  const parsed = JSON.parse(toolMsg.content);
+  assert.ok(parsed.text.length <= 12000 + 12, "text " + parsed.text.length);
+  assert.ok(parsed.text.endsWith("[…усечено]"));
+  mcp.close();
+});
+
+test("fix: бюджет 40000 на ход + пятый раунд без tools с явным указанием", async () => {
+  const mcp = await startMcpMock({
+    tools: [{ name: "tavily-search" }],
+    callText: "X".repeat(20000),
+  });
+  seedBinding(mcp);
+  const toolRound = (id) => ({
+    chunks: [
+      dToolStart(0, id, "web_search", '{"query":"x"}'),
+      dFinish("tool_calls"),
+    ],
+  });
+  const nv = await startNvidiaMock([
+    toolRound("c1"),
+    toolRound("c2"),
+    toolRound("c3"),
+    toolRound("c4"),
+    { chunks: [dContent("final"), dFinish("stop")] },
+  ]);
+  process.env.SAWAP_NVIDIA_BASE = nv.url;
+  const ingests = captureIngests();
+  await runTask(chatTask("t-budget"));
+  assert.equal(nv.requests.length, 5);
+  // четыре tool-результата: 12000 × 3 + 4000 (остаток бюджета) + маркеры
+  const texts = [1, 2, 3, 4].map((r) => {
+    const m = nv.requests[r].messages.filter((x) => x.role === "tool").pop();
+    return JSON.parse(m.content).text;
+  });
+  assert.equal(texts[0].length, 12000 + 12);
+  assert.equal(texts[1].length, 12000 + 12);
+  assert.equal(texts[2].length, 12000 + 12);
+  assert.ok(texts[3].length <= 4000 + 12, "4th " + texts[3].length);
+  // пятый раунд: без tools, с явным указанием ответить по готовым данным
+  assert.equal(nv.requests[4].tools, undefined);
+  assert.ok(
+    nv.requests[4].messages.some(
+      (m) => m.role === "user" && /tool results already received/.test(m.content),
+    ),
+  );
+  assert.equal(ingests.filter((p) => p.done)[0].result.content, "final");
+  mcp.close();
+});
+
+test("fix: удалённый/отключённый сервер выпадает из биндинга и кэша", async () => {
+  const a = await startMcpMock({ tools: [{ name: "tavily-search" }] });
+  const b = await startMcpMock({ tools: [{ name: "web_fetch_exa" }] });
+  process.env.SAWAP_MCP_SERVERS = JSON.stringify([
+    { name: "a", url: mockUrl(a) },
+    { name: "b", url: mockUrl(b) },
+  ]);
+  mcpCache.clear();
+  await refreshMcpCache();
+  assert.ok(getMcpBinding().extract);
+  // удаляем b из конфига: биндинг обязан потерять extract сразу
+  process.env.SAWAP_MCP_SERVERS = JSON.stringify([{ name: "a", url: mockUrl(a) }]);
+  assert.equal(getMcpBinding().extract, null);
+  await refreshMcpCache();
+  assert.equal(mcpCache.has("b"), false);
+  a.close();
+  b.close();
+});
+
+test("fix: warmUpMcp — single-flight, один initialize на два вызова", async () => {
+  const a = await startMcpMock({ tools: [{ name: "tavily-search" }] });
+  process.env.SAWAP_MCP_SERVERS = JSON.stringify([{ name: "a", url: mockUrl(a) }]);
+  mcpCache.clear();
+  const p1 = warmUpMcp();
+  const p2 = warmUpMcp();
+  await Promise.all([p1, p2]);
+  await sleep(300); // дожидаемся фоновых запросов (warmUpMcp — fire-and-forget)
+  const inits = a.requests.filter((r) => r.method === "initialize");
+  assert.equal(inits.length, 1);
+  a.close();
+});
+
+test("fix: warmUpMcp — cooldown после неудачи, повтор без новых запросов", async () => {
+  const a = await startMcpMock({ failInit: true });
+  process.env.SAWAP_MCP_SERVERS = JSON.stringify([{ name: "a", url: mockUrl(a) }]);
+  mcpCache.clear();
+  await warmUpMcp();
+  await sleep(300); // первая серия handshake завершилась неудачей
+  const before = a.requests.length;
+  await warmUpMcp(); // cooldown: не должен дёргать сервер снова
+  await sleep(300);
+  assert.equal(a.requests.length, before);
+  a.close();
+});
+
+test("fix: JSON-RPC error на initialize → сервер не готов", async () => {
+  const a = await startMcpMock({ initError: true });
+  process.env.SAWAP_MCP_SERVERS = JSON.stringify([{ name: "a", url: mockUrl(a) }]);
+  mcpCache.clear();
+  await refreshMcpCache();
+  assert.equal(mcpCache.get("a").ok, false);
+  assert.equal(getMcpBinding(), null);
+  a.close();
+});
+
+test("fix: JSON-RPC error на tools/list → сервер не готов", async () => {
+  const a = await startMcpMock({ listError: true });
+  process.env.SAWAP_MCP_SERVERS = JSON.stringify([{ name: "a", url: mockUrl(a) }]);
+  mcpCache.clear();
+  await refreshMcpCache();
+  assert.equal(mcpCache.get("a").ok, false);
+  a.close();
+});
+
+test("fix: согласованная версия протокола уходит заголовком на tools/call", async () => {
+  const a = await startMcpMock({
+    tools: [{ name: "tavily-search" }],
+    protocolVersion: "2025-03-26",
+  });
+  process.env.SAWAP_MCP_SERVERS = JSON.stringify([{ name: "a", url: mockUrl(a) }]);
+  mcpCache.clear();
+  await refreshMcpCache();
+  const entry = getMcpBinding().search;
+  const r = await mcpCallTool(entry, { query: "q" });
+  assert.equal(r.ok, true);
+  const call = a.requests.find((r) => r.method === "tools/call");
+  assert.equal(call.headers["mcp-protocol-version"], "2025-03-26");
+  a.close();
 });
 
 let failed = 0;

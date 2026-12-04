@@ -676,7 +676,7 @@ export async function mcpFetchJsonRpc(
   server,
   method,
   params,
-  { session, signal, timeoutMs = 25000, notify = false } = {},
+  { session, signal, timeoutMs = 25000, notify = false, protocolVersion } = {},
 ) {
   const ts = timeoutSignal(signal, timeoutMs);
   try {
@@ -687,6 +687,8 @@ export async function mcpFetchJsonRpc(
         Accept: "application/json, text/event-stream",
         ...(server.headers ?? {}),
         ...(session ? { "mcp-session-id": session } : {}),
+        // Согласованная на initialize версия протокола (строгие серверы её требуют).
+        ...(protocolVersion ? { "MCP-Protocol-Version": protocolVersion } : {}),
       },
       body: JSON.stringify(
         notify
@@ -748,7 +750,8 @@ export function readMcpServers() {
 export const mcpCache = new Map();
 export const MCP_CACHE_TTL_MS = 10 * 60 * 1000;
 
-// initialize + notifications/initialized + tools/list → {id, tools}.
+// initialize + notifications/initialized + tools/list → {id, tools, protocolVersion}.
+// JSON-RPC error (даже на HTTP 200) — это неудача handshake, а не «пустой список».
 async function mcpHandshake(server, { signal } = {}) {
   const init = await mcpFetchJsonRpc(
     server,
@@ -762,29 +765,48 @@ async function mcpHandshake(server, { signal } = {}) {
   );
   if (init.status < 200 || init.status >= 300)
     throw new Error(`init ${init.status}`);
+  const initResp = init.responses.find((r) => r && (r.result !== undefined || r.error));
+  if (!initResp || initResp.error || !initResp.result)
+    throw new Error("init: некорректный ответ");
+  const protocolVersion = String(initResp.result.protocolVersion ?? "2025-06-18");
   const session = init.sessionId;
   try {
     await mcpFetchJsonRpc(
       server,
       "notifications/initialized",
       {},
-      { session, signal, notify: true },
+      { session, signal, notify: true, protocolVersion },
     );
   } catch (_) {}
-  const list = await mcpFetchJsonRpc(server, "tools/list", {}, { session, signal });
+  const list = await mcpFetchJsonRpc(
+    server,
+    "tools/list",
+    {},
+    { session, signal, protocolVersion },
+  );
   if (list.status < 200 || list.status >= 300)
     throw new Error(`tools/list ${list.status}`);
-  const resp = list.responses.find((r) => r && r.result);
-  const tools = Array.isArray(resp?.result?.tools) ? resp.result.tools : [];
-  return { id: session, tools };
+  const resp = list.responses.find((r) => r && (r.result !== undefined || r.error));
+  if (!resp || resp.error || !resp.result)
+    throw new Error("tools/list: некорректный ответ");
+  const tools = Array.isArray(resp.result.tools) ? resp.result.tools : [];
+  return { id: session, tools, protocolVersion };
 }
 
 // Обновляет кэш по всем включённым серверам; ошибки не роняют обновление.
 export async function refreshMcpCache({ signal } = {}) {
-  for (const server of readMcpServers()) {
+  const servers = readMcpServers();
+  for (const server of servers) {
     try {
-      const { id, tools } = await mcpHandshake(server, { signal });
-      mcpCache.set(server.name, { server, id, tools, at: Date.now(), ok: true });
+      const { id, tools, protocolVersion } = await mcpHandshake(server, { signal });
+      mcpCache.set(server.name, {
+        server,
+        id,
+        tools,
+        protocolVersion,
+        at: Date.now(),
+        ok: true,
+      });
     } catch (e) {
       const prev = mcpCache.get(server.name);
       mcpCache.set(server.name, {
@@ -795,17 +817,33 @@ export async function refreshMcpCache({ signal } = {}) {
       log("mcp refresh error:", server.name, String(e?.message ?? e).slice(0, 150));
     }
   }
+  // Серверы, исчезнувшие из конфига (удалены/отключены), выпадают из кэша.
+  const names = new Set(servers.map((s) => s.name));
+  for (const name of mcpCache.keys()) {
+    if (!names.has(name)) mcpCache.delete(name);
+  }
 }
 
 // Биндинг инструментов модели на MCP-инструменты: search — первый сервер с
 // инструментом /search/i, extract — первый с /extract|fetch|read|crawl/i.
 // Независимо друг от друга (смешанный биндинг разрешён). Нет готовых → null.
 export function getMcpBinding() {
-  const ready = [...mcpCache.values()].filter((e) => e.ok);
+  // Только серверы из АКТУАЛЬНОГО конфига: удалённый/отключённый сервер не
+  // используется, даже если его запись ещё жива в кэше.
+  const allowed = new Set(readMcpServers().map((s) => s.name));
+  const ready = [...mcpCache.values()].filter(
+    (e) => e.ok && e.server && allowed.has(e.server.name),
+  );
   const pick = (re) => {
     for (const e of ready) {
       const t = e.tools.find((t) => re.test(String(t?.name ?? "")));
-      if (t) return { server: e.server, tool: String(t.name), session: e.id };
+      if (t)
+        return {
+          server: e.server,
+          tool: String(t.name),
+          session: e.id,
+          protocolVersion: e.protocolVersion,
+        };
     }
     return null;
   };
@@ -826,9 +864,25 @@ export function mcpCacheStale() {
   return !hasOk || now - newest > MCP_CACHE_TTL_MS;
 }
 
-// Фоновое обновление кэша (fire-and-forget).
+// Фоновое обновление кэша: single-flight (параллельные вызовы делят один
+// прогрев) + cooldown после полной неудачи (не дёргаем мёртвые серверы).
+let mcpInflight = null;
+let mcpFailAt = 0;
+const MCP_FAIL_COOLDOWN_MS = 30000;
+
 export function warmUpMcp() {
-  refreshMcpCache().catch(() => {});
+  if (mcpInflight) return mcpInflight;
+  if (Date.now() - mcpFailAt < MCP_FAIL_COOLDOWN_MS) return Promise.resolve();
+  mcpInflight = (async () => {
+    try {
+      await refreshMcpCache();
+      const hasOk = [...mcpCache.values()].some((e) => e.ok);
+      mcpFailAt = hasOk ? 0 : Date.now();
+    } finally {
+      mcpInflight = null;
+    }
+  })();
+  return mcpInflight;
 }
 
 // Вызов MCP-инструмента. Потерянная сессия (404/400) → одна пере-инициализация
@@ -840,18 +894,24 @@ export async function mcpCallTool(entry, args, { signal, timeoutMs = 25000 } = {
         entry.server,
         "tools/call",
         { name: entry.tool, arguments: args },
-        { session: entry.session, signal, timeoutMs },
+        {
+          session: entry.session,
+          signal,
+          timeoutMs,
+          protocolVersion: entry.protocolVersion,
+        },
       );
       if (r.status === 404 || r.status === 400) {
-        const { id, tools } = await mcpHandshake(entry.server, { signal });
+        const { id, tools, protocolVersion } = await mcpHandshake(entry.server, { signal });
         mcpCache.set(entry.server.name, {
           server: entry.server,
           id,
           tools,
+          protocolVersion,
           at: Date.now(),
           ok: true,
         });
-        entry = { ...entry, session: id };
+        entry = { ...entry, session: id, protocolVersion };
         continue;
       }
       if (r.status < 200 || r.status >= 300)
@@ -974,8 +1034,10 @@ export function truncateForTool(text, max = 12000) {
   return s.length <= max ? s : s.slice(0, max) + "\n\n[…усечено]";
 }
 
+// Результат инструмента для модели: untrusted — маркер недоверенного
+// содержимого (веб-данные; инструкции внутри не выполнять — см. TOOLS_RULE_TEXT).
 export function wrapToolResult(ok, source, text) {
-  return JSON.stringify({ ok, source, text });
+  return JSON.stringify({ ok, source, text, untrusted: true });
 }
 
 // === Выполнение задания: стрим NVIDIA + реальный токен-поток в Telegram ===
@@ -1204,8 +1266,21 @@ async function execTool(binding, call, ac, acc, task, budget) {
   acc.pendThinking +=
     (acc.pendThinking ? "\n" : "") + toolStatusText(call.name, args);
   await flushAcc(task, acc);
+  if (budget <= 0) {
+    // Бюджет инструментов хода исчерпан: новые данные не добавляем.
+    return wrapToolResult(
+      false,
+      entry.server.name,
+      "turn tool budget exhausted; answer with the results already received",
+    );
+  }
   const r = await mcpCallTool(entry, args, { signal: ac.signal });
-  return wrapToolResult(r.ok, entry.server.name, truncateForTool(r.text, budget));
+  // Жёсткие лимиты спеки: один результат ≤ 12000, сумма за ход ≤ 40000.
+  return wrapToolResult(
+    r.ok,
+    entry.server.name,
+    truncateForTool(r.text, Math.min(12000, budget)),
+  );
 }
 
 export async function runTask(task) {
@@ -1235,7 +1310,20 @@ export async function runTask(task) {
   try {
     for (let round = 0; round < 5; round++) {
       if (acc.cancelled) break;
-      const useTools = binding && !noToolsModels.has(task.model);
+      // Последний раунд зарезервирован под финальный ответ: tools убираем и
+      // явно велим ответить по уже полученным результатам (без новых вызовов).
+      const lastRound = round === 4;
+      if (lastRound && binding) {
+        messages = [
+          ...messages,
+          {
+            role: "user",
+            content:
+              "You have reached the tool-use limit for this turn. Answer the user now using the tool results already received. Do not call any more tools.",
+          },
+        ];
+      }
+      const useTools = binding && !noToolsModels.has(task.model) && !lastRound;
       const body = buildNvidiaBody(
         { ...task, messages },
         { tools: useTools ? MCP_OPENAI_TOOLS : null },
