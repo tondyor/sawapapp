@@ -110,13 +110,17 @@ async function chatTask(ctx) {
   const tools = ["web_search", "open_url"].filter(
     (n) => prefs?.[n] !== false,
   );
-  // MCP-сервисы: подключенные пользователем с включенным тумблером.
-  // Любой сбой OAuth не должен ломать ход — просто идём без mcp-токенов.
+  // MCP-сервисы: подключенные пользователем с включенным тумблером
+  // (users.tools: prefs[service] !== false). Любой сбой OAuth не должен
+  // ломать ход — просто идём без mcp-токенов.
   let mcp = {};
   try {
     const deps = await oauthDepsOrNull();
     if (deps) {
-      mcp = await mcpTokensForTask(deps, { tgId: ctx.turn.tgId });
+      const all = await mcpTokensForTask(deps, { tgId: ctx.turn.tgId });
+      mcp = Object.fromEntries(
+        Object.entries(all).filter(([svc]) => prefs?.[svc] !== false),
+      );
     }
   } catch (_) {}
   return {

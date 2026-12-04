@@ -11,10 +11,15 @@ import {
   IconSawapS,
 } from "./icons.jsx";
 import { markdownToHtml } from "../lib/format.js";
-import { haptic } from "../lib/tg.js";
+import { haptic, tg } from "../lib/tg.js";
 import { DOC_ACCEPT, MAX_ATTACHMENTS, toAttachment } from "../lib/attach.js";
 import { shortModelName, fmtTokens, contextWindowOf } from "../lib/models.js";
-import { saveUserTools } from "../lib/api.js";
+import {
+  saveUserTools,
+  fetchMcpStatus,
+  oauthStart,
+  oauthDisconnect,
+} from "../lib/api.js";
 
 const ACCENT = "#7C8CF8";
 
@@ -411,6 +416,13 @@ export default function Chat({
   // Тумблеры сохраняются автоматически; при сбое — тихий откат.
   const [mcpOpen, setMcpOpen] = useState(false);
   const [localTools, setLocalTools] = useState(null);
+  // MCP-сервисы (GitHub, Gmail): статусы подключений, окно настройки,
+  // занятость соединения и одноразовое уведомление.
+  const [mcpStatuses, setMcpStatuses] = useState(null);
+  const [connBusy, setConnBusy] = useState({});
+  const [svcNotice, setSvcNotice] = useState(null);
+  const [svcSettings, setSvcSettings] = useState(null);
+  const statusTimers = useRef([]);
 
   const toggleTool = async (key, checked) => {
     haptic();
@@ -424,6 +436,118 @@ export default function Chat({
       onUserTools?.(r?.tools ?? next);
     } catch (_) {
       setLocalTools((p) => ({ ...(p ?? {}), [key]: !checked })); // откат
+    }
+  };
+
+  // Открыть внешний URL (OAuth-провайдер, страница установки репозиториев):
+  // в Telegram — openLink, вне — новая вкладка.
+  const openExternal = (url) => {
+    try {
+      if (tg?.openLink) tg.openLink(url);
+      else window.open(url, "_blank", "noopener");
+    } catch (_) {
+      window.open(url, "_blank", "noopener");
+    }
+  };
+
+  const refreshMcpStatuses = async () => {
+    try {
+      const r = await fetchMcpStatus();
+      setMcpStatuses(r ?? { services: {}, configured: false });
+    } catch (_) {
+      setMcpStatuses((p) => p ?? { services: {}, configured: false });
+    }
+  };
+
+  // Статусы подключений — при каждом открытии списка MCP; после открытия
+  // окна OAuth — пара отложенных перепроверок (пользователь вернётся).
+  useEffect(() => {
+    if (!mcpOpen) {
+      setSvcSettings(null);
+      return;
+    }
+    refreshMcpStatuses();
+    for (const t of statusTimers.current) clearTimeout(t);
+    statusTimers.current = [
+      setTimeout(refreshMcpStatuses, 6000),
+      setTimeout(refreshMcpStatuses, 20000),
+    ];
+    return () => {
+      for (const t of statusTimers.current) clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mcpOpen]);
+
+  useEffect(() => {
+    if (!svcNotice) return;
+    const t = setTimeout(() => setSvcNotice(null), 5000);
+    return () => clearTimeout(t);
+  }, [svcNotice]);
+
+  const svcConnected = (svc) =>
+    Boolean(mcpStatuses?.services?.[svc]?.connected);
+
+  // Тумблер сервиса: ON у неподключенного → сразу окно OAuth-подключения;
+  // OFF у подключенного — просто выключение (соединение сохраняется).
+  const toggleService = async (svc, checked) => {
+    haptic();
+    setSvcSettings(null);
+    if (!checked) {
+      await toggleTool(svc, false);
+      return;
+    }
+    const next = { ...(localTools ?? {}), [svc]: true };
+    setLocalTools(next);
+    if (svcConnected(svc)) {
+      await toggleTool(svc, true);
+      return;
+    }
+    setConnBusy((p) => ({ ...p, [svc]: true }));
+    try {
+      const r = await oauthStart(svc);
+      if (r?.url) {
+        saveUserTools(next)
+          .then((rr) => onUserTools?.(rr?.tools ?? next))
+          .catch(() => {});
+        openExternal(r.url);
+        setSvcNotice({ svc, text: "Завершите подключение в открывшемся окне" });
+      } else {
+        setLocalTools((p) => ({ ...(p ?? {}), [svc]: false }));
+        setSvcNotice({
+          svc,
+          text:
+            r?.error === "not_configured"
+              ? "Сервис ещё не настроен"
+              : "Не удалось открыть окно подключения",
+        });
+      }
+    } catch (_) {
+      setLocalTools((p) => ({ ...(p ?? {}), [svc]: false }));
+      setSvcNotice({ svc, text: "Нет связи с сервером" });
+    } finally {
+      setConnBusy((p) => ({ ...p, [svc]: false }));
+    }
+  };
+
+  const disconnectService = async (svc) => {
+    haptic();
+    setSvcSettings(null);
+    try {
+      await oauthDisconnect(svc);
+    } catch (_) {}
+    setLocalTools((p) => ({ ...(p ?? {}), [svc]: false }));
+    await toggleTool(svc, false);
+    refreshMcpStatuses();
+  };
+
+  const connectAgain = async (svc) => {
+    haptic();
+    try {
+      const r = await oauthStart(svc);
+      if (r?.url) openExternal(r.url);
+      else setSvcNotice({ svc, text: "Сервис ещё не настроен" });
+    } catch (_) {
+      setSvcNotice({ svc, text: "Нет связи с сервером" });
     }
   };
   const [attachBusy, setAttachBusy] = useState(false);
@@ -729,6 +853,107 @@ export default function Chat({
                           onChange={(e) => toggleTool("open_url", e.target.checked)}
                         />
                       </label>
+                      <div className="mcp-pop-title">Сервисы</div>
+                      {["github", "gmail"].map((svc) => {
+                        const st = mcpStatuses?.services?.[svc] ?? null;
+                        const connected = svcConnected(svc);
+                        const title = svc === "github" ? "GitHub" : "Gmail";
+                        const desc = !connected
+                          ? svc === "github"
+                            ? "Репозитории, код, issues"
+                            : "Поиск и отправка писем"
+                          : st?.status === "needs_reauth"
+                            ? "Требует переподключения"
+                            : st?.accountLabel || "Подключено";
+                        return (
+                          <div key={svc} className="mcp-row">
+                            <span className="mcp-row-text">
+                              <span className="mcp-row-title">{title}</span>
+                              <span className="mcp-row-desc">{desc}</span>
+                            </span>
+                            {connected && (
+                              <button
+                                className="mcp-gear"
+                                aria-label={`Настройки ${title}`}
+                                onClick={() => {
+                                  haptic();
+                                  setSvcSettings(svcSettings === svc ? null : svc);
+                                }}
+                              >
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                                  <path
+                                    d="M12 15.5A3.5 3.5 0 1 0 12 8.5a3.5 3.5 0 0 0 0 7Zm7.4-3.5c0 .5-.05 1-.14 1.44l2.02 1.58-1.9 3.3-2.4-.96a7.4 7.4 0 0 1-2.48 1.44L14.1 21.6h-3.8l-.4-2.6a7.4 7.4 0 0 1-2.48-1.44l-2.4.96-1.9-3.3 2.02-1.58a7.8 7.8 0 0 1 0-2.88L3.12 11.2l1.9-3.3 2.4.96A7.4 7.4 0 0 1 9.9 7.42l.4-2.6h3.8l.4 2.6c.9.34 1.74.83 2.48 1.44l2.4-.96 1.9 3.3-2.02 1.58c.09.45.14.93.14 1.42Z"
+                                    stroke="currentColor"
+                                    strokeWidth="1.6"
+                                    strokeLinejoin="round"
+                                  />
+                                </svg>
+                              </button>
+                            )}
+                            <input
+                              type="checkbox"
+                              className="mcp-switch"
+                              checked={localTools?.[svc] === true}
+                              disabled={connBusy?.[svc]}
+                              onChange={(e) => toggleService(svc, e.target.checked)}
+                            />
+                          </div>
+                        );
+                      })}
+                      {svcNotice && (
+                        <div className="mcp-notice">{svcNotice.text}</div>
+                      )}
+                      {svcSettings && (
+                        <div className="mcp-svc-panel">
+                          {(() => {
+                            const st = mcpStatuses?.services?.[svcSettings] ?? {};
+                            const title = svcSettings === "github" ? "GitHub" : "Gmail";
+                            return (
+                              <>
+                                <div className="mcp-svc-row">
+                                  {st.connected
+                                    ? `Подключено${st.accountLabel ? `: ${st.accountLabel}` : ""}`
+                                    : "Не подключено"}
+                                </div>
+                                {st.status === "needs_reauth" && (
+                                  <button
+                                    className="mcp-svc-btn"
+                                    onClick={() => connectAgain(svcSettings)}
+                                  >
+                                    Переподключить
+                                  </button>
+                                )}
+                                {svcSettings === "github" &&
+                                  st.connected &&
+                                  st.installed === false &&
+                                  st.installUrl && (
+                                    <button
+                                      className="mcp-svc-btn"
+                                      onClick={() => {
+                                        haptic();
+                                        openExternal(st.installUrl);
+                                      }}
+                                    >
+                                      Выбрать репозитории
+                                    </button>
+                                  )}
+                                {st.connected && (
+                                  <button
+                                    className="mcp-svc-btn danger"
+                                    onClick={() => disconnectService(svcSettings)}
+                                  >
+                                    Отключить {title}
+                                  </button>
+                                )}
+                              </>
+                            );
+                          })()}
+                        </div>
+                      )}
+                      <div className="mcp-pop-title">Скиллы</div>
+                      <div className="mcp-skills-empty">
+                        Скоро здесь появятся навыки для агентов
+                      </div>
                     </div>
                   )}
                 </div>

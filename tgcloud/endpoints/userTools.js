@@ -3,15 +3,17 @@ import { eq } from "sdk/db";
 import { users } from "../schema.js";
 import { ensureUser } from "../lib/chat.js";
 
-// Имена совпадают со схемами OPENAI_TOOLS телефон-агента (v13): сервер
-// кладёт включённые в задание, телефон фильтрует по списку.
-const ALLOWED = ["web_search", "open_url"];
+// Имена web_search/open_url совпадают со схемами OPENAI_TOOLS телефон-агента
+// (v13); github/gmail — подключаемые MCP-сервисы (v14): тумблер в списке MCP,
+// по умолчанию ВЫКЛ (включение открывает окно OAuth-подключения).
+const ALLOWED = ["web_search", "open_url", "github", "gmail"];
+const DEFAULTS = { web_search: true, open_url: true, github: false, gmail: false };
 
 function normalizeTools(raw) {
   const src = raw && typeof raw === "object" ? raw : null;
   const out = {};
   for (const key of ALLOWED) {
-    out[key] = src ? src[key] !== false : true;
+    out[key] = src ? src[key] !== false : DEFAULTS[key];
   }
   return out;
 }
