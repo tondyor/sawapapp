@@ -69,7 +69,18 @@ async function postForm(deps, url, params) {
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams(params).toString(),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    // Тело читаем ТОЛЬКО ради поля error (invalid_grant → needs_reauth);
+    // текст ошибки не пробрасываем — он может содержать токены.
+    let grantInvalid = false;
+    try {
+      const j = await res.json();
+      grantInvalid = j?.error === "invalid_grant";
+    } catch (_) {}
+    const e = new Error(`HTTP ${res.status}`);
+    e.grantInvalid = grantInvalid;
+    throw e;
+  }
   return res.json();
 }
 
@@ -127,8 +138,8 @@ export async function refreshTokens(deps, service, { refreshToken, clientId, cli
           client_secret: clientSecret,
         });
   if (j.error || !j.access_token) {
-    const e = new Error(`HTTP ${j.error ? 400 : 400}`);
-    e.grantInvalid = ["invalid_grant", "bad_refresh_token"].includes(j.error);
+    const e = new Error("HTTP 400");
+    e.grantInvalid = j.error === "invalid_grant";
     throw e;
   }
   return {
