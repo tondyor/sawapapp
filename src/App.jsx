@@ -9,6 +9,7 @@ import {
   deleteConversation,
   editMessage as editMsg,
   errorText,
+  fetchUserTools,
 } from "./lib/api.js";
 import {
   loadCachedOptions,
@@ -64,6 +65,9 @@ export default function App() {
   // Текущий размер контекста открытого диалога: реальный prompt последнего
   // ответа (meta.tokens.prompt) либо серверная оценка (isEstimate).
   const [ctxInfo, setCtxInfo] = useState(null);
+  // Инструменты интернета (меню «+» → MCP): { web_search, open_url };
+  // сервер хранит per-user, null-колонка = оба включены.
+  const [userTools, setUserTools] = useState(null);
   const lastSent = useRef(null);
   const turnMapRef = useRef({});
   const convIdRef = useRef(null);
@@ -82,6 +86,9 @@ export default function App() {
     setLoading(false);
     refreshConversations();
     refreshModelOptions().then(setModelOptions).catch(() => {});
+    fetchUserTools()
+      .then((r) => setUserTools(r?.tools ?? null))
+      .catch(() => {});
   }, []);
 
   const refreshConversations = useCallback(async () => {
@@ -576,6 +583,8 @@ export default function App() {
             modelSel={modelSel}
             onPickModel={handlePickModel}
             ctxInfo={ctxInfo}
+            userTools={userTools}
+            onUserTools={setUserTools}
           />
         )}
 

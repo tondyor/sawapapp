@@ -59,6 +59,16 @@ export async function deleteConversation(conversationId) {
   return callEndpoint("deleteConversation", { conversationId });
 }
 
+// Настройки инструментов интернета (меню «+» → MCP). Без аргумента —
+// вернуть текущие; с { tools } — сохранить и вернуть актуальные.
+export async function fetchUserTools() {
+  return callEndpoint("userTools", {});
+}
+
+export async function saveUserTools(tools) {
+  return callEndpoint("userTools", { tools });
+}
+
 export function errorText(err) {
   if (!err) return "Что-то пошло не так. Попробуйте ещё раз.";
   if (err.type === "UNAUTHORIZED")

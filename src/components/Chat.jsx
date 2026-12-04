@@ -14,6 +14,7 @@ import { markdownToHtml } from "../lib/format.js";
 import { haptic } from "../lib/tg.js";
 import { DOC_ACCEPT, MAX_ATTACHMENTS, toAttachment } from "../lib/attach.js";
 import { shortModelName, fmtTokens, contextWindowOf } from "../lib/models.js";
+import { saveUserTools } from "../lib/api.js";
 
 const ACCENT = "#7C8CF8";
 
@@ -351,10 +352,23 @@ export default function Chat({
   modelSel,
   onPickModel,
   ctxInfo,
+  userTools,
+  onUserTools,
 }) {
   const [text, setText] = useState("");
   const [pending, setPending] = useState([]);
   const [menuOpen, setMenuOpen] = useState(false);
+  // Попап настроек MCP-инструментов (меню «+»): hover на десктопе + тап.
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [mcpSaving, setMcpSaving] = useState(false);
+  const [localTools, setLocalTools] = useState(null);
+  // Ховер есть только на устройствах с мышью: на мобильном pointerleave
+  // срабатывает сразу после тапа и схлопнул бы попап.
+  const hoverCapable = useRef(
+    typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(hover: hover)").matches,
+  );
   const [attachBusy, setAttachBusy] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -374,6 +388,12 @@ export default function Chat({
     };
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
+  }, [menuOpen]);
+  // При открытии меню — снимок настроек инструментов; при закрытии — попап тоже.
+  useEffect(() => {
+    if (menuOpen) setLocalTools(userTools ?? { web_search: true, open_url: true });
+    else setMcpOpen(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [menuOpen]);
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -612,6 +632,87 @@ export default function Chat({
                 >
                   Файл
                 </button>
+                <div
+                  className={"mcp-item" + (mcpOpen ? " open" : "")}
+                  onPointerEnter={() => {
+                    if (hoverCapable.current) setMcpOpen(true);
+                  }}
+                  onPointerLeave={() => {
+                    if (hoverCapable.current) setMcpOpen(false);
+                  }}
+                >
+                  <button
+                    className="mcp-item-btn"
+                    onClick={() => setMcpOpen((v) => (hoverCapable.current ? true : !v))}
+                  >
+                    MCP
+                    <span className="mcp-item-hint">›</span>
+                  </button>
+                  {mcpOpen && (
+                    <div className="mcp-pop" onClick={(e) => e.stopPropagation()}>
+                      <div className="mcp-pop-title">Инструменты интернета</div>
+                      <label className="mcp-row">
+                        <span className="mcp-row-text">
+                          <span className="mcp-row-title">Веб-поиск</span>
+                          <span className="mcp-row-desc">
+                            Свежие факты из интернета
+                          </span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          className="mcp-switch"
+                          checked={localTools?.web_search !== false}
+                          onChange={(e) =>
+                            setLocalTools((p) => ({
+                              ...(p ?? {}),
+                              web_search: e.target.checked,
+                            }))
+                          }
+                        />
+                      </label>
+                      <label className="mcp-row">
+                        <span className="mcp-row-text">
+                          <span className="mcp-row-title">Чтение страниц</span>
+                          <span className="mcp-row-desc">
+                            Открыть ссылку и прочитать
+                          </span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          className="mcp-switch"
+                          checked={localTools?.open_url !== false}
+                          onChange={(e) =>
+                            setLocalTools((p) => ({
+                              ...(p ?? {}),
+                              open_url: e.target.checked,
+                            }))
+                          }
+                        />
+                      </label>
+                      <button
+                        className="mcp-save"
+                        disabled={mcpSaving}
+                        onClick={async () => {
+                          haptic();
+                          setMcpSaving(true);
+                          try {
+                            const r = await saveUserTools(localTools);
+                            onUserTools?.(r?.tools ?? localTools);
+                            onNotice?.("Сохранено");
+                            setMcpOpen(false);
+                            setMenuOpen(false);
+                          } catch (_) {
+                            onNotice?.("Не удалось сохранить. Попробуйте ещё раз.");
+                          } finally {
+                            setMcpSaving(false);
+                          }
+                        }}
+                      >
+                        {mcpSaving ? "Сохраняю…" : "Сохранить"}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>

@@ -1042,6 +1042,120 @@ button {
   color: var(--muted);
   white-space: nowrap;
 }
+/* Пункт MCP в меню «+» и попап настроек инструментов (над меню, чтобы не
+   вылезать за узкий экран Mini App). */
+.mcp-item {
+  position: relative;
+  display: block;
+}
+.mcp-item-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+.mcp-item.open .mcp-item-btn,
+.attach-menu .mcp-item-btn:active {
+  background: var(--panel-strong);
+}
+.mcp-item-hint {
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+}
+.mcp-pop {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  min-width: 236px;
+  background: #141a2c;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 10px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mcp-pop-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 2px 4px 4px;
+}
+.mcp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 4px;
+  cursor: pointer;
+}
+.mcp-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mcp-row-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.mcp-row-desc {
+  font-size: 11px;
+  color: var(--muted);
+}
+.mcp-switch {
+  appearance: none;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 22px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.14);
+  position: relative;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+.mcp-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.2s;
+}
+.mcp-switch:checked {
+  background: var(--accent);
+}
+.mcp-switch:checked::after {
+  transform: translateX(18px);
+}
+.mcp-save {
+  margin-top: 4px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+.mcp-save:active {
+  background: var(--panel-strong);
+}
+.mcp-save:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
 /* Строка контекста в шторке «S» */
 .model-sheet-ctx {
   margin-top: 12px;
