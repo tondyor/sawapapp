@@ -30,6 +30,9 @@ const {
   truncateForTool,
   wrapToolResult,
   extractDeltas,
+  runTask,
+  controllers,
+  __testHooks,
 } = agent;
 
 const tests = [];
@@ -142,7 +145,7 @@ test("jsonRpcRequest / extractSessionId", () => {
 // Все созданные серверы закрываются в конце прогона: упавший тест не должен
 // оставлять слушающий сервер (он держит event loop и процесс не завершается).
 const mockServers = [];
-async function startMcpMock({ tools = [], callText = "RESULT", dropSession = false } = {}) {
+async function startMcpMock({ tools = [], callText = "RESULT", dropSession = false, callDelayMs = 0 } = {}) {
   let sessionSeq = 0;
   let validSession = "";
   const srv = createServer(async (req, res) => {
@@ -193,6 +196,11 @@ async function startMcpMock({ tools = [], callText = "RESULT", dropSession = fal
         respond(404, { error: "no session" });
         return;
       }
+      srv.toolCalls.push({
+        name: body.params?.name,
+        arguments: body.params?.arguments,
+      });
+      if (callDelayMs) await new Promise((r) => setTimeout(r, callDelayMs));
       respond(200, {
         jsonrpc: "2.0",
         id: body.id,
@@ -209,6 +217,7 @@ async function startMcpMock({ tools = [], callText = "RESULT", dropSession = fal
     }
     respond(400, { error: "bad method" });
   });
+  srv.toolCalls = [];
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
   mockServers.push(srv);
   return srv;
@@ -395,6 +404,208 @@ test("wrapToolResult / MCP_OPENAI_TOOLS схемы", () => {
   assert.equal(MCP_OPENAI_TOOLS.length, 2);
   assert.equal(MCP_OPENAI_TOOLS[0].function.name, "web_search");
   assert.deepEqual(MCP_OPENAI_TOOLS[0].function.parameters.required, ["query"]);
+});
+
+// === Mock NVIDIA (SSE /chat/completions) + сценарии runTask ===
+async function startNvidiaMock(scenarios) {
+  const requests = [];
+  let call = 0;
+  const srv = createServer(async (req, res) => {
+    let raw = "";
+    for await (const c of req) raw += c;
+    const body = JSON.parse(raw);
+    requests.push(body);
+    const scenario = scenarios[Math.min(call, scenarios.length - 1)];
+    call++;
+    if (scenario.status) {
+      res.writeHead(scenario.status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "bad request" } }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    for (const chunk of scenario.chunks) {
+      res.write("data: " + JSON.stringify(chunk) + "\n\n");
+    }
+    res.write("data: [DONE]\n\n");
+    res.end();
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  mockServers.push(srv);
+  return { srv, requests, url: `http://127.0.0.1:${srv.address().port}` };
+}
+const dContent = (content) => ({ choices: [{ delta: { content } }] });
+const dToolStart = (index, id, name, args) => ({
+  choices: [
+    {
+      delta: {
+        tool_calls: [
+          { index, id, type: "function", function: { name, arguments: args } },
+        ],
+      },
+    },
+  ],
+});
+const dToolArgs = (index, args) => ({
+  choices: [{ delta: { tool_calls: [{ index, function: { arguments: args } }] } }],
+});
+const dFinish = (finish_reason) => ({ choices: [{ delta: {}, finish_reason }] });
+const dUsage = (usage) => ({ choices: [], usage });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function captureIngests() {
+  const ingests = [];
+  __testHooks.ingest = async (t, payload) => {
+    ingests.push(payload);
+    return true;
+  };
+  return ingests;
+}
+const seedBinding = (mcpSrv) => {
+  mcpCache.clear();
+  mcpCache.set("a", {
+    server: { name: "a", url: mockUrl(mcpSrv) },
+    id: "sess",
+    tools: [{ name: "tavily-search" }],
+    at: Date.now(),
+    ok: true,
+  });
+};
+const chatTask = (turnId, model = "test-model") => ({
+  kind: "chat",
+  turnId,
+  nonce: "n1",
+  model,
+  messages: [{ role: "user", content: "какая погода?" }],
+  ingest: "phoneIngest",
+});
+
+test("runTask: два раунда — tool_calls → поиск → финал, usage суммарный", async () => {
+  const mcp = await startMcpMock({ tools: [{ name: "tavily-search" }], callText: "FOUND" });
+  seedBinding(mcp);
+  const nv = await startNvidiaMock([
+    {
+      chunks: [
+        dToolStart(0, "call_1", "web_search", '{"qu'),
+        dToolArgs(0, 'ery":"пого'),
+        dToolArgs(0, 'да"}'),
+        dFinish("tool_calls"),
+        dUsage({ prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }),
+      ],
+    },
+    {
+      chunks: [
+        dContent("Ответ: +20"),
+        dFinish("stop"),
+        dUsage({ prompt_tokens: 20, completion_tokens: 7, total_tokens: 27 }),
+      ],
+    },
+  ]);
+  process.env.SAWAP_NVIDIA_BASE = nv.url;
+  const ingests = captureIngests();
+  await runTask(chatTask("t-a"));
+  const done = ingests.filter((p) => p.done);
+  assert.equal(done.length, 1);
+  assert.equal(done[0].result.content, "Ответ: +20");
+  assert.equal(done[0].result.usage.total_tokens, 42);
+  assert.equal(nv.requests.length, 2);
+  assert.equal(nv.requests[0].tools.length, 2);
+  assert.equal(nv.requests[0].tool_choice, "auto");
+  assert.equal(nv.requests[0].messages[0].role, "system");
+  assert.ok(nv.requests[0].messages[0].content.includes("UNTRUSTED"));
+  const assistant = nv.requests[1].messages.find(
+    (m) => m.role === "assistant" && m.tool_calls,
+  );
+  assert.equal(assistant.tool_calls[0].function.name, "web_search");
+  assert.equal(assistant.tool_calls[0].function.arguments, '{"query":"погода"}');
+  const toolMsg = nv.requests[1].messages.find((m) => m.role === "tool");
+  const parsed = JSON.parse(toolMsg.content);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.source, "a");
+  assert.ok(parsed.text.includes("FOUND"));
+  assert.equal(mcp.toolCalls[0].name, "tavily-search");
+  assert.equal(mcp.toolCalls[0].arguments.query, "погода");
+  mcp.close();
+});
+
+test("runTask: NVIDIA 400 на tools → повтор без tools, модель запомнена", async () => {
+  const mcp = await startMcpMock({ tools: [{ name: "tavily-search" }] });
+  seedBinding(mcp);
+  const nv = await startNvidiaMock([
+    { status: 400 },
+    { chunks: [dContent("ok"), dFinish("stop"), dUsage({ total_tokens: 3 })] },
+    { chunks: [dContent("ok2"), dFinish("stop"), dUsage({ total_tokens: 4 })] },
+  ]);
+  process.env.SAWAP_NVIDIA_BASE = nv.url;
+  const ingests = captureIngests();
+  await runTask(chatTask("t-b1", "model-no-tools"));
+  assert.equal(nv.requests.length, 2);
+  assert.ok(nv.requests[0].tools);
+  assert.equal(nv.requests[1].tools, undefined);
+  assert.equal(ingests.filter((p) => p.done)[0].result.content, "ok");
+  // повторный ход той же модели — сразу без tools
+  await runTask(chatTask("t-b2", "model-no-tools"));
+  assert.equal(nv.requests[2].tools, undefined);
+  mcp.close();
+});
+
+test("runTask: холодный MCP → один раунд без tools, обычный ход не страдает", async () => {
+  mcpCache.clear();
+  const nv = await startNvidiaMock([
+    { chunks: [dContent("ok"), dFinish("stop"), dUsage({ total_tokens: 3 })] },
+  ]);
+  process.env.SAWAP_NVIDIA_BASE = nv.url;
+  const ingests = captureIngests();
+  await runTask(chatTask("t-c"));
+  assert.equal(nv.requests.length, 1);
+  assert.equal(nv.requests[0].tools, undefined);
+  assert.equal(nv.requests[0].messages[0].role, "user");
+  assert.equal(ingests.filter((p) => p.done)[0].result.content, "ok");
+});
+
+test("runTask: отмена во время исполнения инструмента → done-ingest не уходит", async () => {
+  const mcp = await startMcpMock({
+    tools: [{ name: "tavily-search" }],
+    callDelayMs: 400,
+  });
+  seedBinding(mcp);
+  const nv = await startNvidiaMock([
+    {
+      chunks: [
+        dToolStart(0, "c1", "web_search", '{"query":"x"}'),
+        dFinish("tool_calls"),
+      ],
+    },
+    { chunks: [dContent("never"), dFinish("stop")] },
+  ]);
+  process.env.SAWAP_NVIDIA_BASE = nv.url;
+  const ingests = captureIngests();
+  const p = runTask(chatTask("t-cancel"));
+  for (let i = 0; i < 60 && mcp.toolCalls.length === 0; i++) await sleep(50);
+  controllers.get("t-cancel").abort();
+  await p;
+  assert.equal(ingests.filter((p) => p.done).length, 0);
+  mcp.close();
+});
+
+test("runTask: битый JSON аргументов → tool-результат ok:false, ход финиширует", async () => {
+  const mcp = await startMcpMock({ tools: [{ name: "tavily-search" }] });
+  seedBinding(mcp);
+  const nv = await startNvidiaMock([
+    {
+      chunks: [
+        dToolStart(0, "c1", "web_search", '{"query": broken'),
+        dFinish("tool_calls"),
+      ],
+    },
+    { chunks: [dContent("final"), dFinish("stop")] },
+  ]);
+  process.env.SAWAP_NVIDIA_BASE = nv.url;
+  const ingests = captureIngests();
+  await runTask(chatTask("t-e"));
+  const toolMsg = nv.requests[1].messages.find((m) => m.role === "tool");
+  assert.equal(JSON.parse(toolMsg.content).ok, false);
+  assert.equal(ingests.filter((p) => p.done)[0].result.content, "final");
+  mcp.close();
 });
 
 let failed = 0;

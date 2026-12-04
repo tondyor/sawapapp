@@ -25,6 +25,10 @@ import { fileURLToPath } from "node:url";
 const HOME = process.env.HOME || "/data/data/com.termux/files/home";
 const CFG_PATH = `${HOME}/.sawap/config.json`;
 const NVIDIA_BASE = "https://integrate.api.nvidia.com/v1";
+// Тестовый шов: env SAWAP_NVIDIA_BASE переопределяет адрес (mock в тестах).
+function nvidiaBaseUrl() {
+  return process.env.SAWAP_NVIDIA_BASE || NVIDIA_BASE;
+}
 const MANAGE_BASE = "https://cloud.telegram.org";
 
 function log(...a) {
@@ -975,9 +979,13 @@ export function wrapToolResult(ok, source, text) {
 }
 
 // === Выполнение задания: стрим NVIDIA + реальный токен-поток в Telegram ===
-const controllers = new Map(); // turnId -> AbortController (последнее задание)
+export const controllers = new Map(); // turnId -> AbortController (последнее задание)
 
-export function buildNvidiaBody(task) {
+// Тестовый шов: если задан __testHooks.ingest, ingest() идёт в него (mock),
+// а не в manage/run. В проде всегда null.
+export const __testHooks = { ingest: null };
+
+export function buildNvidiaBody(task, { tools = null } = {}) {
   const opts = task.opts ?? {};
   return {
     model: task.model,
@@ -986,6 +994,9 @@ export function buildNvidiaBody(task) {
     max_tokens: opts.maxTokens ?? 8192,
     // Бюджет размышлений GLM: low/high/max (сервер задаёт из настроек).
     ...(opts.reasoningEffort ? { reasoning_effort: opts.reasoningEffort } : {}),
+    // Инструменты (web_search/open_url через MCP) — только когда телефон готов
+    // их исполнять; модели без function calling просто не зовут их.
+    ...(tools ? { tools, tool_choice: "auto" } : {}),
     stream: true,
     stream_options: { include_usage: true },
   };
@@ -1033,6 +1044,8 @@ export function parseRetryAfter(text) {
 // Возвращает true, если сервер принял флаш; false — колбэк не дошёл
 // (вызывающий код вернёт данные в буфер и повторит на следующем флаше).
 async function ingest(task, { content, thinking, done, result, error }) {
+  if (__testHooks.ingest)
+    return __testHooks.ingest(task, { content, thinking, done, result, error });
   if (task.ingest === "none" && !done) return true;
   if (!done && !content && !thinking) return true;
   try {
@@ -1058,126 +1071,243 @@ async function ingest(task, { content, thinking, done, result, error }) {
   }
 }
 
-async function runTask(task) {
-  const body = buildNvidiaBody(task);
+// Модели, отклонившие параметр tools (HTTP 400): дальше им шлём без tools.
+const noToolsModels = new Set();
+
+// usage раундов суммируется по числовым полям (индикатор контекста — серверный).
+function mergeUsage(a, b) {
+  if (!b) return a ?? null;
+  const out = { ...(a ?? {}) };
+  for (const [k, v] of Object.entries(b)) {
+    out[k] = typeof v === "number" ? (out[k] ?? 0) + v : v;
+  }
+  return out;
+}
+
+// Флаш отправляет накопленное и, только если сервер ПРИНЯЛ, очищает буферы.
+// Неудачный флаш не теряет токены: они уйдут со следующим флашем.
+async function flushAcc(task, acc, force = false) {
+  if (
+    !flushDecision({
+      pendContent: acc.pendContent,
+      pendThinking: acc.pendThinking,
+      lastFlush: acc.lastFlush,
+      now: Date.now(),
+      flushed: acc.flushed,
+      force,
+    })
+  )
+    return;
+  const c = acc.pendContent;
+  const th = acc.pendThinking;
+  const ok = await ingest(task, { content: c, thinking: th });
+  acc.lastFlush = Date.now();
+  if (ok) {
+    acc.pendContent = acc.pendContent.slice(c.length);
+    acc.pendThinking = acc.pendThinking.slice(th.length);
+    acc.flushed += 1;
+  }
+}
+
+// Один проход completion со стримом: копит общие аккумуляторы хода (acc),
+// возвращает finish и накопленные tool_calls раунда. HTTP-ошибку НЕ
+// обрабатывает — отдаёт вызывающему (там 400-фолбэк и честная ошибка хода).
+async function runCompletionRound(task, body, ac, acc) {
+  const tcAcc = new ToolCallAccumulator();
+  let finish = null;
+  let roundContent = "";
+  const up = await fetch(`${nvidiaBaseUrl()}/chat/completions`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${cfg?.nvidiaKey ?? ""}`,
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    },
+    body: JSON.stringify(body),
+    signal: ac.signal,
+  });
+  if (!up.ok || !up.body) {
+    const errText = await up.text().catch(() => "");
+    log("task", task.kind, "nvidia error", up.status, errText.slice(0, 150));
+    return {
+      httpStatus: up.status,
+      errorText: errText.slice(0, 200),
+      finish: null,
+      toolCalls: [],
+      roundContent,
+    };
+  }
+  const reader = up.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (acc.cancelled) break;
+    buf += dec.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf("\n")) !== -1) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (payload === "[DONE]") continue;
+      let j;
+      try {
+        j = JSON.parse(payload);
+      } catch (_) {
+        continue;
+      }
+      if (j?.usage) acc.usage = mergeUsage(acc.usage, j.usage);
+      if (j?.model && !acc.model) acc.model = j.model;
+      const d = extractDeltas(j);
+      if (d.content) {
+        acc.content += d.content;
+        acc.pendContent += d.content;
+        roundContent += d.content;
+      }
+      if (d.reasoning) {
+        acc.thinking += d.reasoning;
+        acc.pendThinking += d.reasoning;
+      }
+      if (d.toolCalls.length) tcAcc.add(d.toolCalls);
+      if (j?.choices?.[0]?.finish_reason) finish = j.choices[0].finish_reason;
+    }
+    if (
+      acc.pendContent.length >= 800 ||
+      acc.pendThinking.length >= 1500 ||
+      Date.now() - acc.lastFlush >= 1000
+    ) {
+      await flushAcc(task, acc);
+    }
+  }
+  return { httpStatus: 200, finish, toolCalls: tcAcc.finish(), roundContent };
+}
+
+// Исполнение одного tool_call: человеческий статус в thinking-черновик,
+// MCP tools/call, обёртка результата с урезкой по остатку бюджета хода.
+async function execTool(binding, call, ac, acc, task, budget) {
+  const entry =
+    call.name === "web_search"
+      ? binding.search
+      : call.name === "open_url"
+        ? binding.extract
+        : null;
+  if (!entry)
+    return wrapToolResult(false, "mcp", `unknown or unavailable tool: ${call.name}`);
+  let args = {};
+  try {
+    args = call.argsRaw ? JSON.parse(call.argsRaw) : {};
+  } catch (_) {
+    return wrapToolResult(false, entry.server.name, "invalid JSON arguments");
+  }
+  acc.pendThinking +=
+    (acc.pendThinking ? "\n" : "") + toolStatusText(call.name, args);
+  await flushAcc(task, acc);
+  const r = await mcpCallTool(entry, args, { signal: ac.signal });
+  return wrapToolResult(r.ok, entry.server.name, truncateForTool(r.text, budget));
+}
+
+export async function runTask(task) {
   const ac = new AbortController();
   if (task.turnId) controllers.set(task.turnId, ac);
   const t0 = Date.now();
-  let content = "";
-  let thinking = "";
-  let pendContent = "";
-  let pendThinking = "";
-  let usage = null;
-  let finish = null;
-  let model = null;
-  let cancelled = false;
-  ac.signal.addEventListener("abort", () => {
-    cancelled = true;
-  });
-  let lastFlush = Date.now();
-  let flushed = 0;
-  // Флаш отправляет накопленное и, только если сервер ПРИНЯЛ, очищает буфер.
-  // Неудачный флаш не теряет токены: они уйдут со следующим флашем.
-  const flush = async (force = false) => {
-    if (
-      !flushDecision({
-        pendContent,
-        pendThinking,
-        lastFlush,
-        now: Date.now(),
-        flushed,
-        force,
-      })
-    )
-      return;
-    const c = pendContent;
-    const th = pendThinking;
-    const ok = await ingest(task, { content: c, thinking: th });
-    lastFlush = Date.now();
-    if (ok) {
-      pendContent = pendContent.slice(c.length);
-      pendThinking = pendThinking.slice(th.length);
-      flushed += 1;
-    }
+  const acc = {
+    content: "",
+    thinking: "",
+    pendContent: "",
+    pendThinking: "",
+    usage: null,
+    model: null,
+    lastFlush: Date.now(),
+    flushed: 0,
+    cancelled: false,
   };
+  ac.signal.addEventListener("abort", () => {
+    acc.cancelled = true;
+  });
+  // Инструменты — только обычный диалог (chat): компактизация (checkpoint)
+  // никогда не ходит в интернет. Холодный кэш → ход идёт без tools.
+  const binding = task.kind === "chat" ? getMcpBinding() : null;
+  let messages = binding ? patchSystemMessages(task.messages) : task.messages;
+  let toolBudget = 40000;
+  let lastFinish = null;
   try {
-    const up = await fetch(`${NVIDIA_BASE}/chat/completions`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${cfg.nvidiaKey}`,
-        "Content-Type": "application/json",
-        Accept: "text/event-stream",
-      },
-      body: JSON.stringify(body),
-      signal: ac.signal,
-    });
-    if (!up.ok || !up.body) {
-      const errText = await up.text().catch(() => "");
-      log("task", task.kind, "nvidia error", up.status, errText.slice(0, 150));
-      await ingest(task, { done: true, result: null, error: `NVIDIA API ${up.status}: ${errText.slice(0, 200)}` });
-      return;
-    }
-    const reader = up.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (cancelled) break;
-      buf += dec.decode(value, { stream: true });
-      let idx;
-      while ((idx = buf.indexOf("\n")) !== -1) {
-        const line = buf.slice(0, idx).trim();
-        buf = buf.slice(idx + 1);
-        if (!line.startsWith("data:")) continue;
-        const payload = line.slice(5).trim();
-        if (payload === "[DONE]") continue;
-        let j;
-        try {
-          j = JSON.parse(payload);
-        } catch (_) {
+    for (let round = 0; round < 5; round++) {
+      if (acc.cancelled) break;
+      const useTools = binding && !noToolsModels.has(task.model);
+      const body = buildNvidiaBody(
+        { ...task, messages },
+        { tools: useTools ? MCP_OPENAI_TOOLS : null },
+      );
+      const r = await runCompletionRound(task, body, ac, acc);
+      if (r.httpStatus !== 200) {
+        if (r.httpStatus === 400 && useTools) {
+          // Модель не принимает tools: запоминаем и повторяем раунд без них.
+          noToolsModels.add(task.model);
+          log("task", task.kind, "model rejected tools (400), повтор без tools:", task.model);
+          round--;
           continue;
         }
-        if (j?.usage) usage = j.usage;
-        if (j?.model && !model) model = j.model;
-        const d = extractDeltas(j);
-        if (d.content) {
-          content += d.content;
-          pendContent += d.content;
-        }
-        if (d.reasoning) {
-          thinking += d.reasoning;
-          pendThinking += d.reasoning;
-        }
-        if (j?.choices?.[0]?.finish_reason) finish = j.choices[0].finish_reason;
+        await ingest(task, {
+          done: true,
+          result: null,
+          error: `NVIDIA API ${r.httpStatus}: ${r.errorText}`,
+        });
+        return;
       }
-      if (
-        pendContent.length >= 800 ||
-        pendThinking.length >= 1500 ||
-        Date.now() - lastFlush >= 1000
-      ) {
-        await flush();
+      lastFinish = r.finish;
+      if (acc.cancelled) break;
+      if (r.finish === "tool_calls" && r.toolCalls.length && round < 4) {
+        const assistantCalls = r.toolCalls.map((c, i) => ({
+          id: c.id ?? `call_${round}_${i}`,
+          type: "function",
+          function: { name: c.name, arguments: c.argsRaw },
+        }));
+        messages = [
+          ...messages,
+          {
+            role: "assistant",
+            content: r.roundContent || null,
+            tool_calls: assistantCalls,
+          },
+        ];
+        for (let i = 0; i < r.toolCalls.length; i++) {
+          if (acc.cancelled) break;
+          const text = await execTool(binding, r.toolCalls[i], ac, acc, task, toolBudget);
+          toolBudget = Math.max(0, toolBudget - text.length);
+          messages = [
+            ...messages,
+            { role: "tool", tool_call_id: assistantCalls[i].id, content: text },
+          ];
+        }
+        continue;
       }
+      break;
     }
     // Финальный флаш с повторами: пока не принят (или ход не отменён).
-    for (let i = 0; i < 6 && (pendContent.length || pendThinking.length); i++) {
-      await flush(true);
-      if (pendContent.length || pendThinking.length) {
+    for (
+      let i = 0;
+      i < 6 && (acc.pendContent.length || acc.pendThinking.length);
+      i++
+    ) {
+      await flushAcc(task, acc, true);
+      if (acc.pendContent.length || acc.pendThinking.length) {
         await new Promise((r) => setTimeout(r, 4000));
       }
     }
     log(
       "task", task.kind, "stream done:",
-      `${Date.now() - t0}ms, content ${content.length}, thinking ${thinking.length}, finish ${finish}`,
+      `${Date.now() - t0}ms, content ${acc.content.length}, thinking ${acc.thinking.length}, finish ${lastFinish}`,
     );
     const result = {
-      content,
-      thinking,
-      usage,
-      model: model ? String(model).replace(/^private\//, "") : null,
-      finish: finish ?? null,
+      content: acc.content,
+      thinking: acc.thinking,
+      usage: acc.usage,
+      model: acc.model ? String(acc.model).replace(/^private\//, "") : null,
+      finish: lastFinish ?? null,
     };
-    if (cancelled) {
+    if (acc.cancelled) {
       // Ход остановлен пользователем: сервер уже всё закрыл.
       log("task", task.kind, "cancelled — результат не сохраняется");
       return;
@@ -1191,7 +1321,7 @@ async function runTask(task) {
       await new Promise((r) => setTimeout(r, 2000));
     }
   } catch (e) {
-    if (cancelled) {
+    if (acc.cancelled) {
       log("task", task.kind, "cancelled");
       return;
     }
