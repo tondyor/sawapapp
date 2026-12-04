@@ -1,4 +1,4 @@
-import { table, integer, text, boolean, json, index, sql } from "sdk/db";
+import { table, integer, text, boolean, json, index, unique, sql } from "sdk/db";
 
 // users — данные пользователя, полученные из initData при открытии Mini App
 // (по строке на пользователя, создаётся/обновляется при каждом открытии).
@@ -135,5 +135,43 @@ export const settings = table("settings", {
   value: text("value").notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp" }).default(
     sql`(unixepoch())`,
+  ),
+});
+
+// user_oauth — шифрованные токены OAuth-сервисов (GitHub, Gmail). Открытым
+// текстом токены нигде не хранятся: в enc лежат AES-256-GCM шифротексты
+// access/refresh с IV (ключ OAUTH_ENC_KEY из .env, AAD = tg|service|field).
+// account_label — НЕ секрет (логин/почта для отображения в UI).
+export const userOauth = table(
+  "user_oauth",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    tgId: integer("tg_id").notNull(),
+    service: text("service").notNull(), // 'github' | 'gmail'
+    enc: json("enc"), // { access: {iv,ct}, refresh: {iv,ct} }
+    scope: text("scope"),
+    accountLabel: text("account_label"),
+    status: text("status").default("ok"), // 'ok' | 'needs_reauth'
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp" }).default(
+      sql`(unixepoch())`,
+    ),
+    updatedAt: integer("updated_at", { mode: "timestamp" }).default(
+      sql`(unixepoch())`,
+    ),
+  },
+  (t) => ({
+    userSvcUq: unique("uq_user_oauth_tg_service").on(t.tgId, t.service),
+  }),
+);
+
+// oauth_pending — одноразовые состояния OAuth-флоу: HMAC-подписанный state
+// живёт 10 минут, сгорает после использования (строка удаляется).
+export const oauthPending = table("oauth_pending", {
+  state: text("state").primaryKey(),
+  tgId: integer("tg_id").notNull(),
+  service: text("service").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).default(
+    sql`(unixepoch() * 1000)`,
   ),
 });
