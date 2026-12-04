@@ -410,6 +410,10 @@ export default function Chat({
   // схлопывала попап сразу после тапа (pointerleave после pointerup).
   // Тумблеры сохраняются автоматически; при сбое — тихий откат.
   const [mcpOpen, setMcpOpen] = useState(false);
+  // Локальный снимок тумблеров инструментов (меню «+» → MCP). Объявление
+  // было удалено ревертом 5e0880c вместе с GitHub/Gmail, а использования
+  // остались — тап по «+» падал с ReferenceError и гасил весь экран.
+  const [localTools, setLocalTools] = useState(null);
   const [skillsOpen, setSkillsOpen] = useState(false);
 
   const toggleTool = async (key, checked) => {
