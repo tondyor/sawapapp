@@ -522,7 +522,6 @@ export default function App() {
               />
             </svg>
           </button>
-          <div className="header-title">SAWAP</div>
           <button
             className="icon-btn"
             onClick={handleNewChat}

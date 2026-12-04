@@ -423,6 +423,16 @@ export default function Chat({
     }
   };
   const isEmpty = messages.length === 0 && !sending;
+  // Строка контекста над композером: полоска + подпись (тап — шторка модели).
+  const ctxWindow = contextWindowOf(modelOptions, modelSel?.model);
+  const ctxTokens = ctxInfo?.tokens ?? 0;
+  const ctxPct = Math.min(100, (ctxTokens / ctxWindow) * 100);
+  const ctxCls = ctxPct >= 98 ? " crit" : ctxPct >= 90 ? " warn" : "";
+  const ctxLabel =
+    (ctxInfo?.isEstimate ? "≈" : "") +
+    fmtTokens(ctxTokens) +
+    " · " +
+    (ctxPct > 0 && ctxPct < 1 ? "<1%" : Math.round(ctxPct) + "%");
   const liveText = liveTurn?.answerText ?? "";
   const liveThinking = liveTurn?.thinking ?? "";
   const [thinkOpen, setThinkOpen] = useState(false);
@@ -515,6 +525,26 @@ export default function Chat({
       </div>
 
       <div className="composer-stack" style={{ "--accent": ACCENT }}>
+        {ctxInfo && (
+          <button
+            className="ctx-row"
+            onClick={() => {
+              haptic();
+              setSheetOpen(true);
+            }}
+            aria-label="Контекст диалога — открыть выбор модели"
+          >
+            <span className="ctx-row-bar">
+              <span
+                className={"ctx-row-fill" + ctxCls}
+                style={{ width: `${ctxPct}%` }}
+              />
+            </span>
+            <span className="ctx-row-label">
+              Контекст: {ctxLabel}
+            </span>
+          </button>
+        )}
         {pending.length > 0 && (
           <div className="pending-row">
             {pending.map((a, i) => (

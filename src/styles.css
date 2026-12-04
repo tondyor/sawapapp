@@ -89,19 +89,6 @@ button {
   color: var(--text);
   transition: background 0.15s;
 }
-/* Название приложения в центре шапки: абсолютное центрирование, чтобы не
-   зависело от ширины кнопок по краям. */
-.header-title {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: var(--text);
-  pointer-events: none;
-  user-select: none;
-}
 .icon-btn:active {
   background: var(--panel-strong);
 }
@@ -661,7 +648,7 @@ button {
   max-width: 330px;
 }
 .chip {
-  padding: 11px 16px;
+  padding: 6px 8px;
   border-radius: 14px;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -1012,6 +999,48 @@ button {
 }
 .ctx-bar-fill.crit {
   background: var(--danger);
+}
+/* Строка контекста над композером: полоска + подпись, тап открывает шторку
+   модели. Видна всегда, пока ctxInfo существует. */
+.ctx-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 14px 4px;
+  background: none;
+  border: none;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.ctx-row-bar {
+  flex: 1 1 auto;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.ctx-row-fill {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.9;
+  transition: width 0.4s ease, background 0.3s;
+}
+.ctx-row-fill.warn {
+  background: #f5b34c;
+}
+.ctx-row-fill.crit {
+  background: var(--danger);
+}
+.ctx-row-label {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
 }
 /* Строка контекста в шторке «S» */
 .model-sheet-ctx {
