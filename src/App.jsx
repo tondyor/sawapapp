@@ -17,7 +17,6 @@ import {
   loadSelection,
   saveSelection,
   clampEffort,
-  contextWindowOf,
 } from "./lib/models.js";
 import Drawer from "./components/Drawer.jsx";
 import {
@@ -507,12 +506,6 @@ export default function App() {
   );
 
   const openTurn = turnMap[conversationId ?? "new"] ?? null;
-  // Индикатор контекста: заполнение = токены / окно модели (у всех 1M)
-  const ctxWindow = contextWindowOf(modelOptions, modelSel?.model);
-  const ctxTokens = ctxInfo?.tokens ?? 0;
-  const ctxPct = Math.min(100, (ctxTokens / ctxWindow) * 100);
-  const ctxCls =
-    ctxPct >= 98 ? " crit" : ctxPct >= 90 ? " warn" : "";
   return (
     <div className="app" style={{ "--accent": "#7C8CF8" }}>
       <Background />
@@ -549,14 +542,6 @@ export default function App() {
             <IconPlus size={18} />
           </button>
         </header>
-
-        {/* Тонкая полоска контекста: заполнение = токены сессии / окно 1M */}
-        <div className="ctx-bar" aria-hidden="true">
-          <div
-            className={"ctx-bar-fill" + ctxCls}
-            style={{ width: `${Math.min(100, ctxPct)}%` }}
-          />
-        </div>
 
         {notice && <div className="notice">{notice}</div>}
 

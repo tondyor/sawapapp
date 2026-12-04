@@ -329,7 +329,7 @@ button {
   background: #141a2c;
   border: 1px solid var(--border);
   border-radius: 14px;
-  padding: 6px;
+  padding: 0;
   display: flex;
   flex-direction: column;
   min-width: 190px;
@@ -342,12 +342,19 @@ button {
   text-align: left;
   color: var(--text);
   font-size: 14px;
-  padding: 10px 12px;
-  border-radius: 10px;
+  padding: 8px 10px;
+  border-radius: 0;
   cursor: pointer;
 }
 .attach-menu button:hover {
   background: var(--panel-strong);
+}
+/* Кнопки без своих скруглений не должны вылезать за скруглённые углы меню. */
+.attach-menu > button:first-child {
+  border-radius: 14px 14px 0 0;
+}
+.mcp-item:last-child .mcp-item-btn {
+  border-radius: 0 0 14px 14px;
 }
 .attach-menu {
   z-index: 30;
@@ -801,9 +808,10 @@ button {
 }
 .composer.open .send,
 .composer.open .stop-send {
-  margin-left: auto;
-  width: 40px;
-  height: 40px;
+  /* auto слева прижимает вправо; отрицательные — выступ за рамку строки */
+  margin: -4px -2px -4px auto;
+  width: 48px;
+  height: 48px;
 }
 .composer.open .plus {
   width: 38px;
@@ -978,27 +986,6 @@ button {
   font-weight: 600;
   font-family: inherit;
   cursor: pointer;
-}
-/* Индикатор контекста: тонкая полоска под шапкой на всю ширину.
-   Заполнение = токены сессии / окно модели (1M). */
-.ctx-bar {
-  height: 3px;
-  background: rgba(255, 255, 255, 0.06);
-  overflow: hidden;
-  flex: 0 0 auto;
-}
-.ctx-bar-fill {
-  height: 100%;
-  width: 0;
-  background: var(--accent);
-  opacity: 0.85;
-  transition: width 0.4s ease, background 0.3s;
-}
-.ctx-bar-fill.warn {
-  background: #f5b34c;
-}
-.ctx-bar-fill.crit {
-  background: var(--danger);
 }
 /* Строка контекста над композером: полоска + подпись, тап открывает шторку
    модели. Видна всегда, пока ctxInfo существует. */
@@ -1193,8 +1180,10 @@ button {
 .send {
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  width: 41px;
+  height: 41px;
+  /* Кнопка выступает за рамки строки композера (по запросу владельца). */
+  margin: -4px -2px -4px 0;
   border-radius: 50%;
   color: #fff;
   background: linear-gradient(

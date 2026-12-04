@@ -358,17 +358,12 @@ export default function Chat({
   const [text, setText] = useState("");
   const [pending, setPending] = useState([]);
   const [menuOpen, setMenuOpen] = useState(false);
-  // Попап настроек MCP-инструментов (меню «+»): hover на десктопе + тап.
+  // Попап настроек MCP-инструментов (меню «+»): открывается и закрывается
+  // ТОЛЬКО явным кликом/тапом по пункту — hover-логика на мобильных
+  // схлопывала попап сразу после тапа (pointerleave после pointerup).
   const [mcpOpen, setMcpOpen] = useState(false);
   const [mcpSaving, setMcpSaving] = useState(false);
   const [localTools, setLocalTools] = useState(null);
-  // Ховер есть только на устройствах с мышью: на мобильном pointerleave
-  // срабатывает сразу после тапа и схлопнул бы попап.
-  const hoverCapable = useRef(
-    typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(hover: hover)").matches,
-  );
   const [attachBusy, setAttachBusy] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -632,18 +627,11 @@ export default function Chat({
                 >
                   Файл
                 </button>
-                <div
-                  className={"mcp-item" + (mcpOpen ? " open" : "")}
-                  onPointerEnter={() => {
-                    if (hoverCapable.current) setMcpOpen(true);
-                  }}
-                  onPointerLeave={() => {
-                    if (hoverCapable.current) setMcpOpen(false);
-                  }}
-                >
+                <div className={"mcp-item" + (mcpOpen ? " open" : "")}>
                   <button
                     className="mcp-item-btn"
-                    onClick={() => setMcpOpen((v) => (hoverCapable.current ? true : !v))}
+                    aria-expanded={mcpOpen}
+                    onClick={() => setMcpOpen((v) => !v)}
                   >
                     MCP
                     <span className="mcp-item-hint">›</span>
