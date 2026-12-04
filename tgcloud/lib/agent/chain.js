@@ -16,8 +16,6 @@ import {
 import { sendFinal } from "../chatDraft.js";
 import { resolveSelection } from "../nvidia.js";
 import { MAX_OUTPUT_TOKENS, TEMPERATURE } from "../config.js";
-import { oauthDepsOrNull } from "../oauthDeps.js";
-import { mcpTokensForTask } from "../oauthStore.js";
 
 function genNonce() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -61,9 +59,6 @@ async function dispatch(turn, task, extra = {}) {
     // Включённые пользователем инструменты (v13 телефон фильтрует по списку;
     // отсутствующее поле = «все включены» — совместимость со старыми ходами).
     ...(Array.isArray(task.tools) ? { tools: task.tools } : {}),
-    // MCP-токены подключенных сервисов (только access, только на время хода;
-    // телефон v14 держит их в памяти). Пусто/ошибка — поле не ставится.
-    ...(task.mcp && Object.keys(task.mcp).length ? { mcp: task.mcp } : {}),
   };
 }
 
@@ -110,19 +105,6 @@ async function chatTask(ctx) {
   const tools = ["web_search", "open_url"].filter(
     (n) => prefs?.[n] !== false,
   );
-  // MCP-сервисы: подключенные пользователем с включенным тумблером
-  // (users.tools: prefs[service] !== false). Любой сбой OAuth не должен
-  // ломать ход — просто идём без mcp-токенов.
-  let mcp = {};
-  try {
-    const deps = await oauthDepsOrNull();
-    if (deps) {
-      const all = await mcpTokensForTask(deps, { tgId: ctx.turn.tgId });
-      mcp = Object.fromEntries(
-        Object.entries(all).filter(([svc]) => prefs?.[svc] !== false),
-      );
-    }
-  } catch (_) {}
   return {
     kind: "chat",
     model,
@@ -131,7 +113,6 @@ async function chatTask(ctx) {
     effort: reasoningEffort,
     messages,
     tools,
-    mcp,
     opts: {
       temperature: TEMPERATURE,
       maxTokens: MAX_OUTPUT_TOKENS,
