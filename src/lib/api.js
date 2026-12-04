@@ -87,6 +87,12 @@ export async function oauthDisconnect(service) {
   return callEndpoint("oauthDisconnect", { service });
 }
 
+// Админ: OAuth-ключи сервиса шифруются и сохраняются в защищённую таблицу
+// app_secrets (Telegram Serverless). Секреты наружу не возвращаются.
+export async function adminOauthSetup(service, creds) {
+  return callEndpoint("adminOauthSetup", { service, ...creds }, { timeoutMs: 45e3 });
+}
+
 export function errorText(err) {
   if (!err) return "Что-то пошло не так. Попробуйте ещё раз.";
   if (err.type === "UNAUTHORIZED")

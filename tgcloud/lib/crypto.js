@@ -179,10 +179,25 @@ export async function deriveKeys(encKeyB64) {
   if (raw.length !== 32) {
     throw new Error("OAUTH_ENC_KEY must be 32 bytes base64");
   }
+  return deriveKeysRaw(raw);
+}
+
+export async function deriveKeysRaw(raw) {
+  if (!(raw instanceof Uint8Array) || raw.length !== 32) {
+    throw new Error("deriveKeysRaw: нужен 32-байтный ключ");
+  }
   return {
     aesKey: hkdfBytes(raw, "sawap-oauth-v1:aes", 32),
     hmacKey: hkdfBytes(raw, "sawap-oauth-v1:hmac", 32),
   };
+}
+
+// Мастер-ключ защищённой таблицы секретов: HKDF из уже существующего секрета
+// платформы (BOT_TOKEN из secrets.js). Решение владельца: секреты OAuth
+// хранятся ТОЛЬКО в защищённой таблице app_secrets (Telegram Serverless),
+// ничего в .env сверх существующего не добавляется.
+export async function deriveMasterKey(secretStr) {
+  return hkdfBytes(te.encode(String(secretStr ?? "")), "sawap-secrets-v1:master", 32);
 }
 
 // Таблица S-box доступна тестам (проверка против FIPS-197).

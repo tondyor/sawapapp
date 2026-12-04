@@ -207,3 +207,14 @@ export async function fetchInstallations(deps, accessToken, service = "github") 
     accountLogin: String(i?.account?.login ?? ""),
   }));
 }
+
+// Username бота для моста OAuth (публичное значение): getMe с BOT_TOKEN.
+// Никакого ввода от владельца не требует.
+export async function fetchBotUsername(deps, botToken) {
+  const res = await deps.fetch(`https://api.telegram.org/bot${botToken}/getMe`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const j = await res.json();
+  const username = String(j?.result?.username ?? "").trim();
+  if (!username) throw new Error("getMe: пустой username");
+  return username;
+}

@@ -49,9 +49,9 @@ await test("parseBridgePayload: мусор → null", async () => {
 });
 
 await test("buildTmeUrl: t.me/<bot>?startapp=<payload>", async () => {
-  const { buildTmeUrl, BOT_USERNAME } = await import("../src/lib/oauthCb.js");
-  const url = buildTmeUrl("cb_xxx");
-  assert.ok(url.startsWith(`https://t.me/${BOT_USERNAME}?startapp=cb_xxx`), url);
+  const { buildTmeUrl } = await import("../src/lib/oauthCb.js");
+  const url = buildTmeUrl("sawapbot", "cb_xxx");
+  assert.equal(url, "https://t.me/sawapbot?startapp=cb_xxx");
 });
 
 console.log(ok.length ? "ok   - " + ok.join("\nok   - ") : "");

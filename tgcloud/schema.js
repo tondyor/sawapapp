@@ -175,3 +175,17 @@ export const oauthPending = table("oauth_pending", {
     sql`(unixepoch() * 1000)`,
   ),
 });
+
+// app_secrets — ЗАЩИЩЁННАЯ таблица секретов приложения (решение владельца:
+// все ключи хранятся ТОЛЬКО здесь, в Telegram Serverless; ничего в .env
+// сверх уже существующего BOT_TOKEN). OAuth-креденшелы сервисов вводит
+// владелец в админ-панели Mini App; в таблице лежат AES-256-GCM шифротексты
+// (ключ выводится из BOT_TOKEN, AAD = имя секрета). Наружу не отдаются
+// никогда — только факты «настроено/не настроено».
+export const appSecrets = table("app_secrets", {
+  key: text("key").primaryKey(), // 'github' | 'gmail'
+  enc: json("enc"), // { iv, ct } — шифротекст JSON {clientId, clientSecret, slug}
+  updatedAt: integer("updated_at", { mode: "timestamp" }).default(
+    sql`(unixepoch())`,
+  ),
+});

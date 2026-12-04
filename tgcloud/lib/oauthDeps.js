@@ -1,49 +1,63 @@
-// Сборка deps для oauthStore из секретов (secrets.js, генерируется из .env).
-// Все ключи опциональны: пока владелец не добавил их в .env, oauthConfigured()
-// = false, эндпоинты честно отвечают «не настроено», задания телефону идут
-// без mcp-токенов. Ключи нигде не логируются.
+// Сборка deps для oauthStore. Решение владельца: ВСЕ ключи OAuth хранятся
+// ТОЛЬКО в защищённой таблице app_secrets (Telegram Serverless), вводятся
+// владельцем в админ-панели Mini App; в .env ничего нового нет — мастер-ключ
+// шифрования таблицы выводится из уже существующего BOT_TOKEN (secrets.js).
+// Секреты наружу не отдаются никогда — только факты «настроено/не настроено».
 
-import {
-  OAUTH_ENC_KEY,
-  GITHUB_CLIENT_ID,
-  GITHUB_CLIENT_SECRET,
-  GITHUB_APP_SLUG,
-  GOOGLE_CLIENT_ID,
-  GOOGLE_CLIENT_SECRET,
-} from "./secrets.js";
-import { deriveKeys } from "./crypto.js";
+import { BOT_TOKEN } from "./secrets.js";
+import { deriveMasterKey, deriveKeysRaw } from "./crypto.js";
 import { oauthDbq } from "./oauthDb.js";
-
-export function oauthConfigured() {
-  return Boolean(
-    OAUTH_ENC_KEY &&
-      GITHUB_CLIENT_ID &&
-      GITHUB_CLIENT_SECRET &&
-      GOOGLE_CLIENT_ID &&
-      GOOGLE_CLIENT_SECRET,
-  );
-}
+import { secretsKeys, loadAppSecret } from "./secretsStore.js";
 
 let cachedDeps = null;
+let cachedConfigured = null;
 
-export async function oauthDepsOrNull() {
-  if (!oauthConfigured()) return null;
-  if (!cachedDeps) {
-    cachedDeps = {
-      dbq: oauthDbq(),
-      fetch: globalThis.fetch,
-      keys: await deriveKeys(OAUTH_ENC_KEY),
-      clientIds: {
-        github: { clientId: GITHUB_CLIENT_ID, clientSecret: GITHUB_CLIENT_SECRET },
-        gmail: { clientId: GOOGLE_CLIENT_ID, clientSecret: GOOGLE_CLIENT_SECRET },
-      },
+// Одноразовая сборка: мастер-ключ из BOT_TOKEN + креденшелы из таблицы.
+async function buildDeps() {
+  const dbq = oauthDbq();
+  const keys = await secretsKeys(BOT_TOKEN);
+  const github = await loadAppSecret({ dbq, keys }, { key: "github" });
+  const gmail = await loadAppSecret({ dbq, keys }, { key: "gmail" });
+  const clientIds = {};
+  if (github?.clientId && github?.clientSecret) {
+    clientIds.github = {
+      clientId: github.clientId,
+      clientSecret: github.clientSecret,
+      slug: String(github.slug ?? ""),
     };
   }
-  return cachedDeps;
+  if (gmail?.clientId && gmail?.clientSecret) {
+    clientIds.gmail = {
+      clientId: gmail.clientId,
+      clientSecret: gmail.clientSecret,
+    };
+  }
+  return { dbq, fetch: globalThis.fetch, keys, clientIds };
 }
 
-// Slug GitHub App (не секрет) — для ссылки «Выбрать репозитории».
-export function githubInstallUrl() {
-  const slug = String(GITHUB_APP_SLUG ?? "").trim();
+export async function oauthDepsOrNull() {
+  if (cachedConfigured === null) {
+    cachedDeps = await buildDeps();
+    cachedConfigured = Object.keys(cachedDeps.clientIds).length > 0;
+  }
+  return cachedConfigured ? cachedDeps : null;
+}
+
+// Проверка конфигурации без возврата секретов (для mcpStatus/admin UI).
+export async function oauthServicesConfigured() {
+  if (cachedConfigured === null) await oauthDepsOrNull();
+  return cachedConfigured === true;
+}
+
+// Slug GitHub App — для ссылки «Выбрать репозитории» (не секрет).
+export async function githubInstallUrl() {
+  const deps = await oauthDepsOrNull();
+  const slug = String(deps?.clientIds?.github?.slug ?? "").trim();
   return slug ? `https://github.com/apps/${encodeURIComponent(slug)}/installations/new` : "";
+}
+
+// Сброс кэша после сохранения секретов владельцем (adminOauthSetup).
+export function resetOauthCache() {
+  cachedDeps = null;
+  cachedConfigured = null;
 }

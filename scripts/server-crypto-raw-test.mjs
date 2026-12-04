@@ -35,6 +35,47 @@ await test("SBOX: первые байты совпадают с FIPS-197", async
   }
 });
 
+await test("deriveMasterKey: детерминированный 32-байтный вывод из секрета", async () => {
+  const a = await C.deriveMasterKey("bot-token-abc");
+  const b = await C.deriveMasterKey("bot-token-abc");
+  const c = await C.deriveMasterKey("другой-токен");
+  assert.equal(a.length, 32);
+  assert.equal(Buffer.from(a).toString("hex"), Buffer.from(b).toString("hex"));
+  assert.notEqual(Buffer.from(a).toString("hex"), Buffer.from(c).toString("hex"));
+});
+
+await test("deriveKeysRaw: ключи из байтов мастера, roundtrip работает", async () => {
+  const master = await C.deriveMasterKey("bot-token-abc");
+  const keys = await C.deriveKeysRaw(master);
+  const box = await C.encryptField(keys, "1|github|access", "gho_x");
+  assert.equal(await C.decryptField(keys, "1|github|access", box), "gho_x");
+});
+
+await test("appSecret roundtrip: шифрованный блоб через фейк dbq", async () => {
+  const { deriveMasterKey } = await import("../tgcloud/lib/crypto.js");
+  const store = await import("../tgcloud/lib/secretsStore.js");
+  const mem = new Map();
+  const dbq = {
+    async getAppSecret(k) { return mem.get(k) ?? null; },
+    async upsertAppSecret(row) { mem.set(row.key, { ...row }); },
+    async deleteAppSecret(k) { mem.delete(k); },
+  };
+  const keys = await store.secretsKeys("bot-token-abc");
+  await store.saveAppSecret({ dbq, keys }, { key: "github", data: { clientId: "Iv1.x", clientSecret: "sec", slug: "acme" } });
+  const raw = mem.get("github");
+  assert.ok(!JSON.stringify(raw).includes("sec"), "открытого секрета в таблице нет");
+  const back = await store.loadAppSecret({ dbq, keys }, { key: "github" });
+  assert.equal(back.clientSecret, "sec");
+  assert.equal(back.slug, "acme");
+  // Чужой мастер-ключ не расшифровывает: честный null (не секрет).
+  const wrong = await store.secretsKeys("другой-токен");
+  const wrongOut = await store.loadAppSecret({ dbq, keys: wrong }, { key: "github" });
+  assert.equal(wrongOut, null);
+  // Удаление
+  await store.deleteAppSecret({ dbq }, { key: "github" });
+  assert.equal(mem.get("github"), undefined);
+});
+
 await test("hmacSha256: RFC 4231 case 2", async () => {
   const out = C.hmacSha256Bytes(
     new TextEncoder().encode("Jefe"),

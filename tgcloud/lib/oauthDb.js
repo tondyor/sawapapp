@@ -5,7 +5,7 @@
 
 import { db } from "sdk";
 import { and, eq } from "sdk/db";
-import { userOauth, oauthPending } from "../schema.js";
+import { userOauth, oauthPending, appSecrets, settings } from "../schema.js";
 
 export function oauthDbq() {
   return {
@@ -42,6 +42,35 @@ export function oauthDbq() {
     },
     async deletePending(state) {
       await db.delete(oauthPending).where(eq(oauthPending.state, state)).run();
+    },
+    // --- app_secrets (защищённая таблица секретов приложения) ---
+    async getAppSecret(key) {
+      return db.select().from(appSecrets).where(eq(appSecrets.key, key)).get();
+    },
+    async upsertAppSecret(row) {
+      await db
+        .insert(appSecrets)
+        .values(row)
+        .onConflictDoUpdate({
+          target: appSecrets.key,
+          set: { enc: row.enc, updatedAt: row.updatedAt },
+        })
+        .run();
+    },
+    async deleteAppSecret(key) {
+      await db.delete(appSecrets).where(eq(appSecrets.key, key)).run();
+    },
+    // --- settings (не-секретные; username бота для моста OAuth) ---
+    async getSetting(key) {
+      const row = await db.select().from(settings).where(eq(settings.key, key)).get();
+      return row?.value ?? null;
+    },
+    async setSetting(key, value) {
+      await db
+        .insert(settings)
+        .values({ key, value })
+        .onConflictDoUpdate({ target: settings.key, set: { value, updatedAt: new Date() } })
+        .run();
     },
   };
 }

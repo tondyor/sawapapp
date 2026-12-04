@@ -5,8 +5,9 @@
 // payload = base64url("<signed-state>|<code>") — целиком внутри алфавита
 // A-Za-z0-9_- (ограничение startapp).
 
-// Username бота — публичное значение (заполняется при настройке владельцем).
-export const BOT_USERNAME = "SET_BY_OWNER";
+// Username бота — публичное значение; приходит с сервера (getMe) при
+// oauthStart и хранится в localStorage ("sawap_oauth_bot") до возврата
+// OAuth-редиректа. Константы-заглушки больше нет.
 
 const B64URL =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -123,6 +124,6 @@ export function parseBridgePayload(startappValue) {
   }
 }
 
-export function buildTmeUrl(startapp) {
-  return `https://t.me/${BOT_USERNAME}?startapp=${encodeURIComponent(startapp)}`;
+export function buildTmeUrl(botUsername, startapp) {
+  return `https://t.me/${botUsername}?startapp=${encodeURIComponent(startapp)}`;
 }

@@ -19,20 +19,11 @@ const GEN_ONLY = process.argv.includes("--gen-only");
 // Ключ NVIDIA на сервер не попадает: запросы к нейросетям выполняет ТОЛЬКО
 // телефон-сервер (ключ лежит на телефоне). Серверу нужен только BOT_TOKEN —
 // секрет аутентификации вебхука «задание на телефон» (заголовок X-SAWAP-KEY).
-// OAuth-ключи (GitHub App, Google) и ключ шифрования токенов опциональны:
-// до добавления владельцем в .env экспортируются пустыми строками, OAuth-фичи
-// честно отвечают «не настроено». GITHUB_APP_SLUG — не секрет (ссылка на
-// страницу установки App), но приходит от владельца и лежит в .env.
+// Решение владельца: ВСЕ ключи OAuth (GitHub, Google) хранятся ТОЛЬКО в
+// защищённой таблице app_secrets в Telegram Serverless (вводит владелец в
+// админ-панели, шифруются ключом из BOT_TOKEN) — в .env ничего нового нет.
 const REQUIRED = ["BOT_TOKEN"];
-const EXPORTS = [
-  "BOT_TOKEN",
-  "GITHUB_CLIENT_ID",
-  "GITHUB_CLIENT_SECRET",
-  "GITHUB_APP_SLUG",
-  "GOOGLE_CLIENT_ID",
-  "GOOGLE_CLIENT_SECRET",
-  "OAUTH_ENC_KEY",
-];
+const EXPORTS = ["BOT_TOKEN"];
 // TGCLOUD_TOKEN — платформенный токен деплоя: живёт только в .env, CLI-процессу
 // передаётся через окружение, на диск и в код не попадает.
 const PLATFORM_TOKEN = "TGCLOUD_TOKEN";

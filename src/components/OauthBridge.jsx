@@ -9,7 +9,6 @@ import {
   buildTmeUrl,
   buildBridgePayload,
   parseBridgePayload,
-  BOT_USERNAME,
 } from "../lib/oauthCb.js";
 import { oauthCallback } from "../lib/api.js";
 
@@ -42,15 +41,23 @@ export default function OauthBridge({ bridge }) {
   const [tmeUrl, setTmeUrl] = useState(null);
 
   // Режим browser: строим t.me-ссылку и сразу прыгаем (с фолбэк-кнопкой).
+  // Username бота (публичное значение) кладётся в localStorage при oauthStart —
+  // эта страница открыта вне Telegram, серверу она ничего не должна.
   useEffect(() => {
     if (bridge.mode !== "browser") return;
-    if (BOT_USERNAME === "SET_BY_OWNER") {
+    let botUsername = "";
+    try {
+      botUsername = String(
+        window.localStorage.getItem("sawap_oauth_bot") ?? "",
+      );
+    } catch (_) {}
+    if (!botUsername) {
       setResult({ error: "not_set_up" });
       return;
     }
     let url;
     try {
-      url = buildTmeUrl(buildBridgePayload(bridge.state, bridge.code));
+      url = buildTmeUrl(botUsername, buildBridgePayload(bridge.state, bridge.code));
     } catch (_) {
       setResult({ error: "bad_payload" });
       return;
