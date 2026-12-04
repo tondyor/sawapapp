@@ -11,6 +11,25 @@ export function initTelegram() {
   try {
     tg.disableVerticalSwipes?.();
   } catch (_) {}
+  // Сворачивание/разворачивание и клавиатура меняют высоту вьюпорта —
+  // WebView может оставить смещение документа, и интерфейс уезжает за
+  // экран. Сбрасываем позицию документа на каждом таком событии
+  // (прокрутка контента живёт внутри .chat-scroll и не затрагивается).
+  const resetScroll = () => {
+    try {
+      window.scrollTo(0, 0);
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+    } catch (_) {}
+  };
+  try {
+    tg.onEvent?.("viewportChanged", resetScroll);
+    tg.onEvent?.("contentSafeAreaChanged", resetScroll);
+  } catch (_) {}
+  try {
+    document.addEventListener("visibilitychange", resetScroll);
+    window.addEventListener("orientationchange", resetScroll);
+  } catch (_) {}
   try {
     tg.setHeaderColor("#070a12");
   } catch (_) {}

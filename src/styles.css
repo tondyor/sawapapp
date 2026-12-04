@@ -36,6 +36,13 @@ body {
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   overscroll-behavior: none;
+  /* Документ зафиксирован: ни сворачивание/разворачивание Telegram, ни
+     keyboard/viewport-события не могут сместить интерфейс за экран.
+     Прокрутка — только внутри ленты чата (.chat-scroll). */
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  overflow: hidden;
 }
 button {
   font-family: inherit;
