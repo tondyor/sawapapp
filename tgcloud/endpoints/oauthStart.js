@@ -5,7 +5,13 @@
 import { ensureUser } from "../lib/chat.js";
 import { oauthDepsOrNull } from "../lib/oauthDeps.js";
 import { createPending } from "../lib/oauthStore.js";
-import { buildAuthorizeUrl, fetchBotUsername, MINIAPP_URL } from "../lib/oauth.js";
+import {
+  buildAuthorizeUrl,
+  buildGithubSetupUrl,
+  fetchBotUsername,
+  MINIAPP_URL,
+} from "../lib/oauth.js";
+import { ADMIN_TG_IDS } from "../lib/config.js";
 import { BOT_TOKEN } from "../lib/secrets.js";
 
 const SERVICES = ["github", "gmail"];
@@ -30,6 +36,18 @@ export default async function (input, ctx) {
   const deps = await oauthDepsOrNull();
   const ids = deps.clientIds?.[service];
   if (!ids) {
+    // Приложение ещё не зарегистрировано. Для владельца — автоматический
+    // Manifest flow: клик → GitHub показывает готовую форму → подтверждение →
+    // GitHub сам доставляет креденшелы (никто ничего не вводит руками).
+    if (service === "github" && ADMIN_TG_IDS.includes(ctx.initData.user?.id)) {
+      return {
+        setupUrl: buildGithubSetupUrl({
+          redirectUrl: `${MINIAPP_URL}?ghsetup=1`,
+          callbackUrl: MINIAPP_URL,
+        }),
+        botUsername: await botUsernameOf(deps),
+      };
+    }
     return { error: "not_configured", needSetup: true };
   }
   const { signed } = await createPending(deps, { tgId: userRow.tgId, service });

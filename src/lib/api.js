@@ -94,6 +94,12 @@ export async function adminOauthSetup(service, creds) {
   return callEndpoint("adminOauthSetup", { service, ...creds }, { timeoutMs: 45e3 });
 }
 
+// Автоматическая настройка GitHub App (Manifest flow): GitHub сам доставляет
+// креденшелы кодом; только владелец.
+export async function githubManifestConvert(code) {
+  return callEndpoint("githubManifestConvert", { code }, { timeoutMs: 45e3 });
+}
+
 export function errorText(err) {
   if (!err) return "Что-то пошло не так. Попробуйте ещё раз.";
   if (err.type === "UNAUTHORIZED")

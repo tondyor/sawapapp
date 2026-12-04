@@ -9,14 +9,16 @@ import {
   buildTmeUrl,
   buildBridgePayload,
   parseBridgePayload,
+  decodeGhPayload,
 } from "../lib/oauthCb.js";
-import { oauthCallback } from "../lib/api.js";
+import { oauthCallback, githubManifestConvert } from "../lib/api.js";
 
 const SERVICE_TITLES = { github: "GitHub", gmail: "Gmail" };
 
 function resultView(res) {
   if (!res) return { text: "Завершаем авторизацию…" };
   if (res.ok) {
+    if (res.setup) return { ok: true, text: "GitHub настроен. Теперь подключите его тумблером в SAWAP." };
     const svc = SERVICE_TITLES[res.service] ?? "Сервис";
     return {
       ok: true,
@@ -32,6 +34,8 @@ function resultView(res) {
     network: "Нет связи с сервером. Проверьте соединение и попробуйте ещё раз.",
     bad_payload: "Некорректная ссылка авторизации.",
     not_set_up: "Сервис ещё не настроен.",
+    forbidden: "Настройка доступна только владельцу.",
+    convert_failed: "Ссылка настройки устарела. Создайте приложение заново.",
   };
   return { text: errors[res.error] ?? "Что-то пошло не так. Попробуйте ещё раз." };
 }
@@ -43,8 +47,11 @@ export default function OauthBridge({ bridge }) {
   // Режим browser: строим t.me-ссылку и сразу прыгаем (с фолбэк-кнопкой).
   // Username бота (публичное значение) кладётся в localStorage при oauthStart —
   // эта страница открыта вне Telegram, серверу она ничего не должна.
+  // Два вида колбэка: обычный OAuth (?code&state) и настройка GitHub
+  // (Manifest flow, ?ghsetup=1&code).
   useEffect(() => {
     if (bridge.mode !== "browser") return;
+    const isSetup = Boolean(bridge.ghsetup);
     let botUsername = "";
     try {
       botUsername = String(
@@ -55,9 +62,18 @@ export default function OauthBridge({ bridge }) {
       setResult({ error: "not_set_up" });
       return;
     }
+    let startapp;
+    try {
+      startapp = isSetup
+        ? buildGhSetupPayload(bridge.code)
+        : buildBridgePayload(bridge.state, bridge.code);
+    } catch (_) {
+      setResult({ error: "bad_payload" });
+      return;
+    }
     let url;
     try {
-      url = buildTmeUrl(botUsername, buildBridgePayload(bridge.state, bridge.code));
+      url = buildTmeUrl(botUsername, startapp);
     } catch (_) {
       setResult({ error: "bad_payload" });
       return;
@@ -71,15 +87,30 @@ export default function OauthBridge({ bridge }) {
     return () => clearTimeout(t);
   }, [bridge]);
 
-  // Режим telegram: Mini App открыли по startapp=cb_... — финализируем.
+  // Режим telegram: Mini App открыли по startapp=cb_... (OAuth) или
+  // gh_... (настройка GitHub) — финализируем соответствующим эндпоинтом.
   useEffect(() => {
     if (bridge.mode !== "telegram") return;
-    const parsed = parseBridgePayload(bridge.startParam);
+    const sp = String(bridge.startParam);
+    if (sp.startsWith("gh_")) {
+      const code = decodeGhPayload(sp.slice(3));
+      if (!code) {
+        setResult({ error: "bad_payload" });
+        return;
+      }
+      githubManifestConvert(code)
+        .then((r) =>
+          setResult(r?.ok ? { ok: true, setup: true } : { error: r?.error ?? "network" }),
+        )
+        .catch(() => setResult({ error: "network" }));
+      return;
+    }
+    const parsed = parseBridgePayload(sp);
     if (!parsed) {
       setResult({ error: "bad_payload" });
       return;
     }
-    oauthCallback({ payload: bridge.startParam.slice(3) })
+    oauthCallback({ payload: sp.slice(3) })
       .then((r) =>
         setResult(
           r?.ok

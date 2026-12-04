@@ -456,6 +456,13 @@ export default function Chat({
     }
   };
 
+  // Username бота для моста OAuth-колбэка (публичное значение).
+  const stashBotUsername = (botUsername) => {
+    try {
+      if (botUsername) window.localStorage.setItem("sawap_oauth_bot", botUsername);
+    } catch (_) {}
+  };
+
   const refreshMcpStatuses = async () => {
     try {
       const r = await fetchMcpStatus();
@@ -493,8 +500,10 @@ export default function Chat({
   const svcConnected = (svc) =>
     Boolean(mcpStatuses?.services?.[svc]?.connected);
 
-  // Тумблер сервиса: ON у неподключенного → сразу окно OAuth-подключения;
+  // Тумблер сервиса: ON у неподключенного → сразу окно авторизации платформы;
   // OFF у подключенного — просто выключение (соединение сохраняется).
+  // GitHub у владельца до настройки приложения: тумблер запускает Manifest
+  // flow — GitHub сам создаёт App и сам доставляет креденшелы, без ввода.
   const toggleService = async (svc, checked) => {
     haptic();
     setSvcSettings(null);
@@ -515,13 +524,20 @@ export default function Chat({
         saveUserTools(next)
           .then((rr) => onUserTools?.(rr?.tools ?? next))
           .catch(() => {});
-        try {
-          if (r.botUsername) {
-            window.localStorage.setItem("sawap_oauth_bot", r.botUsername);
-          }
-        } catch (_) {}
+        stashBotUsername(r.botUsername);
         openExternal(r.url);
         setSvcNotice({ svc, text: "Завершите подключение в открывшемся окне" });
+      } else if (r?.setupUrl) {
+        stashBotUsername(r.botUsername);
+        openExternal(r.setupUrl);
+        setSvcNotice({
+          svc,
+          text: "Подтвердите создание приложения на GitHub — это один раз",
+        });
+        setLocalTools((p) => ({ ...(p ?? {}), [svc]: false }));
+        saveUserTools({ ...(localTools ?? {}), [svc]: false })
+          .then((rr) => onUserTools?.(rr?.tools ?? {}))
+          .catch(() => {});
       } else {
         // Откат: и в UI, и на сервере (иначе сервер оставил бы «включено»).
         const reverted = { ...(localTools ?? {}), [svc]: false };
@@ -565,12 +581,11 @@ export default function Chat({
     try {
       const r = await oauthStart(svc);
       if (r?.url) {
-        try {
-          if (r.botUsername) {
-            window.localStorage.setItem("sawap_oauth_bot", r.botUsername);
-          }
-        } catch (_) {}
+        stashBotUsername(r.botUsername);
         openExternal(r.url);
+      } else if (r?.setupUrl) {
+        stashBotUsername(r.botUsername);
+        openExternal(r.setupUrl);
       } else setSvcNotice({ svc, text: "Сервис ещё не настроен" });
     } catch (_) {
       setSvcNotice({ svc, text: "Нет связи с сервером" });

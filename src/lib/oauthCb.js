@@ -127,3 +127,20 @@ export function parseBridgePayload(startappValue) {
 export function buildTmeUrl(botUsername, startapp) {
   return `https://t.me/${botUsername}?startapp=${encodeURIComponent(startapp)}`;
 }
+
+// Payload настройки GitHub (Manifest flow): "gh_" + base64url(code).
+// Код одиночный, без state — маркер gh_ отделяет его от OAuth-моста cb_.
+export function buildGhSetupPayload(code) {
+  return "gh_" + base64urlEncode(String(code));
+}
+
+export function decodeGhPayload(startappValue) {
+  const v = String(startappValue ?? "");
+  if (!v.startsWith("gh_") || v.length <= 3) return null;
+  try {
+    const code = base64urlDecode(v.slice(3));
+    return code || null;
+  } catch {
+    return null;
+  }
+}

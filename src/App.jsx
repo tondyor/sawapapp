@@ -88,15 +88,17 @@ export default function App() {
     initTelegram();
     // Мост OAuth: провайдер прислал код на адрес Mini App. В browser-режиме
     // initData нет (обычный браузер) — чат не инициализируем вовсе.
+    const params = new URLSearchParams(window.location?.search ?? "");
+    const ghsetup = params.get("ghsetup") === "1";
     const cb = parseCallbackParams(window.location?.search ?? "");
     if (cb) {
-      setBridge({ mode: "browser", ...cb });
+      setBridge({ mode: "browser", ...cb, ghsetup });
       return;
     }
     const sp = String(
       window.Telegram?.WebApp?.initDataUnsafe?.start_param ?? "",
     );
-    if (sp.startsWith("cb_") && parseBridgePayload(sp)) {
+    if ((sp.startsWith("cb_") && parseBridgePayload(sp)) || sp.startsWith("gh_")) {
       setBridge({ mode: "telegram", startParam: sp });
       return;
     }

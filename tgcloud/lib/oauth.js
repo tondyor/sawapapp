@@ -221,3 +221,50 @@ export async function fetchBotUsername(deps, botToken) {
   if (!username) throw new Error("getMe: пустой username");
   return username;
 }
+
+// --- Автоматическая настройка GitHub App (Manifest flow) ---
+// Решение владельца: НИКТО не вводит ключи. Админ кликает ссылку → GitHub
+// показывает готовую форму → подтверждение → GitHub сам создаёт App и
+// сам доставляет креденшелы кодом в redirect_url (мост в Mini App) →
+// сервер сохраняет их шифротекстом в app_secrets. После этого все
+// пользователи просто подтверждают авторизацию на платформе.
+
+export function buildGithubSetupUrl({ redirectUrl, callbackUrl, name = "SAWAP MCP" }) {
+  const manifest = {
+    name,
+    url: MINIAPP_URL,
+    hook_attributes: { url: MINIAPP_URL, active: false },
+    redirect_url: redirectUrl,
+    callback_urls: [callbackUrl],
+    setup_url: MINIAPP_URL,
+    description: "MCP для SAWAP: репозитории, код, issues",
+    public: true,
+    default_permissions: {
+      contents: "write",
+      issues: "write",
+      metadata: "read",
+      email_addresses: "read",
+      pull_requests: "read",
+    },
+    default_events: [],
+  };
+  return `https://github.com/settings/apps/new?manifest=${encodeURIComponent(
+    JSON.stringify(manifest),
+  )}`;
+}
+
+// Обмен manifest-кода на креденшелы App (без авторизации — код одноразовый).
+// pem/webhook_secret не возвращаем: webhooks и JWT не используются.
+export async function convertManifest(deps, code) {
+  const res = await deps.fetch(
+    `https://api.github.com/app_manifest/${encodeURIComponent(code)}/conversions`,
+    { method: "POST", headers: { Accept: "application/vnd.github+json" } },
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const j = await res.json();
+  return {
+    clientId: String(j?.client_id ?? ""),
+    clientSecret: String(j?.client_secret ?? ""),
+    slug: String(j?.slug ?? ""),
+  };
+}
