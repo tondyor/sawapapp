@@ -110,53 +110,6 @@ function ribbonState(tMs, V, C1, W) {
   const v = v1 + ((vE - v1) * u) / T2;
   return { p: V - S, v };
 }
-const DIALOG = [
-  {
-    role: "user",
-    text: 'Хочу упаковать услугу "Бренд-старт" и продавать за 120к, а не за часы. Как лучше сформулировать оффер?',
-    delay: 100,
-    duration: 100,
-  },
-  {
-    role: "assistant",
-    agent: "marketer",
-    name: "Маркетолог",
-    color: "#34D399",
-    text: "Позиционируй не через «дизайн», а через результат клиента: «Готовый визуальный пакет за 2 недели — открываешь заявки, получаешь клиентов». Тарифы: 80к / 120к / 200к. Ценник обоснован: клиент экономит 3 месяца найма арт-директора.",
-    delay: 800,
-    duration: 100,
-  },
-  {
-    role: "user",
-    text: "@Копирайтер Напиши заголовок и лид для лендинга тарифа Про — чтобы сразу было понятно ценность и не «водой»",
-    delay: 1600,
-    duration: 100,
-  },
-  {
-    role: "assistant",
-    agent: "copywriter",
-    name: "Копирайтер",
-    color: "#38BDF8",
-    text: "Бренд за 14 дней. Не «логотип», а система, с которой малый бизнес выглядит как игрок. Лендинг, гайдлайн, посты на месяц — ты открываешь заявки, мы закрываем визуал. Старт — на следующей неделе.",
-    delay: 2400,
-    duration: 100,
-  },
-  {
-    role: "user",
-    text: "@Правовед Есть ли риски в таком договоре: «Результат — готовые файлы, правки не ограничены, возврат денег нет»?",
-    delay: 3200,
-    duration: 100,
-  },
-  {
-    role: "assistant",
-    agent: "lawyer",
-    name: "Правовед",
-    color: "#C9A227",
-    text: "Риск высокий: «правки не ограничены» = бесконечная работа за фикс. Замени на «2 раунда правок в тариф, далее — по часовой ставке». «Возврат денег нет» — не пойдет (ст. 16 ЗоЗПП). Добавь: «Возврат 50% до передачи эскизов, после — возврат не предусмотрен» — это юридически чистый вариант.",
-    delay: 4e3,
-    duration: 100,
-  },
-];
 export default function Intro({ onDone, onExit }) {
   const params = React.useMemo(
     () => new URLSearchParams(window.location.search),
@@ -170,7 +123,6 @@ export default function Intro({ onDone, onExit }) {
   const [phase, setPhase] = useState(() =>
     frozen != null && frozen >= T.DIVE ? "dive" : "idle",
   );
-  const [ms, setMs] = useState(0);
   const doneRef = useRef(false);
   const exitFiredRef = useRef(false);
   const skipTimer = useRef(null);
@@ -180,7 +132,6 @@ export default function Intro({ onDone, onExit }) {
   const dimsRef = useRef(null);
   const rootRef = useRef(null);
   const elsRef = useRef(null);
-  const msgRefs = useRef([]);
   const finish = useCallback(() => {
     if (doneRef.current) return;
     doneRef.current = true;
@@ -215,16 +166,6 @@ export default function Intro({ onDone, onExit }) {
     },
     [],
   );
-  useEffect(() => {
-    if (frozen != null) return void 0;
-    const t0 = performance.now();
-    const iv = setInterval(() => {
-      const el = performance.now() - t0;
-      setMs(Math.min(el, T.END));
-      if (el >= T.END) clearInterval(iv);
-    }, 100);
-    return () => clearInterval(iv);
-  }, [frozen]);
   const applyFrame = useCallback((tMs) => {
     const els = elsRef.current;
     if (!els) return;
@@ -245,7 +186,6 @@ export default function Intro({ onDone, onExit }) {
       els.tag.style.opacity = dim;
       els.facts.style.opacity = dim;
       els.ribbon.style.opacity = dim;
-      els.dialog.style.opacity = dim;
       els.hint.style.opacity = dim;
       els.word.style.opacity = String(1 - smooth((p - 0.5) / 0.5));
       els.word.style.transform = `scale(${(1 + 25 * p * p).toFixed(3)})`;
@@ -262,42 +202,7 @@ export default function Intro({ onDone, onExit }) {
     els.tag.style.opacity = String(tagP);
     els.tag.style.transform = `translate3d(0, ${(14 * (1 - tagP)).toFixed(2)}px, 0)`;
     els.facts.style.opacity = String(EASE((tMs - 420) / 420));
-    els.dialog.style.opacity = "1";
     els.hint.style.opacity = String(EASE((tMs - 1100) / 420));
-    let lastVisibleIdx = -1;
-    DIALOG.forEach((msg, i) => {
-      const el = msgRefs.current[i];
-      if (!el) return;
-      const start = msg.delay;
-      const end = start + msg.duration;
-      if (tMs < start) {
-        el.style.opacity = "0";
-        el.style.transform = "translate3d(0, 8px, 0)";
-        return;
-      }
-      lastVisibleIdx = i;
-      if (tMs >= end) {
-        el.style.opacity = "1";
-        el.style.transform = "translate3d(0, 0, 0)";
-        const textEl2 = el.querySelector(".si-msg-text");
-        if (textEl2) textEl2.textContent = msg.text;
-        return;
-      }
-      const progress = (tMs - start) / msg.duration;
-      const words = msg.text.split(" ");
-      const visibleCount = Math.max(1, Math.ceil(words.length * progress));
-      const visibleText = words.slice(0, visibleCount).join(" ");
-      const textEl = el.querySelector(".si-msg-text");
-      if (textEl) textEl.textContent = visibleText;
-      el.style.opacity = String(0.2 + 0.8 * progress);
-      el.style.transform = `translate3d(0, ${(8 * (1 - progress)).toFixed(2)}px, 0)`;
-    });
-    if (lastVisibleIdx >= 0 && els.dialog) {
-      const targetEl = msgRefs.current[lastVisibleIdx];
-      if (targetEl) {
-        targetEl.scrollIntoView({ behavior: "instant", block: "end" });
-      }
-    }
   }, []);
   const measure = useCallback(() => {
     const track = trackRef.current;
@@ -318,13 +223,9 @@ export default function Intro({ onDone, onExit }) {
       tag: root.querySelector(".si-tag"),
       facts: root.querySelector(".si-facts"),
       ribbon: root.querySelector(".si-ribbon"),
-      dialog: root.querySelector(".si-dialog"),
       hint: root.querySelector(".si-hint"),
       halo: root.querySelector(".si-halo"),
     };
-    msgRefs.current = DIALOG.map((_, i) =>
-      root.querySelector(`.si-msg[data-idx="${i}"]`),
-    );
     measure();
     applyFrame(frozen != null ? frozen : 0);
   }, [measure, applyFrame, frozen]);
@@ -360,11 +261,6 @@ export default function Intro({ onDone, onExit }) {
     if (skipTimer.current) return;
     skipTimer.current = setTimeout(() => finish(), T.SKIP);
   }, [phase, finish, frozen, fireExit]);
-  const displayMs = frozen != null ? frozen : ms;
-  const phaseIdx = Math.max(
-    0,
-    Math.min(DIALOG.length - 1, Math.floor((displayMs - 500) / 800)),
-  );
   const rootClass = [
     "intro-si",
     phase === "dive" ? "intro-si--dive" : "",
@@ -378,10 +274,11 @@ export default function Intro({ onDone, onExit }) {
       <div className="si-anchor">
         <h1 className="si-word">SAWAP</h1>
         <p className="si-tag">Команда ИИ-агентов в чате</p>
-        <p className="si-facts">
-          Бесплатно <span className="si-dim">·</span> Без регистрации{" "}
-          <span className="si-dim">·</span> Без VPN
-        </p>
+        <div className="si-facts">
+          <span className="si-fact">Бесплатно</span>
+          <span className="si-fact">Без регистрации</span>
+          <span className="si-fact">Без VPN</span>
+        </div>
       </div>
 
       <div className="si-ribbon" aria-hidden="true">
@@ -392,34 +289,6 @@ export default function Intro({ onDone, onExit }) {
             </span>
           ))}
         </div>
-      </div>
-
-      <div className="si-dialog" aria-hidden="true">
-        {DIALOG.map((msg, i) => (
-          <div
-            key={i}
-            ref={(el) => {
-              msgRefs.current[i] = el;
-            }}
-            className={`si-msg si-msg--${msg.role}`}
-            data-idx={i}
-            style={{ opacity: 0, transform: "translate3d(0, 8px, 0)" }}
-          >
-            {msg.role === "assistant" && (
-              <div className="si-msg-head">
-                <span
-                  className="si-msg-agent"
-                  style={{ background: msg.color }}
-                >
-                  {msg.name}
-                </span>
-              </div>
-            )}
-            <div className="si-msg-bubble">
-              <span className="si-msg-text" />
-            </div>
-          </div>
-        ))}
       </div>
 
       <div className="si-hint">нажми, чтобы пропустить</div>
