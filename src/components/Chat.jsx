@@ -344,7 +344,6 @@ export default function Chat({
   onCopy,
   onEditMessage,
   onRegenerate,
-  onNotice,
   liveTurn,
   onStopTurn,
   serverBusy,
@@ -361,9 +360,24 @@ export default function Chat({
   // Попап настроек MCP-инструментов (меню «+»): открывается и закрывается
   // ТОЛЬКО явным кликом/тапом по пункту — hover-логика на мобильных
   // схлопывала попап сразу после тапа (pointerleave после pointerup).
+  // Тумблеры сохраняются автоматически; при сбое — тихий откат.
   const [mcpOpen, setMcpOpen] = useState(false);
-  const [mcpSaving, setMcpSaving] = useState(false);
   const [localTools, setLocalTools] = useState(null);
+
+  const toggleTool = async (key, checked) => {
+    haptic();
+    const next = {
+      ...(localTools ?? { web_search: true, open_url: true }),
+      [key]: checked,
+    };
+    setLocalTools(next); // оптимистично
+    try {
+      const r = await saveUserTools(next);
+      onUserTools?.(r?.tools ?? next);
+    } catch (_) {
+      setLocalTools((p) => ({ ...(p ?? {}), [key]: !checked })); // откат
+    }
+  };
   const [attachBusy, setAttachBusy] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -432,7 +446,6 @@ export default function Chat({
         setPending((p) => [...p, ...next].slice(0, MAX_ATTACHMENTS));
       }
     } catch (_) {
-      onNotice?.("Не удалось прикрепить: файл слишком большой");
     } finally {
       setAttachBusy(false);
     }
@@ -650,12 +663,7 @@ export default function Chat({
                           type="checkbox"
                           className="mcp-switch"
                           checked={localTools?.web_search !== false}
-                          onChange={(e) =>
-                            setLocalTools((p) => ({
-                              ...(p ?? {}),
-                              web_search: e.target.checked,
-                            }))
-                          }
+                          onChange={(e) => toggleTool("web_search", e.target.checked)}
                         />
                       </label>
                       <label className="mcp-row">
@@ -669,35 +677,9 @@ export default function Chat({
                           type="checkbox"
                           className="mcp-switch"
                           checked={localTools?.open_url !== false}
-                          onChange={(e) =>
-                            setLocalTools((p) => ({
-                              ...(p ?? {}),
-                              open_url: e.target.checked,
-                            }))
-                          }
+                          onChange={(e) => toggleTool("open_url", e.target.checked)}
                         />
                       </label>
-                      <button
-                        className="mcp-save"
-                        disabled={mcpSaving}
-                        onClick={async () => {
-                          haptic();
-                          setMcpSaving(true);
-                          try {
-                            const r = await saveUserTools(localTools);
-                            onUserTools?.(r?.tools ?? localTools);
-                            onNotice?.("Сохранено");
-                            setMcpOpen(false);
-                            setMenuOpen(false);
-                          } catch (_) {
-                            onNotice?.("Не удалось сохранить. Попробуйте ещё раз.");
-                          } finally {
-                            setMcpSaving(false);
-                          }
-                        }}
-                      >
-                        {mcpSaving ? "Сохраняю…" : "Сохранить"}
-                      </button>
                     </div>
                   )}
                 </div>

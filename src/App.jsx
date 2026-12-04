@@ -45,7 +45,6 @@ export default function App() {
   const [turnMap, setTurnMap] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [notice, setNotice] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [conversations, setConversations] = useState([]);
   const [editingId, setEditingId] = useState(null);
@@ -314,9 +313,7 @@ export default function App() {
         setMessages(hist.messages ?? []);
         setCtxInfo(hist.context ?? null);
       }
-    } catch (e) {
-      setNotice(errorText(e));
-    }
+    } catch (_) {}
   }, [updateTurnMap]);
 
   const handleRetry = useCallback(() => {
@@ -351,9 +348,7 @@ export default function App() {
       setConversationId(hist.conversationId ?? id);
       setMessages(hist.messages ?? []);
       setCtxInfo(hist.context ?? null);
-    } catch (e) {
-      setNotice(errorText(e));
-    }
+    } catch (_) {}
   }, []);
 
   const handleDeleteConversation = useCallback(
@@ -384,9 +379,7 @@ export default function App() {
         setError(null);
         lastSent.current = null;
       }
-    } catch (e) {
-      setNotice(errorText(e));
-    }
+    } catch (_) {}
   }, [confirmDelete, conversationId, updateTurnMap]);
 
   const handleEditSave = useCallback(
@@ -543,8 +536,6 @@ export default function App() {
           </button>
         </header>
 
-        {notice && <div className="notice">{notice}</div>}
-
         {loading ? (
           <div className="loader">Загрузка…</div>
         ) : (
@@ -564,15 +555,10 @@ export default function App() {
               setEditContent("");
             }}
             onCopy={(t) => {
-              navigator.clipboard.writeText(t).then(() => {
-                haptic();
-                setNotice("Скопировано");
-                setTimeout(() => setNotice(null), 1200);
-              });
+              navigator.clipboard.writeText(t).then(() => haptic());
             }}
             onEditMessage={setEditingId}
             onRegenerate={handleRegenerate}
-            onNotice={setNotice}
             liveTurn={openTurn}
             onStopTurn={handleStopTurn}
             serverBusy={serverBusy}
