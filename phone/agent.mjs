@@ -583,6 +583,125 @@ function readBody(req) {
   });
 }
 
+// === MCP-клиент (удалённые Streamable HTTP серверы) ===
+// Телефон-агент исполняет инструменты модели (web_search/open_url) через
+// внешние MCP-серверы: JSON-RPC 2.0 поверх HTTP POST, ответ JSON или SSE.
+// Без npm-зависимостей: однофайловый релиз агента не меняется.
+
+let mcpReqId = 0;
+
+export function jsonRpcRequest(id, method, params = {}) {
+  return { jsonrpc: "2.0", id, method, params };
+}
+
+// Ответ MCP может быть application/json ИЛИ text/event-stream: парсим оба.
+// Непарсимые кадры игнорируются, никогда не бросаем.
+export function parseMcpResponses(contentType, text) {
+  const s = String(text ?? "");
+  if (!/text\/event-stream/i.test(String(contentType ?? ""))) {
+    if (!s.trim()) return [];
+    try {
+      const j = JSON.parse(s);
+      return Array.isArray(j) ? j : [j];
+    } catch (_) {
+      return [];
+    }
+  }
+  const out = [];
+  for (const raw of s.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line.startsWith("data:")) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+    try {
+      out.push(JSON.parse(payload));
+    } catch (_) {}
+  }
+  return out;
+}
+
+export function extractSessionId(headers) {
+  if (!headers) return "";
+  const v =
+    typeof headers.get === "function"
+      ? headers.get("mcp-session-id")
+      : headers["mcp-session-id"];
+  return String(v ?? "");
+}
+
+// tools/call отвечает массивом контент-блоков: текст склеиваем,
+// прочие блоки сериализуем как есть.
+export function flattenMcpContent(content) {
+  if (content == null) return "";
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((p) =>
+        p && typeof p === "object" && p.type === "text"
+          ? String(p.text ?? "")
+          : JSON.stringify(p),
+      )
+      .join("\n");
+  }
+  if (typeof content === "object" && content.type === "text")
+    return String(content.text ?? "");
+  return JSON.stringify(content);
+}
+
+// Таймаут поверх внешнего signal (без AbortSignal.any — совместимость).
+export function timeoutSignal(signal, ms) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(new Error("timeout")), ms);
+  const onAbort = () => ac.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
+  return {
+    signal: ac.signal,
+    clear: () => {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", onAbort);
+    },
+  };
+}
+
+// POST JSON-RPC на MCP-сервер. Не-2xx НЕ бросает: вызывающий решает
+// (например, пере-инициализация при потерянной сессии).
+export async function mcpFetchJsonRpc(
+  server,
+  method,
+  params,
+  { session, signal, timeoutMs = 25000, notify = false } = {},
+) {
+  const ts = timeoutSignal(signal, timeoutMs);
+  try {
+    const res = await fetch(String(server.url), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        ...(server.headers ?? {}),
+        ...(session ? { "mcp-session-id": session } : {}),
+      },
+      body: JSON.stringify(
+        notify
+          ? { jsonrpc: "2.0", method, params }
+          : jsonRpcRequest(++mcpReqId, method, params),
+      ),
+      signal: ts.signal,
+    });
+    const text = await res.text();
+    return {
+      status: res.status,
+      sessionId: extractSessionId(res.headers),
+      responses: parseMcpResponses(res.headers.get("content-type"), text),
+    };
+  } finally {
+    ts.clear();
+  }
+}
+
 // === Выполнение задания: стрим NVIDIA + реальный токен-поток в Telegram ===
 const controllers = new Map(); // turnId -> AbortController (последнее задание)
 

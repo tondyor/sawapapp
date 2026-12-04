@@ -14,6 +14,7 @@
     "status": "tgcloud status",
     "run": "tgcloud run",
     "test:phone": "node scripts/phone-update-test.mjs",
+    "test:mcp": "node scripts/phone-mcp-test.mjs",
     "phone:release": "node scripts/phone-release.mjs"
   },
   "dependencies": {
