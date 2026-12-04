@@ -15,6 +15,7 @@
     "run": "tgcloud run",
     "test:phone": "node scripts/phone-update-test.mjs",
     "test:tools": "node scripts/phone-tools-test.mjs",
+    "test:server": "node scripts/server-crypto-test.mjs && node scripts/server-oauth-test.mjs",
     "phone:release": "node scripts/phone-release.mjs"
   },
   "dependencies": {
