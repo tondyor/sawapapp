@@ -512,7 +512,12 @@ export default function Chat({
         openExternal(r.url);
         setSvcNotice({ svc, text: "Завершите подключение в открывшемся окне" });
       } else {
-        setLocalTools((p) => ({ ...(p ?? {}), [svc]: false }));
+        // Откат: и в UI, и на сервере (иначе сервер оставил бы «включено»).
+        const reverted = { ...(localTools ?? {}), [svc]: false };
+        setLocalTools(reverted);
+        saveUserTools(reverted)
+          .then((rr) => onUserTools?.(rr?.tools ?? reverted))
+          .catch(() => {});
         setSvcNotice({
           svc,
           text:
@@ -522,7 +527,11 @@ export default function Chat({
         });
       }
     } catch (_) {
-      setLocalTools((p) => ({ ...(p ?? {}), [svc]: false }));
+      const reverted = { ...(localTools ?? {}), [svc]: false };
+      setLocalTools(reverted);
+      saveUserTools(reverted)
+        .then((rr) => onUserTools?.(rr?.tools ?? reverted))
+        .catch(() => {});
       setSvcNotice({ svc, text: "Нет связи с сервером" });
     } finally {
       setConnBusy((p) => ({ ...p, [svc]: false }));

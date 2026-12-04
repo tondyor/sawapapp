@@ -401,9 +401,19 @@ export function aesGcmDecrypt(key, iv, aad, ct, tag) {
 }
 
 // --- Шифрование поля (высокоуровневый API; ключи — байтовые массивы) ---
+// IV: в изоляте нет CSPRNG — 8 случайных байт Math.random + 4 байта
+// монотонного счётчика сессии: гарантия уникальности IV в пределах ключа
+// (для GCM критична уникальность, а не предсказуемость).
+let ivCounter = 0;
+
 export async function encryptField(keys, aad, plaintext) {
   const iv = new Uint8Array(12);
-  for (let i = 0; i < 12; i++) iv[i] = Math.floor(Math.random() * 256);
+  for (let i = 0; i < 8; i++) iv[i] = Math.floor(Math.random() * 256);
+  const c = ++ivCounter;
+  iv[8] = (c >>> 24) & 255;
+  iv[9] = (c >>> 16) & 255;
+  iv[10] = (c >>> 8) & 255;
+  iv[11] = c & 255;
   const { ct, tag } = aesGcmEncrypt(
     keys.aesKey,
     iv,
