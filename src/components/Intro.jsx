@@ -6,7 +6,9 @@ import React, {
   useLayoutEffect,
 } from "react";
 import "../intro.css";
-const T = { END: 6e3, DIVE: 5500, SKIP: 180 };
+// Общая длительность заставки 2.8 с: появление (rise) без изменений,
+// hold короче, dive — те же 0.5 с фейд-аута перед передачей в чат.
+const T = { END: 2.8e3, DIVE: 2.3e3, SKIP: 180 };
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const smooth = (x) => {
   const u = clamp01(x);
