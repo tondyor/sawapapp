@@ -24,34 +24,41 @@ export default function ProfileSheet({ user, onClose }) {
             ×
           </button>
         </div>
-        {user?.photoUrl ? (
-          <img
-            className="profile-avatar"
-            src={user.photoUrl}
-            alt=""
-            onError={(e) => {
-              e.currentTarget.style.display = "none";
-              const f = document.createElement("div");
-              f.className = "profile-avatar-fallback";
-              f.textContent = userInitials(user);
-              e.currentTarget.after(f);
-            }}
-          />
-        ) : (
-          <div className="profile-avatar-fallback">{userInitials(user)}</div>
-        )}
-        <div className="profile-name">
-          <span>
-            {[user?.name, user?.lastName].filter(Boolean).join(" ") || "SAWAP"}
-          </span>
-          {user?.isPremium ? <span className="prem-badge">Prem</span> : null}
-        </div>
-        {(user?.tgId != null || user?.username) && (
-          <div className="profile-meta">
-            {user?.tgId != null ? <span>{String(user.tgId)}</span> : <span />}
-            {user?.username ? <span>@{user.username}</span> : null}
+        <div className="profile-head">
+          {user?.photoUrl ? (
+            <img
+              className="profile-avatar"
+              src={user.photoUrl}
+              alt=""
+              onError={(e) => {
+                e.currentTarget.style.display = "none";
+                const f = document.createElement("div");
+                f.className = "profile-avatar-fallback";
+                f.textContent = userInitials(user);
+                e.currentTarget.after(f);
+              }}
+            />
+          ) : (
+            <div className="profile-avatar-fallback">{userInitials(user)}</div>
+          )}
+          <div className="profile-info">
+            <div className="profile-name">
+              <span>
+                {[user?.name, user?.lastName].filter(Boolean).join(" ") ||
+                  "SAWAP"}
+              </span>
+              {user?.isPremium ? (
+                <span className="prem-badge">Prem</span>
+              ) : null}
+            </div>
+            {user?.username ? (
+              <div className="profile-username">@{user.username}</div>
+            ) : null}
+            {user?.tgId != null ? (
+              <div className="profile-tgid">{String(user.tgId)}</div>
+            ) : null}
           </div>
-        )}
+        </div>
       </div>
     </div>,
     document.body,

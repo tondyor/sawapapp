@@ -961,14 +961,23 @@ button {
   cursor: pointer;
   padding: 2px 6px;
 }
-/* Профиль пользователя (кнопка-аватар в шапке): аватар, имя, строки данных. */
+/* Профиль пользователя (кнопка-аватар в шапке): аватар прижат к левому
+   краю, справа — имя (+Prem), username и Telegram ID в три строки,
+   блок ровно в высоту аватара. */
+.profile-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 6px 0 14px;
+}
 .profile-avatar {
   display: block;
   width: 76px;
   height: 76px;
   border-radius: 50%;
   object-fit: cover;
-  margin: 6px auto 8px;
+  margin: 0;
+  flex: 0 0 auto;
   border: 1px solid var(--border);
 }
 .profile-avatar-fallback {
@@ -977,21 +986,29 @@ button {
   width: 76px;
   height: 76px;
   border-radius: 50%;
-  margin: 6px auto 8px;
+  margin: 0;
+  flex: 0 0 auto;
   border: 1px solid var(--border);
   background: var(--panel);
   color: var(--accent);
   font-size: 30px;
   font-weight: 700;
 }
+.profile-info {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 76px;
+  min-width: 0;
+  flex: 1;
+}
 .profile-name {
   display: flex;
   align-items: center;
-  justify-content: center;
   gap: 8px;
   font-size: 17px;
   font-weight: 700;
-  margin: 0 0 4px;
+  margin: 0;
 }
 /* Бейдж Telegram Premium справа от имени в профиле. */
 .prem-badge {
@@ -1004,15 +1021,12 @@ button {
   background: rgba(245, 179, 76, 0.14);
   border: 1px solid rgba(245, 179, 76, 0.4);
 }
-/* Telegram ID слева, @username справа — одна строка под именем. */
-.profile-meta {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
+/* Username и Telegram ID — строки без подписи. */
+.profile-username,
+.profile-tgid {
   color: var(--muted);
   font-size: 14px;
-  margin: 0 0 12px;
+  margin: 0;
   word-break: break-all;
 }
 .model-list {
