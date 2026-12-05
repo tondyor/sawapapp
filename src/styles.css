@@ -131,19 +131,19 @@ button {
 }
 .fx-a {
   background: radial-gradient(circle, #17c964 0%, transparent 62%);
-  animation: fx-a 7s ease-in-out infinite alternate;
+  animation: fx-a 3.5s ease-in-out infinite alternate;
 }
 .fx-b {
   background: radial-gradient(circle, #ff8a00 0%, transparent 62%);
-  animation: fx-b 9s ease-in-out infinite alternate;
+  animation: fx-b 4.5s ease-in-out infinite alternate;
 }
 .fx-c {
   background: radial-gradient(circle, #2340c8 0%, transparent 62%);
-  animation: fx-c 11s ease-in-out infinite alternate;
+  animation: fx-c 5.5s ease-in-out infinite alternate;
 }
 .fx-d {
   background: radial-gradient(circle, #c96f4a 0%, transparent 62%);
-  animation: fx-d 13s ease-in-out infinite alternate;
+  animation: fx-d 6.5s ease-in-out infinite alternate;
 }
 @keyframes fx-a {
   0% { transform: translate(-45%, -55%) scale(0.8); }
