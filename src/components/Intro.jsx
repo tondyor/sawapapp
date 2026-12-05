@@ -8,7 +8,8 @@ import React, {
 import "../intro.css";
 // Общая длительность заставки 2.8 с: появление (rise) без изменений,
 // hold короче, dive — те же 0.5 с фейд-аута перед передачей в чат.
-const T = { END: 2.8e3, DIVE: 2.3e3, SKIP: 180 };
+// FADE — проявление из черного в начале и растворение в темноте в конце.
+const T = { END: 2.8e3, DIVE: 2.3e3, SKIP: 180, FADE: 300 };
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const smooth = (x) => {
   const u = clamp01(x);
@@ -103,7 +104,11 @@ export default function Intro({ onDone, onExit }) {
     }
     if (tMs >= T.DIVE) {
       const p = clamp01((tMs - T.DIVE) / (T.END - T.DIVE));
-      els.root.style.opacity = String(1 - smooth((p - 0.08) / 0.92));
+      // Весь экран (фон-изображение вместе с текстом) растворяется в
+      // темноте только за последние FADE мс анимации.
+      els.root.style.opacity = String(
+        1 - smooth(clamp01((tMs - (T.END - T.FADE)) / T.FADE)),
+      );
       const dim = String(1 - clamp01(p / 0.15));
       if (els.tag) els.tag.style.opacity = dim;
       els.hint.style.opacity = dim;
@@ -115,6 +120,8 @@ export default function Intro({ onDone, onExit }) {
       els.halo.style.transform = `scale(${(0.2 + 15.8 * (1 - (1 - p) * (1 - p))).toFixed(3)})`;
       return;
     }
+    // Первые FADE мс — весь экран проявляется из черного фона.
+    els.root.style.opacity = String(smooth(clamp01(tMs / T.FADE)));
     const rise = RISE((tMs - 120) / 560);
     els.word.style.opacity = String(rise);
     els.word.style.transform = `translate3d(0, ${(14 * (1 - rise)).toFixed(2)}px, 0)`;
