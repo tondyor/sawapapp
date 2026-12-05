@@ -69,6 +69,12 @@ export async function saveUserTools(tools) {
   return callEndpoint("userTools", { tools });
 }
 
+// Профиль текущего пользователя: вся строка таблицы users
+// (аватар, имя, username, premium, инструменты, даты).
+export async function fetchMe() {
+  return callEndpoint("me", {});
+}
+
 export function errorText(err) {
   if (!err) return "Что-то пошло не так. Попробуйте ещё раз.";
   if (err.type === "UNAUTHORIZED")

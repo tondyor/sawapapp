@@ -76,8 +76,31 @@ button {
   background: rgba(7, 10, 18, 0.45); /* фон видно сквозь шапку */
   backdrop-filter: blur(14px);
 }
-.header .icon-btn:last-child {
+.header .avatar-btn {
   margin-left: auto;
+}
+/* Кнопка-аватар пользователя в шапке (справа от «+»): открывает профиль. */
+.avatar-btn {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  padding: 0;
+}
+.avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.avatar-fallback {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--accent);
 }
 .icon-btn {
   display: grid;
@@ -934,6 +957,59 @@ button {
   cursor: pointer;
   padding: 2px 6px;
 }
+/* Профиль пользователя (кнопка-аватар в шапке): аватар, имя, строки данных. */
+.profile-avatar {
+  display: block;
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  object-fit: cover;
+  margin: 6px auto 8px;
+  border: 1px solid var(--border);
+}
+.profile-avatar-fallback {
+  display: grid;
+  place-items: center;
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  margin: 6px auto 8px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--accent);
+  font-size: 30px;
+  font-weight: 700;
+}
+.profile-name {
+  text-align: center;
+  font-size: 17px;
+  font-weight: 700;
+  margin: 0 0 12px;
+}
+.profile-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.profile-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  font-size: 14px;
+}
+.profile-row-label {
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+.profile-row-value {
+  text-align: right;
+  word-break: break-word;
+}
 .model-list {
   display: flex;
   flex-direction: column;
@@ -1325,7 +1401,6 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 12px;
 }
 .drawer-title {
   font-size: 17px;

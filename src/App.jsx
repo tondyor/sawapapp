@@ -10,6 +10,7 @@ import {
   editMessage as editMsg,
   errorText,
   fetchUserTools,
+  fetchMe,
 } from "./lib/api.js";
 import {
   loadCachedOptions,
@@ -19,6 +20,7 @@ import {
   clampEffort,
 } from "./lib/models.js";
 import Drawer from "./components/Drawer.jsx";
+import ProfileSheet, { userInitials } from "./components/ProfileSheet.jsx";
 import {
   startTurn as apiStartTurn,
   regenerateFrom as apiRegenerateFrom,
@@ -67,6 +69,10 @@ export default function App() {
   // сервер хранит per-user, null-колонка = оба включены.
   const [userTools, setUserTools] = useState(null);
   const userToolsTouched = useRef(false);
+  // Профиль текущего пользователя (строка users) для кнопки-аватара
+  // в шапке и шторки профиля.
+  const [me, setMe] = useState(null);
+  const [profileOpen, setProfileOpen] = useState(false);
   const lastSent = useRef(null);
   const turnMapRef = useRef({});
   const convIdRef = useRef(null);
@@ -91,6 +97,10 @@ export default function App() {
       .then((r) => {
         if (!userToolsTouched.current) setUserTools(r?.tools ?? null);
       })
+      .catch(() => {});
+    // Данные пользователя для аватара в шапке и шторки профиля.
+    fetchMe()
+      .then((r) => setMe(r?.user ?? null))
       .catch(() => {});
   }, []);
 
@@ -533,6 +543,24 @@ export default function App() {
           >
             <IconPlus size={18} />
           </button>
+          <button
+            className="avatar-btn"
+            onClick={() => {
+              haptic();
+              setProfileOpen(true);
+              // Свежие данные профиля (последний визит обновился только что).
+              fetchMe()
+                .then((r) => setMe(r?.user ?? null))
+                .catch(() => {});
+            }}
+            aria-label="Профиль"
+          >
+            {me?.photoUrl ? (
+              <img className="avatar-img" src={me.photoUrl} alt="" />
+            ) : (
+              <span className="avatar-fallback">{userInitials(me)}</span>
+            )}
+          </button>
         </header>
 
         {loading ? (
@@ -579,6 +607,10 @@ export default function App() {
           onNewChat={handleNewChat}
           onClose={() => setDrawerOpen(false)}
         />
+
+        {profileOpen && (
+          <ProfileSheet user={me} onClose={() => setProfileOpen(false)} />
+        )}
 
         {confirmDelete && (
           <div
