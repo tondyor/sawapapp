@@ -8,30 +8,9 @@ export function userInitials(user) {
   return (a[0] ?? "") + (b[0] ?? "") || "S";
 }
 
-function fmtDate(ms) {
-  if (!ms) return "—";
-  const d = new Date(ms);
-  const p = (n) => String(n).padStart(2, "0");
-  return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(
-    d.getHours(),
-  )}:${p(d.getMinutes())}`;
-}
-
-// Шторка профиля: аватар + все данные пользователя из таблицы users.
-// Портал в body и общие классы шторки моделей — та же нижняя панель.
+// Шторка профиля: аватар, имя (+бейдж Prem у премиум-аккаунтов), username
+// без подписи и Telegram ID. Портал в body и общие классы шторки моделей.
 export default function ProfileSheet({ user, onClose }) {
-  const tools = user?.tools ?? null;
-  const rows = [
-    ["Имя", [user?.name, user?.lastName].filter(Boolean).join(" ") || "—"],
-    ["Username", user?.username ? "@" + user.username : "—"],
-    ["Telegram ID", user?.tgId != null ? String(user.tgId) : "—"],
-    ["Язык", user?.languageCode ?? "—"],
-    ["Telegram Premium", user?.isPremium ? "Да" : "Нет"],
-    ["Веб-поиск", tools?.web_search === false ? "Выкл" : "Вкл"],
-    ["Чтение страниц", tools?.open_url === false ? "Выкл" : "Вкл"],
-    ["В приложении с", fmtDate(user?.createdAt)],
-    ["Последний визит", fmtDate(user?.lastSeenAt)],
-  ];
   return createPortal(
     <div className="model-sheet-overlay" onClick={onClose}>
       <div className="model-sheet" onClick={(e) => e.stopPropagation()}>
@@ -62,16 +41,22 @@ export default function ProfileSheet({ user, onClose }) {
           <div className="profile-avatar-fallback">{userInitials(user)}</div>
         )}
         <div className="profile-name">
-          {[user?.name, user?.lastName].filter(Boolean).join(" ") || "SAWAP"}
+          <span>
+            {[user?.name, user?.lastName].filter(Boolean).join(" ") || "SAWAP"}
+          </span>
+          {user?.isPremium ? <span className="prem-badge">Prem</span> : null}
         </div>
-        <div className="profile-rows">
-          {rows.map(([label, value]) => (
-            <div className="profile-row" key={label}>
-              <span className="profile-row-label">{label}</span>
-              <span className="profile-row-value">{value}</span>
+        {user?.username ? (
+          <div className="profile-username">@{user.username}</div>
+        ) : null}
+        {user?.tgId != null && (
+          <div className="profile-rows">
+            <div className="profile-row">
+              <span className="profile-row-label">Telegram ID</span>
+              <span className="profile-row-value">{String(user.tgId)}</span>
             </div>
-          ))}
-        </div>
+          </div>
+        )}
       </div>
     </div>,
     document.body,

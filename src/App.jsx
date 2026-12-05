@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from "react";
-import { IconPlus } from "./components/icons.jsx";
+import { IconCompose } from "./components/icons.jsx";
 import Chat from "./components/Chat.jsx";
 import Intro from "./components/Intro.jsx";
 import { initTelegram, haptic } from "./lib/tg.js";
@@ -536,15 +536,16 @@ export default function App() {
               />
             </svg>
           </button>
-          <button
-            className="icon-btn"
-            onClick={handleNewChat}
-            aria-label="Новый диалог"
-          >
-            <IconPlus size={18} />
-          </button>
-          <button
-            className="avatar-btn"
+          <div className="header-right">
+            <button
+              className="icon-btn"
+              onClick={handleNewChat}
+              aria-label="Новый диалог"
+            >
+              <IconCompose size={18} />
+            </button>
+            <button
+              className="avatar-btn"
             onClick={() => {
               haptic();
               setProfileOpen(true);
@@ -560,7 +561,8 @@ export default function App() {
             ) : (
               <span className="avatar-fallback">{userInitials(me)}</span>
             )}
-          </button>
+            </button>
+          </div>
         </header>
 
         {loading ? (

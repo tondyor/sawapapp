@@ -76,8 +76,12 @@ button {
   background: rgba(7, 10, 18, 0.45); /* фон видно сквозь шапку */
   backdrop-filter: blur(14px);
 }
-.header .avatar-btn {
+/* Правая группа шапки: «новый чат» + аватар, прижатые друг к другу. */
+.header-right {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 /* Кнопка-аватар пользователя в шапке (справа от «+»): открывает профиль. */
 .avatar-btn {
@@ -981,10 +985,32 @@ button {
   font-weight: 700;
 }
 .profile-name {
-  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   font-size: 17px;
   font-weight: 700;
+  margin: 0 0 4px;
+}
+/* Бейдж Telegram Premium справа от имени в профиле. */
+.prem-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #f5b34c;
+  background: rgba(245, 179, 76, 0.14);
+  border: 1px solid rgba(245, 179, 76, 0.4);
+}
+/* Username без подписи: одна строка под именем. */
+.profile-username {
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
   margin: 0 0 12px;
+  word-break: break-all;
 }
 .profile-rows {
   display: flex;
