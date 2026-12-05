@@ -46,15 +46,10 @@ export default function ProfileSheet({ user, onClose }) {
           </span>
           {user?.isPremium ? <span className="prem-badge">Prem</span> : null}
         </div>
-        {user?.username ? (
-          <div className="profile-username">@{user.username}</div>
-        ) : null}
-        {user?.tgId != null && (
-          <div className="profile-rows">
-            <div className="profile-row">
-              <span className="profile-row-label">Telegram ID</span>
-              <span className="profile-row-value">{String(user.tgId)}</span>
-            </div>
+        {(user?.tgId != null || user?.username) && (
+          <div className="profile-meta">
+            {user?.tgId != null ? <span>{String(user.tgId)}</span> : <span />}
+            {user?.username ? <span>@{user.username}</span> : null}
           </div>
         )}
       </div>
