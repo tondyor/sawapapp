@@ -102,13 +102,17 @@ export default function Intro({ onDone, onExit }) {
       els.root.style.opacity = String(1 - clamp01((tMs - skipAt) / T.SKIP));
       return;
     }
+    // Фон-изображение: сквозь черный экран проявляется за первые FADE мс
+    // и в него же растворяется за последние FADE мс анимации.
+    const bgO =
+      tMs <= T.FADE
+        ? smooth(clamp01(tMs / T.FADE))
+        : tMs >= T.END - T.FADE
+          ? 1 - smooth(clamp01((tMs - (T.END - T.FADE)) / T.FADE))
+          : 1;
+    els.bg.style.opacity = String(bgO);
     if (tMs >= T.DIVE) {
       const p = clamp01((tMs - T.DIVE) / (T.END - T.DIVE));
-      // Весь экран (фон-изображение вместе с текстом) растворяется в
-      // темноте только за последние FADE мс анимации.
-      els.root.style.opacity = String(
-        1 - smooth(clamp01((tMs - (T.END - T.FADE)) / T.FADE)),
-      );
       const dim = String(1 - clamp01(p / 0.15));
       if (els.tag) els.tag.style.opacity = dim;
       els.hint.style.opacity = dim;
@@ -120,8 +124,6 @@ export default function Intro({ onDone, onExit }) {
       els.halo.style.transform = `scale(${(0.2 + 15.8 * (1 - (1 - p) * (1 - p))).toFixed(3)})`;
       return;
     }
-    // Первые FADE мс — весь экран проявляется из черного фона.
-    els.root.style.opacity = String(smooth(clamp01(tMs / T.FADE)));
     const rise = RISE((tMs - 120) / 560);
     els.word.style.opacity = String(rise);
     els.word.style.transform = `translate3d(0, ${(14 * (1 - rise)).toFixed(2)}px, 0)`;
@@ -137,6 +139,7 @@ export default function Intro({ onDone, onExit }) {
     if (!root) return;
     elsRef.current = {
       root,
+      bg: root.querySelector(".si-bg"),
       word: root.querySelector(".si-word"),
       tag: root.querySelector(".si-tag"),
       hint: root.querySelector(".si-hint"),
@@ -185,6 +188,7 @@ export default function Intro({ onDone, onExit }) {
     .join(" ");
   return (
     <div ref={rootRef} className={rootClass} onPointerDown={handleSkip}>
+      <div className="si-bg" aria-hidden="true" />
       <div className="si-anchor">
         <h1 className="si-word">SAWAP</h1>
       </div>

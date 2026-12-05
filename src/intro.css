@@ -8,9 +8,9 @@
   padding: calc(env(safe-area-inset-top, 0px) + 16px) 12px
     calc(env(safe-area-inset-bottom, 0px) + 46px);
   gap: 20px;
-  /* Фон заставки: bu.webp (сова), покрывает экран; подложка --bg —
-     на время загрузки картинки. */
-  background: var(--bg) url("/bu.webp") center / cover no-repeat;
+  /* База заставки — всегда полностью черный экран; изображение совы
+     лежит отдельным слоем .si-bg и проявляется сквозь черноту. */
+  background: var(--bg);
   color: var(--text);
   overflow: hidden;
   touch-action: manipulation;
@@ -19,6 +19,15 @@
   -webkit-user-select: none;
 }
 .intro-si--dive {
+  pointer-events: none;
+}
+/* Слой с изображением совы: проявляется из черного за первые 0.3 с
+   и растворяется в нем за последние 0.3 с (opacity ведет Intro.jsx). */
+.si-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: url("/bu.webp") center / cover no-repeat;
   pointer-events: none;
 }
 .intro-si--skip {
