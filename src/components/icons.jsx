@@ -258,52 +258,6 @@ export function IconChevron({ size = 16 }) {
     </svg>
   );
 }
-const STARS = Array.from({ length: 46 }, (_, i) => {
-  const x = ((i * 137.508) % 100).toFixed(2);
-  const y = ((i * 61.803) % 100).toFixed(2);
-  const r = (0.5 + ((i * 7) % 10) / 12).toFixed(2);
-  const o = (0.12 + ((i * 13) % 10) / 22).toFixed(2);
-  return { x, y, r, o };
-});
-export function Background() {
-  return (
-    <svg
-      className="bg-svg"
-      viewBox="0 0 100 100"
-      preserveAspectRatio="xMidYMid slice"
-      aria-hidden="true"
-    >
-      <defs>
-        <radialGradient id="bg-orb1" cx="0.5" cy="0.5" r="0.5">
-          <stop stopColor="#4D5BF5" stopOpacity="0.5" />
-          <stop offset="1" stopColor="#4D5BF5" stopOpacity="0" />
-        </radialGradient>
-        <radialGradient id="bg-orb2" cx="0.5" cy="0.5" r="0.5">
-          <stop stopColor="#8A3FF0" stopOpacity="0.36" />
-          <stop offset="1" stopColor="#8A3FF0" stopOpacity="0" />
-        </radialGradient>
-        <radialGradient id="bg-orb3" cx="0.5" cy="0.5" r="0.5">
-          <stop stopColor="#1E9E8A" stopOpacity="0.22" />
-          <stop offset="1" stopColor="#1E9E8A" stopOpacity="0" />
-        </radialGradient>
-      </defs>
-      <rect width="100" height="100" fill="#070A12" />
-      <ellipse cx="18" cy="8" rx="42" ry="30" fill="url(#bg-orb1)" />
-      <ellipse cx="92" cy="26" rx="40" ry="32" fill="url(#bg-orb2)" />
-      <ellipse cx="70" cy="98" rx="46" ry="30" fill="url(#bg-orb3)" />
-      {STARS.map((s, i) => (
-        <circle
-          key={i}
-          cx={s.x}
-          cy={s.y}
-          r={s.r * 0.14}
-          fill="#DDE4FF"
-          opacity={s.o}
-        />
-      ))}
-    </svg>
-  );
-}
 // Пара одинаковых кнопок композера: «S» (выбор модели) и «+» (вложения).
 // Один viewBox, один размер 20px и одинаковый штрих 2 — кнопки выглядят
 // идентично, в отличие от текстовых глифов (у «S» и «+» разная высота

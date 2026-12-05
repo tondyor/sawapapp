@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from "react";
-import { IconPlus, Background } from "./components/icons.jsx";
+import { IconPlus } from "./components/icons.jsx";
 import Chat from "./components/Chat.jsx";
 import Intro from "./components/Intro.jsx";
 import { initTelegram, haptic } from "./lib/tg.js";
@@ -501,7 +501,6 @@ export default function App() {
   const openTurn = turnMap[conversationId ?? "new"] ?? null;
   return (
     <div className="app" style={{ "--accent": "#7C8CF8" }}>
-      <Background />
       <>
         <header className="header">
           <button
