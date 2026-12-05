@@ -57,7 +57,6 @@ export default function Intro({ onDone, onExit }) {
   const skipAtRef = useRef(null);
   const rootRef = useRef(null);
   const elsRef = useRef(null);
-  const factsRef = useRef(null);
   const finish = useCallback(() => {
     if (doneRef.current) return;
     doneRef.current = true;
@@ -105,7 +104,6 @@ export default function Intro({ onDone, onExit }) {
       els.root.style.opacity = String(1 - smooth((p - 0.08) / 0.92));
       const dim = String(1 - clamp01(p / 0.15));
       if (els.tag) els.tag.style.opacity = dim;
-      els.facts.style.opacity = dim;
       els.hint.style.opacity = dim;
       els.word.style.opacity = String(1 - smooth((p - 0.5) / 0.5));
       els.word.style.transform = `scale(${(1 + 25 * p * p).toFixed(3)})`;
@@ -123,29 +121,7 @@ export default function Intro({ onDone, onExit }) {
       els.tag.style.opacity = String(tagP);
       els.tag.style.transform = `translate3d(0, ${(14 * (1 - tagP)).toFixed(2)}px, 0)`;
     }
-    els.facts.style.opacity = String(EASE((tMs - 420) / 420));
     els.hint.style.opacity = String(EASE((tMs - 1100) / 420));
-  }, []);
-  // УТП автоматически масштабируются: базовый кегль 39.6px (10% меньше
-  // названия) сжимается ровно до того момента, когда каждая из трёх
-  // строк помещается в одну строку без переноса.
-  const fitFacts = useCallback(() => {
-    const facts = factsRef.current;
-    if (!facts) return;
-    const items = facts.querySelectorAll(".si-fact");
-    if (!items.length) return;
-    const base = 39.6;
-    facts.style.fontSize = base + "px";
-    const available = facts.clientWidth;
-    let widest = 0;
-    items.forEach((el) => {
-      widest = Math.max(widest, el.scrollWidth);
-    });
-    if (widest > available && widest > 0) {
-      const scale = available / widest;
-      facts.style.fontSize =
-        (Math.floor(base * scale * 10) / 10).toFixed(1) + "px";
-    }
   }, []);
   useLayoutEffect(() => {
     const root = rootRef.current;
@@ -154,25 +130,18 @@ export default function Intro({ onDone, onExit }) {
       root,
       word: root.querySelector(".si-word"),
       tag: root.querySelector(".si-tag"),
-      facts: root.querySelector(".si-facts"),
       hint: root.querySelector(".si-hint"),
       halo: root.querySelector(".si-halo"),
     };
-    fitFacts();
     applyFrame(frozen != null ? frozen : 0);
-  }, [applyFrame, frozen, fitFacts]);
+  }, [applyFrame, frozen]);
   useEffect(() => {
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(() => {
-        fitFacts();
         applyFrame(frozen != null ? frozen : 0);
       });
     }
-  }, [applyFrame, frozen, fitFacts]);
-  useEffect(() => {
-    window.addEventListener("resize", fitFacts);
-    return () => window.removeEventListener("resize", fitFacts);
-  }, [fitFacts]);
+  }, [applyFrame, frozen]);
   useEffect(() => {
     if (frozen != null) return void 0;
     let raf;
@@ -209,11 +178,6 @@ export default function Intro({ onDone, onExit }) {
     <div ref={rootRef} className={rootClass} onPointerDown={handleSkip}>
       <div className="si-anchor">
         <h1 className="si-word">SAWAP</h1>
-        <div className="si-facts" ref={factsRef}>
-          <span className="si-fact">Бесплатно</span>
-          <span className="si-fact">Без регистрации</span>
-          <span className="si-fact">Без VPN</span>
-        </div>
       </div>
 
 
