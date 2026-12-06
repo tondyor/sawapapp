@@ -6,10 +6,10 @@ import React, {
   useLayoutEffect,
 } from "react";
 import "../intro.css";
-// Общая длительность заставки 2.8 с: появление (rise) без изменений,
-// hold короче, dive — те же 0.5 с фейд-аута перед передачей в чат.
-// FADE — проявление из черного в начале и растворение в темноте в конце.
-const T = { END: 2.8e3, DIVE: 2.3e3, SKIP: 180, FADE: 300 };
+// Общая длительность заставки 2.8 с, отсчет — от момента готовности
+// картинки (img.decode): до него экран чисто черный, ничего не анимируется.
+// FADE_IN — проявление фона из темноты, FADE_OUT — растворение в конце.
+const T = { END: 2.8e3, DIVE: 2.3e3, SKIP: 180, FADE_IN: 450, FADE_OUT: 300 };
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const smooth = (x) => {
   const u = clamp01(x);
@@ -53,12 +53,16 @@ export default function Intro({ onDone, onExit }) {
   const [phase, setPhase] = useState(() =>
     frozen != null && frozen >= T.DIVE ? "dive" : "idle",
   );
+  // Битмап фона готов (img.decode()): таймлайн стартует только после него,
+  // иначе проявление уйдет в пустой слой и сова «вспыхнет» по приходе файла.
+  const [bgReady, setBgReady] = useState(false);
   const doneRef = useRef(false);
   const exitFiredRef = useRef(false);
   const skipTimer = useRef(null);
   const t0Ref = useRef(0);
   const skipAtRef = useRef(null);
   const rootRef = useRef(null);
+  const bgImgRef = useRef(null);
   const elsRef = useRef(null);
   const finish = useCallback(() => {
     if (doneRef.current) return;
@@ -74,20 +78,44 @@ export default function Intro({ onDone, onExit }) {
     exitFiredRef.current = true;
     if (onExit) onExit();
   }, [onExit]);
+  // Ждем decode() фоновой картинки, чтобы проявление шло по готовому битмапу.
+  // Страховка 1.2 с: даже если файл не пришел, приложение не блокируем.
+  // В застывшем режиме кадра (?introAt=) ожидание не нужно.
   useEffect(() => {
-    if (frozen != null) return void 0;
-    const t = setTimeout(() => finishRef.current(), T.END);
-    return () => clearTimeout(t);
+    if (frozen != null) {
+      setBgReady(true);
+      return void 0;
+    }
+    let cancelled = false;
+    const go = () => {
+      if (!cancelled) setBgReady(true);
+    };
+    const fallback = setTimeout(go, 1200);
+    const img = bgImgRef.current;
+    if (img && typeof img.decode === "function") {
+      img.decode().then(go, go);
+    } else {
+      go();
+    }
+    return () => {
+      cancelled = true;
+      clearTimeout(fallback);
+    };
   }, [frozen]);
   useEffect(() => {
-    if (frozen != null) return void 0;
+    if (frozen != null || !bgReady) return void 0;
+    const t = setTimeout(() => finishRef.current(), T.END);
+    return () => clearTimeout(t);
+  }, [frozen, bgReady]);
+  useEffect(() => {
+    if (frozen != null || !bgReady) return void 0;
     const t = setTimeout(() => {
       if (skipAtRef.current != null) return;
       setPhase("dive");
       fireExit();
     }, T.DIVE);
     return () => clearTimeout(t);
-  }, [frozen, fireExit]);
+  }, [frozen, bgReady, fireExit]);
   useEffect(
     () => () => {
       if (skipTimer.current) clearTimeout(skipTimer.current);
@@ -102,13 +130,13 @@ export default function Intro({ onDone, onExit }) {
       els.root.style.opacity = String(1 - clamp01((tMs - skipAt) / T.SKIP));
       return;
     }
-    // Фон-изображение: сквозь черный экран проявляется за первые FADE мс
-    // и в него же растворяется за последние FADE мс анимации.
+    // Фон-изображение: сквозь черный экран проявляется за первые FADE_IN мс
+    // и в него же растворяется за последние FADE_OUT мс анимации.
     const bgO =
-      tMs <= T.FADE
-        ? smooth(clamp01(tMs / T.FADE))
-        : tMs >= T.END - T.FADE
-          ? 1 - smooth(clamp01((tMs - (T.END - T.FADE)) / T.FADE))
+      tMs <= T.FADE_IN
+        ? smooth(clamp01(tMs / T.FADE_IN))
+        : tMs >= T.END - T.FADE_OUT
+          ? 1 - smooth(clamp01((tMs - (T.END - T.FADE_OUT)) / T.FADE_OUT))
           : 1;
     els.bg.style.opacity = String(bgO);
     if (tMs >= T.DIVE) {
@@ -155,7 +183,7 @@ export default function Intro({ onDone, onExit }) {
     }
   }, [applyFrame, frozen]);
   useEffect(() => {
-    if (frozen != null) return void 0;
+    if (frozen != null || !bgReady) return void 0;
     let raf;
     t0Ref.current = performance.now();
     const tick = () => {
@@ -165,7 +193,7 @@ export default function Intro({ onDone, onExit }) {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [frozen, applyFrame]);
+  }, [frozen, bgReady, applyFrame]);
   const handleSkip = useCallback(() => {
     if (doneRef.current || phase !== "idle") return;
     setPhase("skip");
@@ -188,7 +216,14 @@ export default function Intro({ onDone, onExit }) {
     .join(" ");
   return (
     <div ref={rootRef} className={rootClass} onPointerDown={handleSkip}>
-      <div className="si-bg" aria-hidden="true" />
+      <img
+        ref={bgImgRef}
+        className="si-bg"
+        src="/bu.webp"
+        alt=""
+        aria-hidden="true"
+        draggable={false}
+      />
       <div className="si-anchor">
         <h1 className="si-word">SAWAP</h1>
       </div>

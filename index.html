@@ -5,6 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
     <title>SAWAP</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- Фон заставки: качаем 545 КБ сразу, параллельно с JS-бандлом, а не
+         после монтирования React — иначе проявление из темноты уйдет в
+         пустой слой и сова «вспыхнет» по приходе файла. -->
+    <link rel="preload" as="image" href="/bu.webp" fetchpriority="high" />
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
