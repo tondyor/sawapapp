@@ -60,7 +60,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v18";
+export const AGENT_VERSION = "sawap-agent-v19";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -967,6 +967,16 @@ export class ToolCallAccumulator {
   }
 }
 
+// Строка шага инструмента для рассуждений: всегда отдельной строкой
+// (перевод строки и до, и после), с временем вызова — порядок и время
+// вызовов видны как в живом черновике, так и в сохранённых размышлениях.
+export function toolStepLine(name, args, prev, now = Date.now()) {
+  const status = toolStatusText(name, args);
+  const sep = prev && !String(prev).endsWith("\n") ? "\n" : "";
+  const stamp = new Date(now).toTimeString().slice(0, 8);
+  return `${sep}[${stamp}] ${status}\n`;
+}
+
 // Человеческий статус для thinking-черновика во время исполнения инструмента.
 export function toolStatusText(name, args) {
   try {
@@ -1215,8 +1225,7 @@ async function execTool(call, ac, acc, task, budget) {
   } catch (_) {
     return wrapToolResult(false, "keenable", "invalid JSON arguments");
   }
-  acc.pendThinking +=
-    (acc.pendThinking ? "\n" : "") + toolStatusText(call.name, args);
+  acc.pendThinking += toolStepLine(call.name, args, acc.pendThinking);
   await flushAcc(task, acc);
   if (call.name === "calculator") return JSON.stringify(calcBatch(args));
   if (budget <= 0) {
