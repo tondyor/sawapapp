@@ -1035,16 +1035,10 @@ button {
   font-weight: 700;
   margin: 0;
 }
-/* Бейдж Telegram Premium справа от имени в профиле. */
-.prem-badge {
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.06em;
+/* Корона Telegram Premium справа от имени в профиле. */
+.prem-crown {
+  flex: 0 0 auto;
   color: #f5b34c;
-  background: rgba(245, 179, 76, 0.14);
-  border: 1px solid rgba(245, 179, 76, 0.4);
 }
 /* Username слева, Telegram ID справа — одна строка без подписи. */
 .profile-meta {
@@ -1079,6 +1073,39 @@ button {
 .style-opts {
   display: flex;
   gap: 6px;
+}
+/* Город и возраст: город растягивается, возраст — узкое числовое поле. */
+.profile-fields {
+  display: flex;
+  gap: 6px;
+}
+.profile-input {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13.5px;
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.profile-input:focus {
+  border-color: rgba(124, 140, 248, 0.55);
+}
+.profile-input::placeholder {
+  color: var(--muted);
+}
+.profile-input--age {
+  flex: 0 0 96px;
+}
+.profile-input--age::-webkit-outer-spin-button,
+.profile-input--age::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 .style-opt {
   flex: 1;

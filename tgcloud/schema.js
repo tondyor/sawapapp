@@ -22,6 +22,9 @@ export const users = table(
     chatStyle: text("chat_style"),
     // Свободный текст «Пользовательские инструкции» (до 2000 символов).
     customInstructions: text("custom_instructions"),
+    // Профиль: город проживания и возраст (шторка профиля).
+    city: text("city"),
+    age: integer("age"),
     agentId: text("agent_id")
       .default("chat")
       .deprecated("режимы агентов удалены — остался один общий диалог"),

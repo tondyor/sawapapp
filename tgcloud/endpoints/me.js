@@ -29,6 +29,8 @@ export default async function (input, ctx) {
       // Личные настройки: стиль — только значение из whitelist, иначе null.
       chatStyle: CHAT_STYLES.includes(u.chatStyle) ? u.chatStyle : null,
       customInstructions: u.customInstructions ?? null,
+      city: u.city ?? null,
+      age: u.age ?? null,
       createdAt: u.createdAt ? new Date(u.createdAt).getTime() : null,
       lastSeenAt: u.lastSeenAt ? new Date(u.lastSeenAt).getTime() : null,
     },

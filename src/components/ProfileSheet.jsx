@@ -19,9 +19,10 @@ const STYLE_OPTIONS = [
 ];
 const MAX_INSTRUCTIONS = 2000;
 
-// Шторка профиля: аватар, имя (+бейдж Prem у премиум-аккаунтов), username
-// и Telegram ID; ниже — личные настройки: стиль общения и тон,
-// пользовательские инструкции. Портал в body и общие классы шторки моделей.
+// Шторка профиля: аватар, имя (+корона у премиум-аккаунтов), username
+// и Telegram ID; ниже — личные настройки: город и возраст, стиль
+// общения и тон, пользовательские инструкции. Портал в body и общие
+// классы шторки моделей.
 export default function ProfileSheet({ user, onSaved, onClose }) {
   // Локальное состояние = источник до ответа сервера; при ошибке
   // сохранения откатываемся к последнему сохранённому значению.
@@ -29,9 +30,15 @@ export default function ProfileSheet({ user, onSaved, onClose }) {
   const [instructions, setInstructions] = useState(
     user?.customInstructions ?? "",
   );
+  const [city, setCity] = useState(user?.city ?? "");
+  const [age, setAge] = useState(user?.age == null ? "" : String(user.age));
   const styleRef = useRef(user?.chatStyle ?? null);
   const instRef = useRef(user?.customInstructions ?? "");
   const instSavedRef = useRef(user?.customInstructions ?? "");
+  const cityRef = useRef(user?.city ?? "");
+  const citySavedRef = useRef(user?.city ?? "");
+  const ageRef = useRef(user?.age == null ? "" : String(user.age));
+  const ageSavedRef = useRef(user?.age == null ? "" : String(user.age));
 
   const pickStyle = useCallback(
     async (value) => {
@@ -67,6 +74,39 @@ export default function ProfileSheet({ user, onSaved, onClose }) {
     }
   }, [onSaved]);
 
+  // Город и возраст: сохраняем при потере фокуса, если значение изменилось.
+  const saveCity = useCallback(async () => {
+    const cur = cityRef.current;
+    if (cur === citySavedRef.current) return;
+    try {
+      const r = await saveUserSettings({ city: cur });
+      citySavedRef.current = r?.city ?? "";
+      cityRef.current = citySavedRef.current;
+      setCity(citySavedRef.current);
+      onSaved?.({ city: r?.city ?? null });
+    } catch (_) {
+      cityRef.current = citySavedRef.current;
+      setCity(citySavedRef.current);
+    }
+  }, [onSaved]);
+
+  const saveAge = useCallback(async () => {
+    const cur = ageRef.current;
+    if (cur === ageSavedRef.current) return;
+    try {
+      const r = await saveUserSettings({
+        age: cur === "" ? null : Number(cur),
+      });
+      ageSavedRef.current = r?.age == null ? "" : String(r.age);
+      ageRef.current = ageSavedRef.current;
+      setAge(ageSavedRef.current);
+      onSaved?.({ age: r?.age ?? null });
+    } catch (_) {
+      ageRef.current = ageSavedRef.current;
+      setAge(ageSavedRef.current);
+    }
+  }, [onSaved]);
+
   // Если шторку закрыли, не уводя фокус из textarea — сохраняем ввод.
   useEffect(
     () => () => {
@@ -74,6 +114,14 @@ export default function ProfileSheet({ user, onSaved, onClose }) {
         saveUserSettings({ customInstructions: instRef.current }).catch(
           () => {},
         );
+      }
+      if (cityRef.current !== citySavedRef.current) {
+        saveUserSettings({ city: cityRef.current }).catch(() => {});
+      }
+      if (ageRef.current !== ageSavedRef.current) {
+        saveUserSettings({
+          age: ageRef.current === "" ? null : Number(ageRef.current),
+        }).catch(() => {});
       }
     },
     [],
@@ -106,7 +154,18 @@ export default function ProfileSheet({ user, onSaved, onClose }) {
                   "SAWAP"}
               </span>
               {user?.isPremium ? (
-                <span className="prem-badge">Prem</span>
+                <svg
+                  className="prem-crown"
+                  viewBox="0 0 24 24"
+                  width="17"
+                  height="17"
+                  aria-label="Telegram Premium"
+                >
+                  <path
+                    d="M3 17h18l1-10-5.5 3.5L12 4 7.5 10.5 2 7l1 10Zm0 2h18v2H3v-2Z"
+                    fill="currentColor"
+                  />
+                </svg>
               ) : null}
             </div>
             {(user?.username || user?.tgId != null) && (
@@ -129,6 +188,36 @@ export default function ProfileSheet({ user, onSaved, onClose }) {
           </button>
         </div>
         <div className="profile-sections">
+          <div className="profile-section">
+            <div className="profile-section-title">Город и возраст</div>
+            <div className="profile-fields">
+              <input
+                className="profile-input"
+                value={city}
+                maxLength={80}
+                placeholder="Город, в котором живёшь"
+                onChange={(e) => {
+                  cityRef.current = e.target.value;
+                  setCity(e.target.value);
+                }}
+                onBlur={saveCity}
+              />
+              <input
+                className="profile-input profile-input--age"
+                value={age}
+                type="number"
+                min={1}
+                max={120}
+                inputMode="numeric"
+                placeholder="Возраст"
+                onChange={(e) => {
+                  ageRef.current = e.target.value;
+                  setAge(e.target.value);
+                }}
+                onBlur={saveAge}
+              />
+            </div>
+          </div>
           <div className="profile-section">
             <div className="profile-section-title">Стиль общения и тон</div>
             <div className="style-opts">

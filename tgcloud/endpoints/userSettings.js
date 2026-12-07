@@ -4,10 +4,12 @@ import { users } from "../schema.js";
 import { ensureUser } from "../lib/chat.js";
 import { CHAT_STYLES } from "../lib/config.js";
 
-// Личные настройки пользователя (шторка профиля): стиль общения и
-// пользовательские инструкции. Стиль хранит РОВНО одно значение из
-// CHAT_STYLES — постороннее отбрасывается, в колонку не попадает.
+// Личные настройки пользователя (шторка профиля): стиль общения,
+// пользовательские инструкции, город и возраст. Стиль хранит РОВНО одно
+// значение из CHAT_STYLES — постороннее отбрасывается, в колонку не попадает.
 const MAX_INSTRUCTIONS = 2000;
+const MAX_CITY = 80;
+const MAX_AGE = 120;
 
 export default async function (input, ctx) {
   const userRow = await ensureUser(ctx.initData.user);
@@ -26,6 +28,23 @@ export default async function (input, ctx) {
       patch.customInstructions = t ? t.slice(0, MAX_INSTRUCTIONS) : null;
     }
   }
+  if (input && "city" in input) {
+    const v = input.city;
+    if (v == null) patch.city = null;
+    else {
+      const t = String(v).trim();
+      patch.city = t ? t.slice(0, MAX_CITY) : null;
+    }
+  }
+  if (input && "age" in input) {
+    const v = input.age;
+    if (v == null || v === "") patch.age = null;
+    else {
+      const n = Math.trunc(Number(v));
+      // Возраст — только целое в разумных пределах; мусор не сохраняется.
+      if (Number.isFinite(n) && n >= 1 && n <= MAX_AGE) patch.age = n;
+    }
+  }
   // Пустой patch колонки не трогает — не затирает ранее сохранённое.
   if (Object.keys(patch).length) {
     await db
@@ -42,5 +61,7 @@ export default async function (input, ctx) {
   return {
     chatStyle: CHAT_STYLES.includes(fresh?.chatStyle) ? fresh.chatStyle : null,
     customInstructions: fresh?.customInstructions ?? null,
+    city: fresh?.city ?? null,
+    age: fresh?.age ?? null,
   };
 }
