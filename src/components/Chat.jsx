@@ -532,12 +532,6 @@ export default function Chat({
         )}
         {isEmpty && (
           <div className="empty">
-            <div className="empty-center">
-              <div className="empty-icon" style={{ "--accent": ACCENT }}>
-                <AgentIcon agentId="chat" color={ACCENT} size={92} idp="empty" />
-              </div>
-              <div className="empty-tagline">Просто спроси</div>
-            </div>
             <div className="chips">
               {SUGGESTIONS.map((s) => (
                 <button

@@ -698,34 +698,10 @@ button {
   padding: 0 8px 8px;
   animation: rise 0.5s ease both;
 }
-/* Иконка с подписью — по центру пространства между шапкой и блоком
-   готовых вопросов: занимает всё место над чипсами. */
-.empty-center {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-}
-.empty-icon {
-  filter: drop-shadow(
-    0 10px 32px color-mix(in srgb, var(--accent) 45%, transparent)
-  );
-}
-.empty-tagline {
-  color: #fff;
-  font-weight: 600;
-  font-size: 13.5px;
-  margin-top: 3px;
-}
-.empty-desc {
-  color: var(--muted);
-  font-size: 13.5px;
-  max-width: 300px;
-  margin-top: 8px;
-}
 .chips {
+  /* Прижаты к низу пустого экрана (раньше их туда отодвигал блок
+     empty-center, удалённый по просьбе владельца). */
+  margin-top: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;

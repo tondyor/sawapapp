@@ -41,7 +41,6 @@ function bezier(p1x, p1y, p2x, p2y) {
     return sy(t);
   };
 }
-const RISE = bezier(0.22, 1, 0.36, 1);
 const EASE = bezier(0.25, 0.1, 0.25, 1);
 export default function Intro({ onDone, onExit }) {
   const params = React.useMemo(
@@ -145,26 +144,15 @@ export default function Intro({ onDone, onExit }) {
     els.bg.style.opacity = String(bgO);
     if (tMs >= T.DIVE) {
       const p = clamp01((tMs - T.DIVE) / (T.END - T.DIVE));
-      const dim = String(1 - clamp01(p / 0.15));
-      if (els.tag) els.tag.style.opacity = dim;
-      els.hint.style.opacity = dim;
-      els.word.style.opacity = String(1 - smooth((p - 0.5) / 0.5));
-      els.word.style.transform = `scale(${(1 + 25 * p * p).toFixed(3)})`;
+      els.hint.style.opacity = String(1 - clamp01(p / 0.15));
       els.halo.style.opacity = String(
         p < 0.4 ? smooth(p / 0.4) : 1 - smooth((p - 0.4) / 0.6),
       );
       els.halo.style.transform = `scale(${(0.2 + 15.8 * (1 - (1 - p) * (1 - p))).toFixed(3)})`;
       return;
     }
-    const rise = RISE((tMs - 120) / 560);
-    els.word.style.opacity = String(rise);
-    els.word.style.transform = `translate3d(0, ${(14 * (1 - rise)).toFixed(2)}px, 0)`;
-    const tagP = RISE((tMs - 280) / 560);
-    if (els.tag) {
-      els.tag.style.opacity = String(tagP);
-      els.tag.style.transform = `translate3d(0, ${(14 * (1 - tagP)).toFixed(2)}px, 0)`;
-    }
-    els.hint.style.opacity = String(EASE((tMs - 1100) / 420));
+    // Подсказка появляется вдвое быстрее: старт 550 мс, фейд 210 мс.
+    els.hint.style.opacity = String(EASE((tMs - 550) / 210));
   }, []);
   useLayoutEffect(() => {
     const root = rootRef.current;
@@ -172,8 +160,6 @@ export default function Intro({ onDone, onExit }) {
     elsRef.current = {
       root,
       bg: root.querySelector(".si-bg"),
-      word: root.querySelector(".si-word"),
-      tag: root.querySelector(".si-tag"),
       hint: root.querySelector(".si-hint"),
       halo: root.querySelector(".si-halo"),
     };
@@ -228,11 +214,6 @@ export default function Intro({ onDone, onExit }) {
         aria-hidden="true"
         draggable={false}
       />
-      <div className="si-anchor">
-        <h1 className="si-word">SAWAP</h1>
-      </div>
-
-
       <div className="si-hint">нажми, чтобы пропустить</div>
 
       <div className="si-halo" aria-hidden="true" />

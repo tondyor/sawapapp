@@ -39,52 +39,6 @@
 .intro-si--skip {
   pointer-events: none;
 }
-/* Блок с надписью SAWAP: absolute на 72% высоты экрана — в темной зоне
-   между лицом совы (низ ~52% высоты при cover) и подсказкой (~96%).
-   Свечение ::before уезжает вместе с блоком; JS-анимации трансформируют
-   только .si-word, позиция не мешает rise/dive. */
-.si-anchor {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 72%;
-  transform: translateY(-50%);
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-}
-.si-anchor::before {
-  content: "";
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  z-index: -1;
-  width: 340px;
-  height: 340px;
-  transform: translate(-50%, -50%);
-  background: radial-gradient(
-    circle,
-    rgba(124, 140, 248, 0.16) 0%,
-    rgba(124, 140, 248, 0) 70%
-  );
-  pointer-events: none;
-}
-.si-word {
-  margin: 0;
-  font-size: 44px;
-  font-weight: 700;
-  letter-spacing: 0.32em;
-  padding-left: 0.32em;
-  line-height: 1;
-  background: linear-gradient(180deg, #ffffff 0%, #aeb6d8 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  transform-origin: 50% 62%;
-  will-change: transform, opacity;
-}
 .si-tag {
   margin: 16px 0 0;
   font-size: 15px;
