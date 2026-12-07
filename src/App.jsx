@@ -9,6 +9,7 @@ import {
   deleteConversation,
   editMessage as editMsg,
   errorText,
+  fetchUserTools,
   fetchMe,
 } from "./lib/api.js";
 import {
@@ -64,6 +65,10 @@ export default function App() {
   // Текущий размер контекста открытого диалога: реальный prompt последнего
   // ответа (meta.tokens.prompt) либо серверная оценка (isEstimate).
   const [ctxInfo, setCtxInfo] = useState(null);
+  // Инструменты модели (меню «+» → tools): все включены по умолчанию;
+  // сервер хранит per-user выбор, null-колонка = все включены.
+  const [userTools, setUserTools] = useState(null);
+  const userToolsTouched = useRef(false);
   // Профиль текущего пользователя (строка users) для кнопки-аватара
   // в шапке и шторки профиля.
   const [me, setMe] = useState(null);
@@ -86,6 +91,13 @@ export default function App() {
     setLoading(false);
     refreshConversations();
     refreshModelOptions().then(setModelOptions).catch(() => {});
+    // Настройки инструментов: поздний ответ не перезаписывает только что
+    // сохранённое пользователем (гонка mount-fetch и save).
+    fetchUserTools()
+      .then((r) => {
+        if (!userToolsTouched.current) setUserTools(r?.tools ?? null);
+      })
+      .catch(() => {});
     // Данные пользователя для аватара в шапке и шторки профиля.
     fetchMe()
       .then((r) => setMe(r?.user ?? null))
@@ -97,6 +109,13 @@ export default function App() {
       const res = await fetchConversations();
       setConversations(res.conversations ?? []);
     } catch (_) {}
+  }, []);
+
+  // Сохранение инструментов из меню «+»: поздний mount-fetch не должен
+  // затереть только что сохранённое состояние.
+  const handleUserTools = useCallback((t) => {
+    userToolsTouched.current = true;
+    setUserTools(t);
   }, []);
 
   const updateTurnMap = useCallback((fn) => {
@@ -581,6 +600,8 @@ export default function App() {
             modelSel={modelSel}
             onPickModel={handlePickModel}
             ctxInfo={ctxInfo}
+            userTools={userTools}
+            onUserTools={handleUserTools}
           />
         )}
 

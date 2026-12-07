@@ -19,8 +19,8 @@ import {
   toAttachment,
   totalAttachmentChars,
 } from "../lib/attach.js";
-import { shortModelName, fmtTokens, contextWindowOf } from "../lib/models.js";
 import { saveUserTools } from "../lib/api.js";
+import { shortModelName, fmtTokens, contextWindowOf } from "../lib/models.js";
 
 const ACCENT = "#7C8CF8";
 
@@ -430,6 +430,8 @@ export default function Chat({
   modelSel,
   onPickModel,
   ctxInfo,
+  userTools,
+  onUserTools,
 }) {
   const [text, setText] = useState("");
   const [pending, setPending] = useState([]);
@@ -439,7 +441,22 @@ export default function Chat({
   // схлопывала попап сразу после тапа (pointerleave после pointerup).
   // Тумблеры сохраняются автоматически; при сбое — тихий откат.
   const [mcpOpen, setMcpOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  // Локальный снимок тумблеров инструментов (меню «+» → tools).
+  const [localTools, setLocalTools] = useState(null);
   const [skillsOpen, setSkillsOpen] = useState(false);
+
+  const toggleTool = async (key, checked) => {
+    haptic();
+    const next = { ...(localTools ?? {}), [key]: checked };
+    setLocalTools(next); // оптимистично
+    try {
+      const r = await saveUserTools(next);
+      onUserTools?.(r?.tools ?? next);
+    } catch (_) {
+      setLocalTools((p) => ({ ...(p ?? {}), [key]: !checked })); // откат
+    }
+  };
   const [attachBusy, setAttachBusy] = useState(false);
   const [attachError, setAttachError] = useState("");
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -470,13 +487,15 @@ export default function Chat({
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
   }, [sheetOpen]);
-  // При закрытии меню «+» попапы внутри него тоже закрываются.
+  // При открытии меню «+» — снимок настроек инструментов; при закрытии — попапы тоже.
   useEffect(() => {
-    if (!menuOpen) {
+    if (menuOpen) setLocalTools(userTools ?? {});
+    else {
       setMcpOpen(false);
+      setToolsOpen(false);
       setSkillsOpen(false);
     }
-  }, [menuOpen]);
+  }, [menuOpen, userTools]);
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages.length, sending, liveTurn?.answerText, liveTurn?.thinking]);
@@ -740,6 +759,7 @@ export default function Chat({
                     aria-expanded={mcpOpen}
                     onClick={() => {
                       setSkillsOpen(false);
+                      setToolsOpen(false);
                       setMcpOpen((v) => !v);
                     }}
                   >
@@ -752,12 +772,50 @@ export default function Chat({
                     </div>
                   )}
                 </div>
+                <div className={"mcp-item" + (toolsOpen ? " open" : "")}>
+                  <button
+                    className="mcp-item-btn"
+                    aria-expanded={toolsOpen}
+                    onClick={() => {
+                      setMcpOpen(false);
+                      setSkillsOpen(false);
+                      setToolsOpen((v) => !v);
+                    }}
+                  >
+                    tools
+                    <span className="mcp-item-hint">›</span>
+                  </button>
+                  {toolsOpen && (
+                    <div className="mcp-pop" onClick={(e) => e.stopPropagation()}>
+                      {[
+                        ["web_search", "Веб-поиск"],
+                        ["open_url", "Чтение страниц"],
+                        ["calculator", "Калькулятор"],
+                        ["datetime", "Дата и время"],
+                        ["file_inspect", "Файлы"],
+                      ].map(([key, title]) => (
+                        <label className="mcp-row" key={key}>
+                          <span className="mcp-row-text">
+                            <span className="mcp-row-title">{title}</span>
+                          </span>
+                          <input
+                            type="checkbox"
+                            className="mcp-switch"
+                            checked={localTools?.[key] !== false}
+                            onChange={(e) => toggleTool(key, e.target.checked)}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 <div className={"mcp-item" + (skillsOpen ? " open" : "")}>
                   <button
                     className="mcp-item-btn"
                     aria-expanded={skillsOpen}
                     onClick={() => {
                       setMcpOpen(false);
+                      setToolsOpen(false);
                       setSkillsOpen((v) => !v);
                     }}
                   >
