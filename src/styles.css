@@ -997,13 +997,20 @@ button {
   background: rgba(245, 179, 76, 0.14);
   border: 1px solid rgba(245, 179, 76, 0.4);
 }
-/* Username и Telegram ID — строки без подписи. */
+/* Username слева, Telegram ID справа — одна строка без подписи. */
+.profile-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
 .profile-username,
 .profile-tgid {
   color: var(--muted);
   font-size: 14px;
   margin: 0;
   word-break: break-all;
+  min-width: 0;
 }
 /* Личные настройки в профиле: стиль общения и тон (три опции),
    пользовательские инструкции (свободный текст). */

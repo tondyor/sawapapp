@@ -119,12 +119,16 @@ export default function ProfileSheet({ user, onSaved, onClose }) {
                 <span className="prem-badge">Prem</span>
               ) : null}
             </div>
-            {user?.username ? (
-              <div className="profile-username">@{user.username}</div>
-            ) : null}
-            {user?.tgId != null ? (
-              <div className="profile-tgid">{String(user.tgId)}</div>
-            ) : null}
+            {(user?.username || user?.tgId != null) && (
+              <div className="profile-meta">
+                {user?.username ? (
+                  <span className="profile-username">@{user.username}</span>
+                ) : null}
+                {user?.tgId != null ? (
+                  <span className="profile-tgid">{String(user.tgId)}</span>
+                ) : null}
+              </div>
+            )}
           </div>
         </div>
         <div className="profile-sections">
