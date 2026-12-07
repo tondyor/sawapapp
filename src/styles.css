@@ -223,9 +223,11 @@ button {
 .row.bot .avatar svg {
   display: block;
 }
-.row.bot .model-label,
 .row.bot .actions {
   margin-left: 38px;
+}
+.row.bot .model-label {
+  margin-left: 0;
 }
 .avatar {
   flex: 0 0 auto;
@@ -931,7 +933,7 @@ button {
   font-size: 11px;
   color: var(--muted);
   opacity: 0.75;
-  padding-left: 2px;
+  padding-left: 0;
   user-select: none;
 }
 /* Шторка выбора модели: портал в body — fixed работает от экрана. */
