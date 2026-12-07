@@ -682,7 +682,9 @@ export default function Chat({
                     <span className="mcp-item-hint">›</span>
                   </button>
                   {mcpOpen && (
-                    <div className="mcp-pop" onClick={(e) => e.stopPropagation()}></div>
+                    <div className="mcp-pop" onClick={(e) => e.stopPropagation()}>
+                      <div className="mcp-empty">Нет подключенных</div>
+                    </div>
                   )}
                 </div>
                 <div className={"mcp-item" + (toolsOpen ? " open" : "")}>

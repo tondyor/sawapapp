@@ -1335,6 +1335,11 @@ button {
   flex-direction: column;
   gap: 2px;
 }
+.mcp-empty {
+  padding: 4px 5px;
+  font-size: 14px;
+  color: var(--muted);
+}
 .mcp-row-title {
   font-size: 14px;
   font-weight: 500;
