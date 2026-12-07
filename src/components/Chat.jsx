@@ -752,6 +752,20 @@ export default function Chat({
                           onChange={(e) => toggleTool("open_url", e.target.checked)}
                         />
                       </label>
+                      <label className="mcp-row">
+                        <span className="mcp-row-text">
+                          <span className="mcp-row-title">Калькулятор</span>
+                          <span className="mcp-row-desc">
+                            До 10 вычислений за один запрос
+                          </span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          className="mcp-switch"
+                          checked={localTools?.calculator !== false}
+                          onChange={(e) => toggleTool("calculator", e.target.checked)}
+                        />
+                      </label>
                     </div>
                   )}
                 </div>

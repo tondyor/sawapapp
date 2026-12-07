@@ -60,7 +60,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v16";
+export const AGENT_VERSION = "sawap-agent-v17";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -720,6 +720,151 @@ export async function keenableFetch(url, { signal, timeoutMs = 25000 } = {}) {
   }
 }
 
+const CALC_CONSTS = { pi: Math.PI, e: Math.E };
+const CALC_FUNCS = {
+  sqrt: (a) => Math.sqrt(a),
+  abs: (a) => Math.abs(a),
+  round: (a) => Math.round(a),
+  floor: (a) => Math.floor(a),
+  ceil: (a) => Math.ceil(a),
+  sin: (a) => Math.sin(a),
+  cos: (a) => Math.cos(a),
+  tan: (a) => Math.tan(a),
+  ln: (a) => Math.log(a),
+  log: (a) => Math.log10(a),
+  pow: (a, b) => Math.pow(a, b),
+  min: (...a) => Math.min(...a),
+  max: (...a) => Math.max(...a),
+};
+
+export function calcEval(src) {
+  const s = String(src ?? "").trim();
+  if (!s) throw new Error("empty expression");
+  if (s.length > 200) throw new Error("expression too long (max 200 chars)");
+  let i = 0;
+  const fail = (m) => {
+    throw new Error(`${m} at ${i + 1}`);
+  };
+  const ws = () => {
+    while (i < s.length && /\s/.test(s[i])) i++;
+  };
+  const eat = (c) => {
+    ws();
+    if (s[i] !== c) return false;
+    i++;
+    return true;
+  };
+  const expect = (c) => {
+    if (!eat(c)) fail(`expected '${c}'`);
+  };
+  function primary() {
+    ws();
+    if (eat("(")) {
+      const v = expr();
+      expect(")");
+      return v;
+    }
+    const id = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(s.slice(i));
+    if (id) {
+      i += id[0].length;
+      const name = id[0].toLowerCase();
+      if (Object.hasOwn(CALC_CONSTS, name)) return CALC_CONSTS[name];
+      const fn = Object.hasOwn(CALC_FUNCS, name) ? CALC_FUNCS[name] : null;
+      if (!fn) fail(`unknown name '${name}'`);
+      expect("(");
+      const args = [];
+      if (!eat(")")) {
+        do {
+          args.push(expr());
+        } while (eat(","));
+        expect(")");
+      }
+      if (name === "min" || name === "max") {
+        if (!args.length) fail(`${name} expects at least 1 argument`);
+      } else if (args.length !== fn.length) {
+        fail(`${name} expects ${fn.length} argument${fn.length > 1 ? "s" : ""}`);
+      }
+      return fn(...args);
+    }
+    const num = /^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(s.slice(i));
+    if (!num) fail("expected number");
+    i += num[0].length;
+    return Number(num[0]);
+  }
+  function power() {
+    const base = primary();
+    ws();
+    if (s[i] !== "^") return base;
+    i++;
+    return Math.pow(base, unary());
+  }
+  function unary() {
+    if (eat("-")) return -unary();
+    if (eat("+")) return unary();
+    return power();
+  }
+  function term() {
+    let v = unary();
+    for (;;) {
+      ws();
+      const c = s[i];
+      if (c !== "*" && c !== "/" && c !== "%") return v;
+      i++;
+      const r = unary();
+      if (c === "*") {
+        v *= r;
+        continue;
+      }
+      if (r === 0) fail("division by zero");
+      v = c === "/" ? v / r : v % r;
+    }
+  }
+  function expr() {
+    let v = term();
+    for (;;) {
+      ws();
+      const c = s[i];
+      if (c !== "+" && c !== "-") return v;
+      i++;
+      const r = term();
+      v = c === "+" ? v + r : v - r;
+    }
+  }
+  const value = expr();
+  ws();
+  if (i !== s.length) fail(`unexpected character '${s[i]}'`);
+  if (!Number.isFinite(value)) throw new Error("result is not finite");
+  return Number(value.toPrecision(12));
+}
+
+export function calcBatch(args) {
+  const list = args?.expressions;
+  if (!Array.isArray(list) || list.length === 0)
+    return {
+      ok: false,
+      source: "calculator",
+      error: "expressions: array of 1-10 strings required",
+    };
+  if (list.length > 10)
+    return {
+      ok: false,
+      source: "calculator",
+      error: "max 10 expressions per call; split into several calls",
+    };
+  return {
+    ok: true,
+    source: "calculator",
+    results: list.map((e) => {
+      const expression = String(e ?? "");
+      try {
+        return { expression, ok: true, result: calcEval(expression) };
+      } catch (err) {
+        return { expression, ok: false, error: String(err?.message ?? err) };
+      }
+    }),
+  };
+}
+
 // === Инструменты модели (web_search / open_url): исполнение на телефоне ===
 // Модели отдаём ровно два стабильных инструмента; исполнение — keenable
 // (keenableSearch / keenableFetch выше), схемы от провайдера не зависят.
@@ -750,6 +895,26 @@ export const OPENAI_TOOLS = [
         type: "object",
         properties: { url: { type: "string" } },
         required: ["url"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "calculator",
+      description:
+        "Evaluate 1-10 math expressions in one call. Each expression is standalone: numbers (dot decimals), + - * / % (modulo), ^ (power, right-assoc), parentheses, unary minus; functions sqrt(x), pow(x,y), abs(x), round(x), floor(x), ceil(x), min(...), max(...), sin(x), cos(x), tan(x), ln(x), log(x) [base 10]; constants pi, e. No variables, units or text. Percent: multiply by fraction (200*0.15). Group independent calculations into one call; for chains substitute the previous result into a new call. Output: results array in input order: {expression, ok:true, result} or {expression, ok:false, error}. On error do not invent a number: fix the expression or tell the user.",
+      parameters: {
+        type: "object",
+        properties: {
+          expressions: {
+            type: "array",
+            items: { type: "string" },
+            minItems: 1,
+            maxItems: 10,
+          },
+        },
+        required: ["expressions"],
       },
     },
   },
@@ -814,6 +979,7 @@ export function toolStatusText(name, args) {
         new URL(String(args?.url ?? "")).hostname || String(args?.url ?? "");
       return `Читаю страницу ${host}…`;
     }
+    if (name === "calculator") return "Считаю…";
   } catch (_) {}
   return "Выполняю запрос…";
 }
@@ -1047,6 +1213,7 @@ async function execTool(call, ac, acc, task, budget) {
   acc.pendThinking +=
     (acc.pendThinking ? "\n" : "") + toolStatusText(call.name, args);
   await flushAcc(task, acc);
+  if (call.name === "calculator") return JSON.stringify(calcBatch(args));
   if (budget <= 0) {
     // Бюджет инструментов хода исчерпан: новые данные не добавляем.
     return wrapToolResult(
