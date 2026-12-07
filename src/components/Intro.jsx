@@ -6,13 +6,21 @@ import React, {
   useLayoutEffect,
 } from "react";
 import "../intro.css";
-// Общая длительность заставки 2.8 с, отсчет — от момента готовности
-// картинки (img.decode): до него экран чисто черный, ничего не анимируется.
-// FADE_IN — проявление фона из темноты. FADE_OUT — растворение фона на
-// протяжении всей фазы dive (пока надпись увеличивается): окно
-// [END - FADE_OUT, END] совпадает с [DIVE, END], глаза гаснут сразу
-// с началом роста надписи, а не в самом конце.
-const T = { END: 2.8e3, DIVE: 2.3e3, SKIP: 180, FADE_IN: 450, FADE_OUT: 500 };
+// Таймлайн заставки (отсчет от готовности картинки, img.decode):
+//  0..FADE_IN         фон проявляется из темноты;
+//  DIVE..END          финальная хореография (подсказка гаснет, вспышка);
+//  END                интерфейс освобождается: снимается черная подложка,
+//                     заставка перестает ловить нажатия;
+//  END+HOLD..конец    сова, оставшаяся поверх интерфейса, плавно
+//                     растворяется за OWL_FADE, затем заставка снимается.
+const T = {
+  END: 2.5e3,
+  DIVE: 2e3,
+  SKIP: 180,
+  FADE_IN: 450,
+  HOLD: 500,
+  OWL_FADE: 500,
+};
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const smooth = (x) => {
   const u = clamp01(x);
@@ -42,7 +50,7 @@ function bezier(p1x, p1y, p2x, p2y) {
   };
 }
 const EASE = bezier(0.25, 0.1, 0.25, 1);
-export default function Intro({ onDone, onExit }) {
+export default function Intro({ onGone, onExit }) {
   const params = React.useMemo(
     () => new URLSearchParams(window.location.search),
     [],
@@ -58,7 +66,7 @@ export default function Intro({ onDone, onExit }) {
   // Битмап фона готов (img.decode()): таймлайн стартует только после него,
   // иначе проявление уйдет в пустой слой и сова «вспыхнет» по приходе файла.
   const [bgReady, setBgReady] = useState(false);
-  const doneRef = useRef(false);
+  const goneRef = useRef(false);
   const exitFiredRef = useRef(false);
   const skipTimer = useRef(null);
   const t0Ref = useRef(0);
@@ -66,11 +74,13 @@ export default function Intro({ onDone, onExit }) {
   const rootRef = useRef(null);
   const bgImgRef = useRef(null);
   const elsRef = useRef(null);
+  // Конец всей жизни заставки: основная хореография + пауза + растворение.
+  const tailEnd = T.END + T.HOLD + T.OWL_FADE;
   const finish = useCallback(() => {
-    if (doneRef.current) return;
-    doneRef.current = true;
-    onDone();
-  }, [onDone]);
+    if (goneRef.current) return;
+    goneRef.current = true;
+    onGone();
+  }, [onGone]);
   const finishRef = useRef(finish);
   useEffect(() => {
     finishRef.current = finish;
@@ -106,9 +116,10 @@ export default function Intro({ onDone, onExit }) {
   }, [frozen]);
   useEffect(() => {
     if (frozen != null || !bgReady) return void 0;
-    const t = setTimeout(() => finishRef.current(), T.END);
+    // Снимаем заставку после растворения совы (+ кадр запаса на последний rAF).
+    const t = setTimeout(() => finishRef.current(), tailEnd + 60);
     return () => clearTimeout(t);
-  }, [frozen, bgReady]);
+  }, [frozen, bgReady, tailEnd]);
   useEffect(() => {
     if (frozen != null || !bgReady) return void 0;
     const t = setTimeout(() => {
@@ -132,19 +143,34 @@ export default function Intro({ onDone, onExit }) {
       els.root.style.opacity = String(1 - clamp01((tMs - skipAt) / T.SKIP));
       return;
     }
-    // Фон-изображение: сквозь черный экран проявляется за первые FADE_IN мс,
-    // растворяется в темноту всю фазу dive (FADE_OUT мс) — синхронно с ростом
-    // надписи, чтобы глаза исчезали с началом анимации, а не в самом конце.
+    // После END интерфейс уже показан: черная подложка снята, нажатия
+    // проходят сквозь заставку, а поверх видна только сова.
+    if (tMs >= T.END) {
+      els.root.style.background = "transparent";
+      els.root.style.pointerEvents = "none";
+    }
+    // Фон-изображение: проявляется из темноты за FADE_IN мс, держится всю
+    // основную анимацию, затем (с END+HOLD) плавно растворяется за OWL_FADE.
+    const tailStart = T.END + T.HOLD;
     const bgO =
       tMs <= T.FADE_IN
         ? smooth(clamp01(tMs / T.FADE_IN))
-        : tMs >= T.END - T.FADE_OUT
-          ? 1 - smooth(clamp01((tMs - (T.END - T.FADE_OUT)) / T.FADE_OUT))
+        : tMs >= tailStart
+          ? 1 - smooth(clamp01((tMs - tailStart) / T.OWL_FADE))
           : 1;
     els.bg.style.opacity = String(bgO);
+    if (tMs >= T.END) {
+      els.hint.style.opacity = "0";
+      els.halo.style.opacity = "0";
+      return;
+    }
     if (tMs >= T.DIVE) {
       const p = clamp01((tMs - T.DIVE) / (T.END - T.DIVE));
       els.hint.style.opacity = String(1 - clamp01(p / 0.15));
+      els.halo.style.opacity = String(
+        p < 0.4 ? smooth(p / 0.4) : 1 - smooth((p - 0.4) / 0.6),
+      );
+      els.halo.style.transform = `scale(${(0.2 + 15.8 * (1 - (1 - p) * (1 - p))).toFixed(3)})`;
       return;
     }
     // Подсказка появляется вдвое быстрее: старт 550 мс, фейд 210 мс.
@@ -175,13 +201,13 @@ export default function Intro({ onDone, onExit }) {
     const tick = () => {
       const t = performance.now() - t0Ref.current;
       applyFrame(t);
-      if (t < T.END + 150) raf = requestAnimationFrame(tick);
+      if (t < tailEnd + 150) raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [frozen, bgReady, applyFrame]);
   const handleSkip = useCallback(() => {
-    if (doneRef.current || phase !== "idle") return;
+    if (goneRef.current || phase !== "idle") return;
     setPhase("skip");
     fireExit();
     if (frozen != null) {

@@ -55,7 +55,7 @@ export default function App() {
   // исполнителя. Показываем спокойный статус вместо немых точек.
   const [serverBusy, setServerBusy] = useState(false);
   // Начальная заставка: играет при каждом открытии приложения, тап — пропуск.
-  const [introDone, setIntroDone] = useState(false);
+  const [introGone, setIntroGone] = useState(false);
   // Модель и уровень рассуждений (значок «S»): список с сервера + выбор
   // пользователя, применяется к следующему сообщению, живёт в localStorage.
   const [modelOptions, setModelOptions] = useState(() => loadCachedOptions());
@@ -652,7 +652,7 @@ export default function App() {
           </div>
         )}
 
-        {!introDone && <Intro onDone={() => setIntroDone(true)} />}
+        {!introGone && <Intro onGone={() => setIntroGone(true)} />}
       </>
     </div>
   );
