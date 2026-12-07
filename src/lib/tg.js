@@ -1,5 +1,54 @@
-export const tg =
+// Локальное превью (vite preview на localhost) без Telegram SDK: запросы
+// к эндпоинтам идут на /api/* того же origin, а превью-сервер проксирует их
+// в прод и подписывает initData владельца (см. vite.config.js). Токен бота
+// остаётся в процессе node и в браузер не попадает.
+function isLocalHost() {
+  if (typeof window === "undefined") return false;
+  const host = window.location?.hostname ?? "";
+  return host === "localhost" || host === "127.0.0.1";
+}
+
+function localServerless() {
+  return {
+    call(name, input, callback) {
+      const cb = typeof callback === "function" ? callback : () => {};
+      fetch(`/api/${name}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input ?? {}),
+      })
+        .then(async (res) => {
+          const data = await res.json().catch(() => null);
+          if (!data || typeof data.ok !== "boolean") {
+            throw {
+              type: "HTTP_" + res.status,
+              message: `Unexpected response from endpoint ${name} (HTTP ${res.status})`,
+            };
+          }
+          if (!data.ok) {
+            throw {
+              type: data.error_type || "ENDPOINT_ERROR",
+              message: data.description || `Endpoint ${name} failed`,
+              parameters: data.parameters,
+            };
+          }
+          cb(null, data.result);
+        })
+        .catch((err) =>
+          cb(err ?? { type: "NETWORK", message: "Network error" }, null),
+        );
+    },
+  };
+}
+
+// В локальном превью SDK-скрипт Telegram тоже загружается (без initData),
+// поэтому подменяем Serverless на локальный, сохраняя остальные методы.
+const webApp =
   typeof window !== "undefined" ? window.Telegram?.WebApp : void 0;
+export const tg =
+  isLocalHost() && !webApp?.initData
+    ? { ...(webApp ?? {}), Serverless: localServerless() }
+    : webApp;
 export function initTelegram() {
   if (!tg) return;
   try {
@@ -74,26 +123,4 @@ export function haptic(kind = "light") {
 }
 export function isTelegram() {
   return Boolean(tg && tg.initData);
-}
-
-// Локальная сборка (localhost без Telegram): фиксированный пользователь,
-// чтобы интерфейс (шапка, профиль, меню) всегда был рабочим.
-// В Telegram и на проде не используется.
-export const LOCAL_USER = {
-  tgId: 1707415385,
-  id: 1707415385,
-  username: "Aispin",
-  name: "Aispin",
-  lastName: null,
-  photoUrl: null,
-  isPremium: false,
-  chatStyle: null,
-  customInstructions: "",
-};
-
-export function isLocalPreview() {
-  if (typeof window === "undefined") return false;
-  if (isTelegram()) return false;
-  const host = window.location?.hostname ?? "";
-  return host === "localhost" || host === "127.0.0.1";
 }

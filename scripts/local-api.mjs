@@ -1,0 +1,204 @@
+// Локальное превью без Telegram: настоящий API для Mini App на localhost.
+// Плагин vite preview перехватывает POST /api/<name> и выполняет ДЕПЛОЙНЫЙ
+// эндпоинт в облаке через POST /manage/run с ctx.initData пользователя
+// @Aispin (1707415385) — без подделки данных: настройки, чаты и сообщения
+// читаются и пишутся в настоящую БД. Секреты берутся из .env в память
+// процесса превью-сервера и никогда не попадают в браузер или в вывод.
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+
+const MANAGE_BASE = "https://cloud.telegram.org";
+const LOCAL_TG_ID = 1707415385;
+
+function readEnv(root) {
+  const out = {};
+  try {
+    for (const line of readFileSync(path.join(root, ".env"), "utf8").split(/\r?\n/)) {
+      const i = line.indexOf("=");
+      if (i > 0 && !line.trim().startsWith("#")) {
+        out[line.slice(0, i).trim()] = line
+          .slice(i + 1)
+          .trim()
+          .replace(/^["']|["']$/g, "");
+      }
+    }
+  } catch (_) {}
+  return out;
+}
+
+function collectSources(tgcloudDir, botToken) {
+  const sources = {};
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const full = path.join(dir, name);
+      if (statSync(full).isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!name.endsWith(".js")) continue;
+      const rel = path.relative(tgcloudDir, full).split(path.sep).join("/");
+      if (rel === "lib/secrets.js") continue;
+      sources[rel.slice(0, -3)] = readFileSync(full, "utf8");
+    }
+  };
+  walk(tgcloudDir);
+  // Секрет живёт только в памяти превью-сервера.
+  sources["lib/secrets"] = `export const BOT_TOKEN = ${JSON.stringify(botToken)};\n`;
+  return sources;
+}
+
+async function runInCloud(token, moduleName, sources, args, ctx) {
+  const appId = String(token).split(":")[0];
+  const res = await fetch(`${MANAGE_BASE}/${appId}/manage/run`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ module: moduleName, sources, args, ctx }),
+  });
+  const text = await res.text();
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch (_) {}
+  if (!res.ok || !data || data.ok === false) {
+    const err = new Error(
+      data?.description || `run HTTP ${res.status}: ${text.slice(0, 200)}`,
+    );
+    err.code = data?.error_code ?? res.status;
+    err.type = data?.error_type ?? "PLATFORM_ERROR";
+    throw err;
+  }
+  return data?.result?.result;
+}
+
+const USER_SRC = [
+  'import { db } from "sdk";',
+  'import { table, integer, text, boolean } from "sdk/db";',
+  'import { eq } from "sdk/db";',
+  'const users = table("users", {',
+  '  id: integer("id").primaryKey({ autoIncrement: true }),',
+  '  tgId: integer("tg_id"),',
+  '  name: text("name"),',
+  '  lastName: text("last_name"),',
+  '  username: text("username"),',
+  '  languageCode: text("language_code"),',
+  '  photoUrl: text("photo_url"),',
+  '  isPremium: boolean("is_premium"),',
+  "});",
+  "export default async function (input) {",
+  "  return (await db.select().from(users).where(eq(users.tgId, Number(input.tgId))).get()) ?? null;",
+  "}",
+].join("\n");
+
+// initData строго из реальной строки пользователя: ensureUser сравнивает поля
+// и не перезапишет настоящие имя/username/фото заглушками.
+function initDataUser(row) {
+  return {
+    id: Number(row.tgId),
+    ...(row.name != null ? { first_name: row.name } : {}),
+    ...(row.lastName != null ? { last_name: row.lastName } : {}),
+    ...(row.username != null ? { username: row.username } : {}),
+    ...(row.languageCode != null ? { language_code: row.languageCode } : {}),
+    ...(row.photoUrl != null ? { photo_url: row.photoUrl } : {}),
+    is_premium: Boolean(row.isPremium),
+  };
+}
+
+// Платформа лимитирует manage/run (~1 вызов/15с после всплеска): фоновый
+// опрос sweepTurns идёт каждые 1.5с, поэтому повторяемые вызовы в пределах
+// окна получают последний результат, а не жгут квоту.
+const lastRun = new Map();
+const inFlight = new Map();
+async function throttled(name, minMs, fn) {
+  const prev = lastRun.get(name);
+  if (prev && Date.now() - prev.at < minMs) return prev.result;
+  if (inFlight.has(name)) return inFlight.get(name);
+  const p = fn()
+    .then((result) => {
+      lastRun.set(name, { at: Date.now(), result });
+      return result;
+    })
+    .finally(() => inFlight.delete(name));
+  inFlight.set(name, p);
+  return p;
+}
+
+export function localApiPlugin() {
+  return {
+    name: "sawap-local-api",
+    async configurePreviewServer(server) {
+      const root = process.cwd();
+      const tgcloudDir = path.join(root, "tgcloud");
+      const env = readEnv(root);
+      const token = env.TGCLOUD_TOKEN ?? "";
+      const botToken = env.BOT_TOKEN ?? "";
+      let user = null;
+      let userError = "";
+      if (token) {
+        try {
+          const row = await runInCloud(
+            token,
+            "endpoints/localUser",
+            { "endpoints/localUser": USER_SRC },
+            { tgId: LOCAL_TG_ID },
+            {},
+          );
+          if (row) user = initDataUser(row);
+          else userError = `пользователь ${LOCAL_TG_ID} не найден в users`;
+        } catch (e) {
+          userError = String(e?.message ?? e).slice(0, 200);
+        }
+      } else {
+        userError = "в .env нет TGCLOUD_TOKEN";
+      }
+
+      server.middlewares.use(async (req, res, next) => {
+        const m = /^\/api\/([A-Za-z_][A-Za-z0-9_]*)\/?$/.exec(
+          (req.url ?? "").split("?")[0],
+        );
+        if (!m || (req.method !== "POST" && req.method !== "GET")) return next();
+        const chunks = [];
+        for await (const c of req) chunks.push(c);
+        let input = {};
+        try {
+          input = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+        } catch (_) {}
+        const send = (status, body) => {
+          res.statusCode = status;
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify(body));
+        };
+        if (!user) return send(503, { ok: false, description: userError, error_code: 503, error_type: "LOCAL_API_UNAVAILABLE" });
+        try {
+          const call = () =>
+            runInCloud(
+              token,
+              `endpoints/${m[1]}`,
+              collectSources(tgcloudDir, botToken),
+              input,
+              {
+                initData: {
+                  user,
+                  auth_date: String(Math.floor(Date.now() / 1000)),
+                  chat_type: "private",
+                },
+              },
+            );
+          const result =
+            m[1] === "sweepTurns" ? await throttled(m[1], 10000, call) : await call();
+          send(200, { ok: true, result });
+        } catch (e) {
+          const code = Number(e?.code);
+          send(Number.isFinite(code) && code >= 400 ? code : 500, {
+            ok: false,
+            description: String(e?.message ?? e),
+            error_code: Number.isFinite(code) ? code : 500,
+            error_type: e?.type ?? "PLATFORM_ERROR",
+          });
+        }
+      });
+    },
+  };
+}
