@@ -189,13 +189,12 @@ export default function ProfileSheet({ user, onSaved, onClose }) {
         </div>
         <div className="profile-sections">
           <div className="profile-section">
-            <div className="profile-section-title">Город и возраст</div>
             <div className="profile-fields">
               <input
                 className="profile-input"
                 value={city}
                 maxLength={80}
-                placeholder="Город, в котором живёшь"
+                placeholder="Город"
                 onChange={(e) => {
                   cityRef.current = e.target.value;
                   setCity(e.target.value);
