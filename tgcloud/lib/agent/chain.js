@@ -102,7 +102,7 @@ async function chatTask(ctx) {
     .where(eq(users.tgId, ctx.turn.tgId))
     .get();
   const prefs = urow?.tools ?? null;
-  const tools = ["web_search", "open_url", "calculator"].filter(
+  const tools = ["web_search", "open_url", "calculator", "datetime"].filter(
     (n) => prefs?.[n] !== false,
   );
   return {

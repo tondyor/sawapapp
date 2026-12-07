@@ -346,7 +346,7 @@ function Message({
 // сохранённых сообщений строка начинается временем "[09:12:01] Ищу…" —
 // время убираем, инструмент определяем по тексту статуса.
 function parseStepLine(line) {
-  const known = /^(web_search|open_url|calculator):\s?/.exec(line);
+  const known = /^(web_search|open_url|calculator|datetime):\s?/.exec(line);
   if (known) return { tool: known[1], rest: line.slice(known[1].length) };
   const old = /^\[\d{2}:\d{2}:\d{2}\]\s?(.*)$/.exec(line);
   if (!old) return null;
@@ -799,6 +799,17 @@ export default function Chat({
                           className="mcp-switch"
                           checked={localTools?.calculator !== false}
                           onChange={(e) => toggleTool("calculator", e.target.checked)}
+                        />
+                      </label>
+                      <label className="mcp-row">
+                        <span className="mcp-row-text">
+                          <span className="mcp-row-title">Дата и время</span>
+                        </span>
+                        <input
+                          type="checkbox"
+                          className="mcp-switch"
+                          checked={localTools?.datetime !== false}
+                          onChange={(e) => toggleTool("datetime", e.target.checked)}
                         />
                       </label>
                     </div>

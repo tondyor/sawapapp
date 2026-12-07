@@ -237,7 +237,6 @@ export function localApiPlugin() {
           // сбрасывают кэш, чтобы интерфейс сразу видел изменения.
           const ttl = {
             me: 300000,
-            userTools: 300000,
             modelOptions: 600000,
             listConversations: 60000,
             sweepTurns: 30000,

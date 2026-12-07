@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-const { calcEval, calcBatch, toolStepLine } = await import(
+const { calcEval, calcBatch, toolStepLine, datetimeNow } = await import(
   "../phone/agent.mjs"
 );
 
@@ -94,6 +94,15 @@ eq(
 eq(
   toolStepLine("open_url", { url: "https://example.com/x" }, ""),
   "open_url: Читаю страницу example.com…\n",
+);
+
+// datetime: строго UTC, до секунд, с паддингом.
+eq(datetimeNow(new Date("2026-12-07T20:15:42Z")), "UTC 2026-12-07 20:15:42");
+eq(datetimeNow(new Date("2026-01-02T03:04:05Z")), "UTC 2026-01-02 03:04:05");
+assert.match(datetimeNow(), /^UTC \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+eq(
+  toolStepLine("datetime", {}, ""),
+  "datetime: Беру текущее время UTC…\n",
 );
 
 console.log(`phone-calc-test: OK (${n} checks)`);
