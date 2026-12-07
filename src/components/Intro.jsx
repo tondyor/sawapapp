@@ -7,18 +7,20 @@ import React, {
 } from "react";
 import "../intro.css";
 // Таймлайн заставки (отсчет от готовности картинки, img.decode):
-//  0..FADE_IN   фон проявляется из темноты;
-//  DIVE..END    подсказка гаснет;
-//  END (2.0 с)  весь интерфейс приложения появляется: снимается черная
-//               подложка, заставка перестает ловить нажатия;
-//  END..конец   сова, оставшаяся поверх интерфейса, плавно растворяется
-//               за OWL_FADE (к 3.0 с от начала) и заставка снимается.
+//  0..FADE_IN         фон проявляется из темноты;
+//  DIVE..END          подсказка гаснет;
+//  END (2.0 с)        весь интерфейс приложения появляется: снимается черная
+//                     подложка, заставка перестает ловить нажатия;
+//  OWL_FADE_START     сова, оставшаяся поверх интерфейса, начинает плавно
+//                     растворяться (2.3 с) и полностью исчезает через
+//                     OWL_FADE мс (3.5 с), после чего заставка снимается.
 const T = {
   END: 2e3,
   DIVE: 1.5e3,
   SKIP: 180,
   FADE_IN: 450,
-  OWL_FADE: 1e3,
+  OWL_FADE_START: 2.3e3,
+  OWL_FADE: 1.2e3,
 };
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const smooth = (x) => {
@@ -73,8 +75,8 @@ export default function Intro({ onGone, onExit }) {
   const rootRef = useRef(null);
   const bgImgRef = useRef(null);
   const elsRef = useRef(null);
-  // Конец всей жизни заставки: основная хореография + растворение совы.
-  const tailEnd = T.END + T.OWL_FADE;
+  // Конец всей жизни заставки: растворение совы завершено.
+  const tailEnd = T.OWL_FADE_START + T.OWL_FADE;
   const finish = useCallback(() => {
     if (goneRef.current) return;
     goneRef.current = true;
@@ -148,13 +150,13 @@ export default function Intro({ onGone, onExit }) {
       els.root.style.background = "transparent";
       els.root.style.pointerEvents = "none";
     }
-    // Фон-изображение: проявляется из темноты за FADE_IN мс, держится всю
-    // основную анимацию, затем (с END) плавно растворяется за OWL_FADE.
+    // Фон-изображение: проявляется из темноты за FADE_IN мс, держится до
+    // OWL_FADE_START, затем плавно растворяется за OWL_FADE к 3.5 с.
     const bgO =
       tMs <= T.FADE_IN
         ? smooth(clamp01(tMs / T.FADE_IN))
-        : tMs >= T.END
-          ? 1 - smooth(clamp01((tMs - T.END) / T.OWL_FADE))
+        : tMs >= T.OWL_FADE_START
+          ? 1 - smooth(clamp01((tMs - T.OWL_FADE_START) / T.OWL_FADE))
           : 1;
     els.bg.style.opacity = String(bgO);
     if (tMs >= T.END) {
