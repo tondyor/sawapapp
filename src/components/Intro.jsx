@@ -8,8 +8,11 @@ import React, {
 import "../intro.css";
 // Общая длительность заставки 2.8 с, отсчет — от момента готовности
 // картинки (img.decode): до него экран чисто черный, ничего не анимируется.
-// FADE_IN — проявление фона из темноты, FADE_OUT — растворение в конце.
-const T = { END: 2.8e3, DIVE: 2.3e3, SKIP: 180, FADE_IN: 450, FADE_OUT: 300 };
+// FADE_IN — проявление фона из темноты. FADE_OUT — растворение фона на
+// протяжении всей фазы dive (пока надпись увеличивается): окно
+// [END - FADE_OUT, END] совпадает с [DIVE, END], глаза гаснут сразу
+// с началом роста надписи, а не в самом конце.
+const T = { END: 2.8e3, DIVE: 2.3e3, SKIP: 180, FADE_IN: 450, FADE_OUT: 500 };
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const smooth = (x) => {
   const u = clamp01(x);
@@ -130,8 +133,9 @@ export default function Intro({ onDone, onExit }) {
       els.root.style.opacity = String(1 - clamp01((tMs - skipAt) / T.SKIP));
       return;
     }
-    // Фон-изображение: сквозь черный экран проявляется за первые FADE_IN мс
-    // и в него же растворяется за последние FADE_OUT мс анимации.
+    // Фон-изображение: сквозь черный экран проявляется за первые FADE_IN мс,
+    // растворяется в темноту всю фазу dive (FADE_OUT мс) — синхронно с ростом
+    // надписи, чтобы глаза исчезали с началом анимации, а не в самом конце.
     const bgO =
       tMs <= T.FADE_IN
         ? smooth(clamp01(tMs / T.FADE_IN))
