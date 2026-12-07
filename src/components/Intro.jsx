@@ -7,18 +7,17 @@ import React, {
 } from "react";
 import "../intro.css";
 // Таймлайн заставки (отсчет от готовности картинки, img.decode):
-//  0..FADE_IN         фон проявляется из темноты;
-//  DIVE..END          финальная хореография (подсказка гаснет, вспышка);
-//  END                интерфейс освобождается: снимается черная подложка,
-//                     заставка перестает ловить нажатия;
-//  END+HOLD..конец    сова, оставшаяся поверх интерфейса, плавно
-//                     растворяется за OWL_FADE, затем заставка снимается.
+//  0..FADE_IN   фон проявляется из темноты;
+//  DIVE..END    подсказка гаснет;
+//  END          весь интерфейс приложения появляется: снимается черная
+//               подложка, заставка перестает ловить нажатия;
+//  END..конец   сова, оставшаяся поверх интерфейса, плавно растворяется
+//               за OWL_FADE (к 3.0 с от начала) и заставка снимается.
 const T = {
   END: 2.5e3,
   DIVE: 2e3,
   SKIP: 180,
   FADE_IN: 450,
-  HOLD: 500,
   OWL_FADE: 500,
 };
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
@@ -74,8 +73,8 @@ export default function Intro({ onGone, onExit }) {
   const rootRef = useRef(null);
   const bgImgRef = useRef(null);
   const elsRef = useRef(null);
-  // Конец всей жизни заставки: основная хореография + пауза + растворение.
-  const tailEnd = T.END + T.HOLD + T.OWL_FADE;
+  // Конец всей жизни заставки: основная хореография + растворение совы.
+  const tailEnd = T.END + T.OWL_FADE;
   const finish = useCallback(() => {
     if (goneRef.current) return;
     goneRef.current = true;
@@ -150,27 +149,21 @@ export default function Intro({ onGone, onExit }) {
       els.root.style.pointerEvents = "none";
     }
     // Фон-изображение: проявляется из темноты за FADE_IN мс, держится всю
-    // основную анимацию, затем (с END+HOLD) плавно растворяется за OWL_FADE.
-    const tailStart = T.END + T.HOLD;
+    // основную анимацию, затем (с END) плавно растворяется за OWL_FADE.
     const bgO =
       tMs <= T.FADE_IN
         ? smooth(clamp01(tMs / T.FADE_IN))
-        : tMs >= tailStart
-          ? 1 - smooth(clamp01((tMs - tailStart) / T.OWL_FADE))
+        : tMs >= T.END
+          ? 1 - smooth(clamp01((tMs - T.END) / T.OWL_FADE))
           : 1;
     els.bg.style.opacity = String(bgO);
     if (tMs >= T.END) {
       els.hint.style.opacity = "0";
-      els.halo.style.opacity = "0";
       return;
     }
     if (tMs >= T.DIVE) {
       const p = clamp01((tMs - T.DIVE) / (T.END - T.DIVE));
       els.hint.style.opacity = String(1 - clamp01(p / 0.15));
-      els.halo.style.opacity = String(
-        p < 0.4 ? smooth(p / 0.4) : 1 - smooth((p - 0.4) / 0.6),
-      );
-      els.halo.style.transform = `scale(${(0.2 + 15.8 * (1 - (1 - p) * (1 - p))).toFixed(3)})`;
       return;
     }
     // Подсказка появляется вдвое быстрее: старт 550 мс, фейд 210 мс.
@@ -183,7 +176,6 @@ export default function Intro({ onGone, onExit }) {
       root,
       bg: root.querySelector(".si-bg"),
       hint: root.querySelector(".si-hint"),
-      halo: root.querySelector(".si-halo"),
     };
     applyFrame(frozen != null ? frozen : 0);
   }, [applyFrame, frozen]);
@@ -237,8 +229,6 @@ export default function Intro({ onGone, onExit }) {
         draggable={false}
       />
       <div className="si-hint">нажми, чтобы пропустить</div>
-
-      <div className="si-halo" aria-hidden="true" />
     </div>
   );
 }
