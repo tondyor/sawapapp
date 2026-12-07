@@ -727,9 +727,6 @@ export default function Chat({
                       <label className="mcp-row">
                         <span className="mcp-row-text">
                           <span className="mcp-row-title">Веб-поиск</span>
-                          <span className="mcp-row-desc">
-                            Свежие факты из интернета
-                          </span>
                         </span>
                         <input
                           type="checkbox"
@@ -741,9 +738,6 @@ export default function Chat({
                       <label className="mcp-row">
                         <span className="mcp-row-text">
                           <span className="mcp-row-title">Чтение страниц</span>
-                          <span className="mcp-row-desc">
-                            Открыть ссылку и прочитать
-                          </span>
                         </span>
                         <input
                           type="checkbox"
@@ -755,9 +749,6 @@ export default function Chat({
                       <label className="mcp-row">
                         <span className="mcp-row-text">
                           <span className="mcp-row-title">Калькулятор</span>
-                          <span className="mcp-row-desc">
-                            До 10 вычислений за один запрос
-                          </span>
                         </span>
                         <input
                           type="checkbox"
