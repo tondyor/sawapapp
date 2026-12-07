@@ -341,6 +341,26 @@ function Message({
   );
 }
 
+// Шаг инструмента в рассуждениях → { tool, rest } или null.
+// Новый формат пишет имя инструмента сам ("web_search: …"); у старых
+// сохранённых сообщений строка начинается временем "[09:12:01] Ищу…" —
+// время убираем, инструмент определяем по тексту статуса.
+function parseStepLine(line) {
+  const known = /^(web_search|open_url|calculator):\s?/.exec(line);
+  if (known) return { tool: known[1], rest: line.slice(known[1].length) };
+  const old = /^\[\d{2}:\d{2}:\d{2}\]\s?(.*)$/.exec(line);
+  if (!old) return null;
+  const t = old[1];
+  const tool = t.startsWith("Ищу в интернете")
+    ? "web_search"
+    : t.startsWith("Читаю страницу")
+      ? "open_url"
+      : t.startsWith("Считаю")
+        ? "calculator"
+        : null;
+  return tool ? { tool, rest: ": " + t } : null;
+}
+
 // Управляемый (живой ход: open/onToggle снаружи) или самодостаточный
 // (сохранённые размышления в сообщении: своё состояние, свёрнуто).
 function ThinkingBlock({ thinking, open: openProp, onToggle }) {
@@ -363,13 +383,13 @@ function ThinkingBlock({ thinking, open: openProp, onToggle }) {
           {String(thinking)
             .split("\n")
             .map((line, i) => {
-              const step = /^(web_search|open_url|calculator):\s?/.exec(line);
+              const step = parseStepLine(line);
               return (
                 <div key={i}>
                   {step ? (
                     <>
-                      <span className="tool-step-name">{step[1]}</span>
-                      {line.slice(step[1].length)}
+                      <span className="tool-step-name">{step.tool}</span>
+                      {step.rest}
                     </>
                   ) : (
                     line || "\u00a0"
