@@ -6,6 +6,11 @@ export const ADMIN_TG_IDS = [1707415385];
 // Не-секретные настройки, которые можно менять без деплоя (adminSetSetting).
 export const ALLOWED_SETTING_KEYS = ["DEFAULT_MODEL", "THINKING_EFFORT"];
 
+// Стиль общения и тон (профиль пользователя): РОВНО одно из трёх значений.
+// Постороннее значение в колонку не попадает: whitelist проверяют и
+// эндпоинт сохранения, и чтение в me.js. null = пользователь не выбирал.
+export const CHAT_STYLES = ["friendly", "pragmatic", "work"];
+
 // Единственная модель для всего диалога (build.nvidia.com/z-ai/glm-5-3-flash,
 // точный id в NVIDIA API — z-ai/glm-5.3-flash, проверено по /models).
 // Значение можно переопределить настройкой DEFAULT_MODEL в БД.

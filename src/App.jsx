@@ -611,7 +611,11 @@ export default function App() {
         />
 
         {profileOpen && (
-          <ProfileSheet user={me} onClose={() => setProfileOpen(false)} />
+          <ProfileSheet
+            user={me}
+            onSaved={(patch) => setMe((m) => (m ? { ...m, ...patch } : m))}
+            onClose={() => setProfileOpen(false)}
+          />
         )}
 
         {confirmDelete && (

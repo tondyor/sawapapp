@@ -16,6 +16,12 @@ export const users = table(
     // Настройки инструментов интернета (Mini App, меню «+» → MCP):
     // { web_search: boolean, open_url: boolean }; null = оба включены.
     tools: json("tools"),
+    // Личные настройки (шторка профиля): стиль общения — РОВНО одно из
+    // CHAT_STYLES ('friendly' | 'pragmatic' | 'work'); постороннее значение
+    // не сохраняется (whitelist в эндпоинтах). null = не выбран.
+    chatStyle: text("chat_style"),
+    // Свободный текст «Пользовательские инструкции» (до 2000 символов).
+    customInstructions: text("custom_instructions"),
     agentId: text("agent_id")
       .default("chat")
       .deprecated("режимы агентов удалены — остался один общий диалог"),

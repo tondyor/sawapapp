@@ -75,6 +75,12 @@ export async function fetchMe() {
   return callEndpoint("me", {});
 }
 
+// Сохранение личных настроек профиля: { chatStyle, customInstructions }
+// (можно передать оба поля или только одно). Возвращает сохранённое.
+export async function saveUserSettings(patch) {
+  return callEndpoint("userSettings", patch);
+}
+
 export function errorText(err) {
   if (!err) return "Что-то пошло не так. Попробуйте ещё раз.";
   if (err.type === "UNAUTHORIZED")

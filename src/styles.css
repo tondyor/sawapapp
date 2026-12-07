@@ -1005,6 +1005,62 @@ button {
   margin: 0;
   word-break: break-all;
 }
+/* Личные настройки в профиле: стиль общения и тон (три опции),
+   пользовательские инструкции (свободный текст). */
+.profile-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 4px;
+}
+.profile-section-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin: 0 0 8px;
+}
+.style-opts {
+  display: flex;
+  gap: 6px;
+}
+.style-opt {
+  flex: 1;
+  padding: 9px 6px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.style-opt--on {
+  border-color: rgba(124, 140, 248, 0.55);
+  background: rgba(124, 140, 248, 0.16);
+  color: #c3ccff;
+}
+.profile-textarea {
+  width: 100%;
+  resize: none;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.45;
+  outline: none;
+}
+.profile-textarea:focus {
+  border-color: rgba(124, 140, 248, 0.55);
+}
+.profile-textarea::placeholder {
+  color: var(--muted);
+}
 .model-list {
   display: flex;
   flex-direction: column;
