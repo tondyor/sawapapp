@@ -145,10 +145,6 @@ export default function Intro({ onDone, onExit }) {
     if (tMs >= T.DIVE) {
       const p = clamp01((tMs - T.DIVE) / (T.END - T.DIVE));
       els.hint.style.opacity = String(1 - clamp01(p / 0.15));
-      els.halo.style.opacity = String(
-        p < 0.4 ? smooth(p / 0.4) : 1 - smooth((p - 0.4) / 0.6),
-      );
-      els.halo.style.transform = `scale(${(0.2 + 15.8 * (1 - (1 - p) * (1 - p))).toFixed(3)})`;
       return;
     }
     // Подсказка появляется вдвое быстрее: старт 550 мс, фейд 210 мс.
