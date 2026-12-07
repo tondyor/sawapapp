@@ -82,8 +82,7 @@ export default function ProfileSheet({ user, onSaved, onClose }) {
   return createPortal(
     <div className="model-sheet-overlay" onClick={onClose}>
       <div className="model-sheet" onClick={(e) => e.stopPropagation()}>
-        <div className="model-sheet-head">
-          <span className="model-sheet-title">Профиль</span>
+        <div className="model-sheet-head model-sheet-head--right">
           <button
             className="model-sheet-close"
             onClick={onClose}

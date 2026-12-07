@@ -924,6 +924,10 @@ button {
   justify-content: space-between;
   margin-bottom: 8px;
 }
+/* Шторка без заголовка (профиль): крестик прижат вправо. */
+.model-sheet-head--right {
+  justify-content: flex-end;
+}
 .model-sheet-title {
   font-size: 15px;
   font-weight: 700;
@@ -938,8 +942,8 @@ button {
   padding: 2px 6px;
 }
 /* Профиль пользователя (кнопка-аватар в шапке): аватар прижат к левому
-   краю, справа — имя (+Prem), username и Telegram ID в три строки,
-   блок ровно в высоту аватара. */
+   краю, справа — имя (+Prem) и строка «username · Telegram ID» у верхнего
+   края, блок ровно в высоту аватара. */
 .profile-head {
   display: flex;
   align-items: center;
@@ -973,7 +977,9 @@ button {
 .profile-info {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  /* Имя и строка username · ID прижаты к верхнему краю блока (высота
+     аватара), снизу остаётся воздух. */
+  justify-content: flex-start;
   height: 76px;
   min-width: 0;
   flex: 1;
