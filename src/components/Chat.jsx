@@ -12,7 +12,13 @@ import {
 } from "./icons.jsx";
 import { markdownToHtml } from "../lib/format.js";
 import { haptic } from "../lib/tg.js";
-import { DOC_ACCEPT, MAX_ATTACHMENTS, toAttachment } from "../lib/attach.js";
+import {
+  DOC_ACCEPT,
+  MAX_ATTACHMENTS,
+  MAX_TOTAL_ATTACHMENT_CHARS,
+  toAttachment,
+  totalAttachmentChars,
+} from "../lib/attach.js";
 import { shortModelName, fmtTokens, contextWindowOf } from "../lib/models.js";
 import { saveUserTools } from "../lib/api.js";
 
@@ -346,7 +352,7 @@ function Message({
 // сохранённых сообщений строка начинается временем "[09:12:01] Ищу…" —
 // время убираем, инструмент определяем по тексту статуса.
 function parseStepLine(line) {
-  const known = /^(web_search|open_url|calculator|datetime):\s?/.exec(line);
+  const known = /^(web_search|open_url|calculator|datetime|file_inspect):\s?/.exec(line);
   if (known) return { tool: known[1], rest: line.slice(known[1].length) };
   const old = /^\[\d{2}:\d{2}:\d{2}\]\s?(.*)$/.exec(line);
   if (!old) return null;
@@ -424,8 +430,6 @@ export default function Chat({
   modelSel,
   onPickModel,
   ctxInfo,
-  userTools,
-  onUserTools,
 }) {
   const [text, setText] = useState("");
   const [pending, setPending] = useState([]);
@@ -435,28 +439,9 @@ export default function Chat({
   // схлопывала попап сразу после тапа (pointerleave после pointerup).
   // Тумблеры сохраняются автоматически; при сбое — тихий откат.
   const [mcpOpen, setMcpOpen] = useState(false);
-  const [toolsOpen, setToolsOpen] = useState(false);
-  // Локальный снимок тумблеров инструментов (меню «+» → MCP). Объявление
-  // было удалено ревертом 5e0880c вместе с GitHub/Gmail, а использования
-  // остались — тап по «+» падал с ReferenceError и гасил весь экран.
-  const [localTools, setLocalTools] = useState(null);
   const [skillsOpen, setSkillsOpen] = useState(false);
-
-  const toggleTool = async (key, checked) => {
-    haptic();
-    const next = {
-      ...(localTools ?? { web_search: true, open_url: true }),
-      [key]: checked,
-    };
-    setLocalTools(next); // оптимистично
-    try {
-      const r = await saveUserTools(next);
-      onUserTools?.(r?.tools ?? next);
-    } catch (_) {
-      setLocalTools((p) => ({ ...(p ?? {}), [key]: !checked })); // откат
-    }
-  };
   const [attachBusy, setAttachBusy] = useState(false);
+  const [attachError, setAttachError] = useState("");
   const [cameraOpen, setCameraOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const taRef = useRef(null);
@@ -485,15 +470,12 @@ export default function Chat({
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
   }, [sheetOpen]);
-  // При открытии меню — снимок настроек инструментов; при закрытии — попап тоже.
+  // При закрытии меню «+» попапы внутри него тоже закрываются.
   useEffect(() => {
-    if (menuOpen) setLocalTools(userTools ?? { web_search: true, open_url: true });
-    else {
+    if (!menuOpen) {
       setMcpOpen(false);
-      setToolsOpen(false);
       setSkillsOpen(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [menuOpen]);
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -514,6 +496,7 @@ export default function Chat({
     const t = text.trim();
     if ((!t && !pending.length) || sending) return;
     haptic();
+    setAttachError("");
     setText("");
     const atts = pending;
     setPending([]);
@@ -526,17 +509,33 @@ export default function Chat({
     const files = Array.from(fileList ?? []);
     if (!files.length) return;
     setAttachBusy(true);
+    setAttachError("");
     try {
       const next = [];
+      let total = totalAttachmentChars(pending);
       for (const f of files) {
         if (pending.length + next.length >= MAX_ATTACHMENTS) break;
-        next.push(await toAttachment(f));
+        try {
+          const a = await toAttachment(f);
+          const add = totalAttachmentChars([a]);
+          if (total + add > MAX_TOTAL_ATTACHMENT_CHARS) {
+            setAttachError("Вложения слишком большие");
+            break;
+          }
+          total += add;
+          next.push(a);
+        } catch (e) {
+          setAttachError(
+            e?.message === "too-big"
+              ? "Файл слишком большой"
+              : "Такой файл прикрепить нельзя",
+          );
+        }
       }
       if (next.length) {
         haptic();
         setPending((p) => [...p, ...next].slice(0, MAX_ATTACHMENTS));
       }
-    } catch (_) {
     } finally {
       setAttachBusy(false);
     }
@@ -665,6 +664,7 @@ export default function Chat({
             </span>
           </div>
         )}
+        {attachError && <div className="attach-error">{attachError}</div>}
         {pending.length > 0 && (
           <div className="pending-row">
             {pending.map((a, i) => (
@@ -740,7 +740,6 @@ export default function Chat({
                     aria-expanded={mcpOpen}
                     onClick={() => {
                       setSkillsOpen(false);
-                      setToolsOpen(false);
                       setMcpOpen((v) => !v);
                     }}
                   >
@@ -753,75 +752,12 @@ export default function Chat({
                     </div>
                   )}
                 </div>
-                <div className={"mcp-item" + (toolsOpen ? " open" : "")}>
-                  <button
-                    className="mcp-item-btn"
-                    aria-expanded={toolsOpen}
-                    onClick={() => {
-                      setMcpOpen(false);
-                      setSkillsOpen(false);
-                      setToolsOpen((v) => !v);
-                    }}
-                  >
-                    tools
-                    <span className="mcp-item-hint">›</span>
-                  </button>
-                  {toolsOpen && (
-                    <div className="mcp-pop" onClick={(e) => e.stopPropagation()}>
-                      <label className="mcp-row">
-                        <span className="mcp-row-text">
-                          <span className="mcp-row-title">Веб-поиск</span>
-                        </span>
-                        <input
-                          type="checkbox"
-                          className="mcp-switch"
-                          checked={localTools?.web_search !== false}
-                          onChange={(e) => toggleTool("web_search", e.target.checked)}
-                        />
-                      </label>
-                      <label className="mcp-row">
-                        <span className="mcp-row-text">
-                          <span className="mcp-row-title">Чтение страниц</span>
-                        </span>
-                        <input
-                          type="checkbox"
-                          className="mcp-switch"
-                          checked={localTools?.open_url !== false}
-                          onChange={(e) => toggleTool("open_url", e.target.checked)}
-                        />
-                      </label>
-                      <label className="mcp-row">
-                        <span className="mcp-row-text">
-                          <span className="mcp-row-title">Калькулятор</span>
-                        </span>
-                        <input
-                          type="checkbox"
-                          className="mcp-switch"
-                          checked={localTools?.calculator !== false}
-                          onChange={(e) => toggleTool("calculator", e.target.checked)}
-                        />
-                      </label>
-                      <label className="mcp-row">
-                        <span className="mcp-row-text">
-                          <span className="mcp-row-title">Дата и время</span>
-                        </span>
-                        <input
-                          type="checkbox"
-                          className="mcp-switch"
-                          checked={localTools?.datetime !== false}
-                          onChange={(e) => toggleTool("datetime", e.target.checked)}
-                        />
-                      </label>
-                    </div>
-                  )}
-                </div>
                 <div className={"mcp-item" + (skillsOpen ? " open" : "")}>
                   <button
                     className="mcp-item-btn"
                     aria-expanded={skillsOpen}
                     onClick={() => {
                       setMcpOpen(false);
-                      setToolsOpen(false);
                       setSkillsOpen((v) => !v);
                     }}
                   >

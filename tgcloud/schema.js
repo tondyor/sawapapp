@@ -1,4 +1,4 @@
-import { table, integer, text, boolean, json, index, sql } from "sdk/db";
+import { table, integer, text, boolean, json, index, check, sql } from "sdk/db";
 
 // users — данные пользователя, полученные из initData при открытии Mini App
 // (по строке на пользователя, создаётся/обновляется при каждом открытии).
@@ -90,6 +90,41 @@ export const messages = table(
   (t) => ({
     convIdx: index("idx_messages_conv").on(t.conversationId, t.id),
     tgIdx: index("idx_messages_tg").on(t.tgId, t.id),
+  }),
+);
+
+// message_files — вложения сообщений: единственное место, где хранятся
+// файлы. CHECK в самой БД пропускает только изображения и pdf/docx/xlsx/
+// csv/txt/md и ограничивает размер base64-данных. Удаляются вместе
+// с сообщениями (deleteMessagesAfter / удаление диалога).
+export const messageFiles = table(
+  "message_files",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    messageId: integer("message_id").notNull(),
+    tgId: integer("tg_id").notNull(),
+    idx: integer("idx").notNull(),
+    kind: text("kind").notNull(),
+    name: text("name").notNull(),
+    mime: text("mime").notNull(),
+    size: integer("size").default(0),
+    text: text("text"),
+    dataUrl: text("data_url"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).default(
+      sql`(unixepoch() * 1000)`,
+    ),
+  },
+  (t) => ({
+    msgIdx: index("idx_message_files_msg").on(t.messageId, t.idx),
+    tgIdx: index("idx_message_files_tg").on(t.tgId, t.id),
+    format: check(
+      "chk_message_files_format",
+      sql`(kind = 'image' and mime like 'image/%' and data_url is not null) or (kind = 'file' and (lower(name) like '%.pdf' or lower(name) like '%.docx' or lower(name) like '%.xlsx' or lower(name) like '%.csv' or lower(name) like '%.txt' or lower(name) like '%.md'))`,
+    ),
+    dataLen: check(
+      "chk_message_files_data",
+      sql`(data_url is null or length(data_url) <= 8400000) and (text is null or length(text) <= 200000)`,
+    ),
   }),
 );
 

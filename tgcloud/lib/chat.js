@@ -3,8 +3,8 @@
 // перепискам запрещён на уровне запросов. Сжатие длинной истории (чекпоинт)
 // выполняется телефоном в фоне, ход оно не блокирует.
 import { db } from "sdk";
-import { eq, and, desc, gt } from "sdk/db";
-import { users, conversations, messages } from "../schema.js";
+import { eq, and, desc, gt, inArray } from "sdk/db";
+import { users, conversations, messages, messageFiles } from "../schema.js";
 import {
   MAX_HISTORY_MESSAGES,
   MAX_MESSAGE_CHARS,
@@ -176,6 +176,38 @@ export async function appendMessage(conv, role, content, meta = null) {
   return m;
 }
 
+// Вложения живут в message_files (там их проверяет CHECK БД); для остального
+// кода и клиента они выглядят как meta.attachments, как и раньше.
+async function attachMessageFiles(rows) {
+  const ids = (rows ?? []).map((r) => Number(r?.id)).filter(Boolean);
+  if (!ids.length) return rows;
+  const files = await db
+    .select()
+    .from(messageFiles)
+    .where(inArray(messageFiles.messageId, ids))
+    .orderBy(messageFiles.messageId, messageFiles.idx)
+    .all();
+  if (!files.length) return rows;
+  const byMsg = new Map();
+  for (const f of files) {
+    const list = byMsg.get(f.messageId) ?? [];
+    list.push({
+      kind: f.kind,
+      name: f.name,
+      mime: f.mime,
+      size: f.size ?? 0,
+      ...(f.text != null ? { text: f.text } : {}),
+      ...(f.dataUrl != null ? { dataUrl: f.dataUrl } : {}),
+    });
+    byMsg.set(f.messageId, list);
+  }
+  for (const r of rows) {
+    const list = byMsg.get(r.id);
+    if (list) r.meta = { ...(r.meta ?? {}), attachments: list };
+  }
+  return rows;
+}
+
 // История чата: двойной фильтр (чат + владелец из initData).
 export async function getHistory(convId, tgId, limit = MAX_HISTORY_MESSAGES) {
   const rows = await db
@@ -190,7 +222,16 @@ export async function getHistory(convId, tgId, limit = MAX_HISTORY_MESSAGES) {
     .orderBy(desc(messages.id))
     .limit(limit)
     .all();
-  return rows.reverse();
+  const list = rows.reverse();
+  await attachMessageFiles(list);
+  return list;
+}
+
+// Краткая подпись вложения в истории: модель видит имя и тип, а содержимое
+// достаёт инструментом file_inspect по id сообщения и номеру файла.
+function attachmentSummary(a, i) {
+  const kind = a?.kind === "image" ? "изображение" : String(a?.mime ?? "файл");
+  return `${i + 1}) ${a?.name ?? "файл"} (${kind})`;
 }
 
 export function buildLlmMessages(history, { checkpoint = null, attachments = null } = {}) {
@@ -202,7 +243,11 @@ export function buildLlmMessages(history, { checkpoint = null, attachments = nul
     });
   for (const m of history) {
     if (m.role !== "user" && m.role !== "assistant") continue;
-    out.push({ role: m.role, content: m.content ?? "" });
+    const list = Array.isArray(m.meta?.attachments) ? m.meta.attachments : null;
+    const marker = list?.length
+      ? `\n\n[Вложения сообщения #${m.id}: ${list.map(attachmentSummary).join(", ")}]`
+      : "";
+    out.push({ role: m.role, content: String(m.content ?? "") + marker });
   }
   // Вложения текущего вопроса идут последнему user-сообщению: картинки —
   // как vision-части (data URL webp), текстовые файлы — текстом, остальные —
@@ -222,7 +267,7 @@ export function buildLlmMessages(history, { checkpoint = null, attachments = nul
       } else {
         parts.push({
           type: "text",
-          text: `\n\n[Вложение: ${a?.name ?? "файл"} (${a?.mime ?? "тип неизвестен"})]`,
+          text: `\n\n[Файл: ${a?.name ?? "файл"} (${a?.mime ?? "тип неизвестен"}) — содержимое доступно инструментом file_inspect]`,
         });
       }
     }
@@ -268,14 +313,24 @@ export async function prepareTurn({
       : Number(last?.createdAt) || 0;
   const fresh = last && last.role === "user" && Date.now() - ts < 5 * 60 * 1e3;
   const sameText = String(last?.content ?? "").trim() === contentForDb;
-  if (!(reuseLastUser && fresh && sameText)) {
+  const reused = reuseLastUser && fresh && sameText;
+  if (!reused) {
     // В каждом сообщении хранится его размер (оценка токенов) — для будущей
     // разбивки контекста; у ответов ассистента — реальный usage от API.
     const meta = {
       tokensEstimate: Math.max(1, Math.round(contentForDb.length / CHARS_PER_TOKEN)),
-      ...(Array.isArray(attachments) && attachments.length ? { attachments } : {}),
     };
-    await appendMessage(conv, "user", contentForDb, meta);
+    const msg = await appendMessage(conv, "user", contentForDb, meta);
+    await saveMessageFiles(msg, attachments);
+    history = await getHistory(conv.id, userRow.tgId);
+  } else if (
+    Array.isArray(attachments) &&
+    attachments.length &&
+    !(Array.isArray(last?.meta?.attachments) && last.meta.attachments.length)
+  ) {
+    // Быстрый повтор того же текста уже с файлом: сообщение не дублируем,
+    // но вложения сохраняем к нему.
+    await saveMessageFiles(last, attachments);
     history = await getHistory(conv.id, userRow.tgId);
   }
   const compacted = await compactIfNeeded(conv);
@@ -325,7 +380,47 @@ export function buildMeta({
   };
 }
 
+// Вложения сообщений: единственное место записи файлов (CHECK БД пропускает
+// только разрешённые форматы). Старые сообщения хранят вложения в meta.
+async function saveMessageFiles(msg, list) {
+  if (!msg?.id || !Array.isArray(list) || !list.length) return;
+  await db
+    .insert(messageFiles)
+    .values(
+      list.map((a, i) => ({
+        messageId: msg.id,
+        tgId: msg.tgId,
+        idx: i + 1,
+        kind: a?.kind === "image" ? "image" : "file",
+        name: String(a?.name ?? "файл"),
+        mime: String(a?.mime ?? ""),
+        size: Number(a?.size) || 0,
+        ...(typeof a?.text === "string" ? { text: a.text } : {}),
+        ...(typeof a?.dataUrl === "string" ? { dataUrl: a.dataUrl } : {}),
+      })),
+    )
+    .run();
+}
+
+// Удаляет файлы сообщений, которых больше нет (хвост после правки/регенерации).
+export async function deleteFilesForMessages(messageIds) {
+  const ids = (messageIds ?? []).map(Number).filter(Boolean);
+  if (!ids.length) return;
+  await db.delete(messageFiles).where(inArray(messageFiles.messageId, ids));
+}
+
 export async function deleteMessagesAfter(convId, tgId, messageId) {
+  const doomed = await db
+    .select({ id: messages.id })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.conversationId, convId),
+        eq(messages.tgId, tgId),
+        gt(messages.id, messageId),
+      ),
+    )
+    .all();
   await db
     .delete(messages)
     .where(
@@ -335,4 +430,5 @@ export async function deleteMessagesAfter(convId, tgId, messageId) {
         gt(messages.id, messageId),
       ),
     );
+  await deleteFilesForMessages(doomed.map((m) => m.id));
 }

@@ -365,6 +365,11 @@ button {
   padding: 0 4px 8px;
   flex-wrap: wrap;
 }
+.attach-error {
+  margin: 0 16px 6px;
+  font-size: 12px;
+  color: #ff8a8a;
+}
 .pending-chip {
   position: relative;
   display: inline-flex;
