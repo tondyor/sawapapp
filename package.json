@@ -13,6 +13,7 @@
     "secrets:gen": "node scripts/deploy.mjs --gen-only",
     "status": "tgcloud status",
     "run": "tgcloud run",
+    "preview": "vite preview --port 4173 --strictPort",
     "phone:release": "node scripts/phone-release.mjs"
   },
   "dependencies": {

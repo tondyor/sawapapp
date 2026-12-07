@@ -4,7 +4,7 @@
 // @Aispin (1707415385) — без подделки данных: настройки, чаты и сообщения
 // читаются и пишутся в настоящую БД. Секреты берутся из .env в память
 // процесса превью-сервера и никогда не попадают в браузер или в вывод.
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const MANAGE_BASE = "https://cloud.telegram.org";
@@ -111,6 +111,41 @@ function initDataUser(row) {
 // окна получают последний результат, а не жгут квоту.
 const lastRun = new Map();
 const inFlight = new Map();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Кэш чтений переживает перезапуск превью: файл в node_modules/.cache
+// (не в git), чтобы интерфейс не пустел после рестарта при исчерпанной квоте.
+function cacheFile(root) {
+  return path.join(root, "node_modules", ".cache", "sawap-local-api.json");
+}
+function loadCache(root) {
+  try {
+    const j = JSON.parse(readFileSync(cacheFile(root), "utf8"));
+    for (const [k, v] of Object.entries(j)) lastRun.set(k, v);
+  } catch (_) {}
+}
+function saveCache(root) {
+  try {
+    mkdirSync(path.dirname(cacheFile(root)), { recursive: true });
+    writeFileSync(cacheFile(root), JSON.stringify(Object.fromEntries(lastRun)));
+  } catch (_) {}
+}
+
+// Лимит платформы: ждём ровно столько, сколько велел сервер, и повторяем
+// (до 3 попыток, пока укладываемся в таймаут клиента ~15 с).
+async function withRetry(fn) {
+  const t0 = Date.now();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fn();
+    } catch (e) {
+      const m = /retry after (\d+)/i.exec(String(e?.message ?? ""));
+      if (Number(e?.code) !== 429 || !m || attempt >= 3 || Date.now() - t0 > 10000)
+        throw e;
+      await sleep((Math.min(Number(m[1]), 8) + 1) * 1000);
+    }
+  }
+}
 async function throttled(name, minMs, fn) {
   const prev = lastRun.get(name);
   if (prev && Date.now() - prev.at < minMs) return prev.result;
@@ -118,6 +153,7 @@ async function throttled(name, minMs, fn) {
   const p = fn()
     .then((result) => {
       lastRun.set(name, { at: Date.now(), result });
+      saveCache(process.cwd());
       return result;
     })
     .catch((e) => {
@@ -137,6 +173,7 @@ export function localApiPlugin() {
     async configurePreviewServer(server) {
       const root = process.cwd();
       const tgcloudDir = path.join(root, "tgcloud");
+      loadCache(root);
       const env = readEnv(root);
       const token = env.TGCLOUD_TOKEN ?? "";
       const botToken = env.BOT_TOKEN ?? "";
@@ -144,12 +181,14 @@ export function localApiPlugin() {
       let userError = "";
       if (token) {
         try {
-          const row = await runInCloud(
-            token,
-            "endpoints/localUser",
-            { "endpoints/localUser": USER_SRC },
-            { tgId: LOCAL_TG_ID },
-            {},
+          const row = await withRetry(() =>
+            runInCloud(
+              token,
+              "endpoints/localUser",
+              { "endpoints/localUser": USER_SRC },
+              { tgId: LOCAL_TG_ID },
+              {},
+            ),
           );
           if (row) user = initDataUser(row);
           else userError = `пользователь ${LOCAL_TG_ID} не найден в users`;
@@ -179,18 +218,20 @@ export function localApiPlugin() {
         if (!user) return send(503, { ok: false, description: userError, error_code: 503, error_type: "LOCAL_API_UNAVAILABLE" });
         try {
           const call = () =>
-            runInCloud(
-              token,
-              `endpoints/${m[1]}`,
-              collectSources(tgcloudDir, botToken),
-              input,
-              {
-                initData: {
-                  user,
-                  auth_date: String(Math.floor(Date.now() / 1000)),
-                  chat_type: "private",
+            withRetry(() =>
+              runInCloud(
+                token,
+                `endpoints/${m[1]}`,
+                collectSources(tgcloudDir, botToken),
+                input,
+                {
+                  initData: {
+                    user,
+                    auth_date: String(Math.floor(Date.now() / 1000)),
+                    chat_type: "private",
+                  },
                 },
-              },
+              ),
             );
           // Только чтения кэшируются: записи всегда идут в облако и
           // сбрасывают кэш, чтобы интерфейс сразу видел изменения.
