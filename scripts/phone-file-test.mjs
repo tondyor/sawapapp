@@ -15,6 +15,8 @@ const {
   inspectAttachment,
   fileInspect,
   toolStepLine,
+  runTask,
+  __testHooks,
 } = await import("../phone/agent.mjs");
 
 let n = 0;
@@ -278,5 +280,80 @@ eq(
   toolStepLine("file_inspect", { messageId: 12 }, ""),
   "file_inspect: Читаю вложение из сообщения #12…\n",
 );
+
+// --- интеграция: ход с tool_call file_inspect на мок-NVIDIA ---
+const { createServer } = await import("node:http");
+const bodies = [];
+const server = createServer((req, res) => {
+  let body = "";
+  req.on("data", (c) => (body += c));
+  req.on("end", () => {
+    const parsed = JSON.parse(body);
+    bodies.push(parsed);
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    const hasToolResult = parsed.messages.some((m) => m.role === "tool");
+    if (!hasToolResult) {
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_1",
+                    function: { name: "file_inspect", arguments: '{"index":1}' },
+                  },
+                ],
+              },
+              finish_reason: "tool_calls",
+            },
+          ],
+        })}\n\n`,
+      );
+    } else {
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [
+            { delta: { content: "Файл прочитан." }, finish_reason: "stop" },
+          ],
+        })}\n\n`,
+      );
+    }
+    res.write("data: [DONE]\n\n");
+    res.end();
+  });
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+process.env.SAWAP_NVIDIA_BASE = `http://127.0.0.1:${server.address().port}/v1`;
+const ingests = [];
+__testHooks.ingest = async (_task, data) => {
+  ingests.push(data);
+  return true;
+};
+await runTask({
+  type: "llm",
+  kind: "chat",
+  model: "test/model",
+  turnId: "turn-test",
+  tgId: 1707415385,
+  messageId: 5,
+  files: [{ kind: "file", name: "note.txt", mime: "text/plain", text: "секрет 42" }],
+  messages: [
+    { role: "system", content: "system" },
+    { role: "user", content: "прочти файл" },
+  ],
+  tools: ["file_inspect"],
+  opts: {},
+});
+server.close();
+__testHooks.ingest = null;
+eq(bodies.length, 2);
+const toolMsg = bodies[1].messages.find((m) => m.role === "tool");
+ok(toolMsg, "tool-сообщение ушло модели");
+match(toolMsg.content, /секрет 42/);
+match(toolMsg.content, /"untrusted":true/);
+const final = ingests.find((d) => d.done);
+eq(final?.result?.content, "Файл прочитан.");
 
 console.log(`phone-file-test: OK (${n} checks)`);
