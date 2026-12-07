@@ -288,12 +288,32 @@ export async function finishTurn(conv, replyText, meta = null) {
   return appendMessage(conv, "assistant", replyText, meta);
 }
 
-export function buildMeta({ started, model, usage, reasoningEffort, error = null }) {
+// Размышления и шаги инструментов хранятся в meta ответа, чтобы блок не
+// исчезал после финала. Лимит защищает БД и выдачу истории от раздувания:
+// сверх лимита остаются начало и конец (шаги есть и там, и там).
+const MAX_THINKING_CHARS = 30000;
+function capThinking(text) {
+  const s = String(text ?? "").trim();
+  if (!s) return null;
+  if (s.length <= MAX_THINKING_CHARS) return s;
+  const half = Math.floor((MAX_THINKING_CHARS - 5) / 2);
+  return s.slice(0, half) + "\n…\n" + s.slice(-half);
+}
+
+export function buildMeta({
+  started,
+  model,
+  usage,
+  reasoningEffort,
+  thinking = null,
+  error = null,
+}) {
   return {
     model: model ?? null,
     // Уровень рассуждений хода — для подписи модели под ответом в Mini App.
     reasoningEffort: reasoningEffort ?? null,
     latencyMs: started ? Date.now() - started : null,
+    thinking: capThinking(thinking),
     tokens: usage
       ? {
           prompt: usage.prompt_tokens ?? null,

@@ -178,11 +178,20 @@ export async function advanceTurn({ turnId, tgId, nonce, kind, result, error }) 
     const next = await resendStalled({ turnId, tgId });
     if (next) return { next };
   }
+  // Размышления: стрим писал их в llmCtx.thinking, финальный результат
+  // приносит полный текст. Берём более полный из двух.
+  const streamedThinking = String(turn.llmCtx?.thinking ?? "");
+  const resultThinking = String(result?.thinking ?? "");
+  const thinking =
+    resultThinking.length >= streamedThinking.length
+      ? resultThinking
+      : streamedThinking;
   const meta = buildMeta({
     started: startedAt,
     model: result?.model ?? null,
     usage: result?.usage ?? null,
     reasoningEffort: turn.llmCtx?.effort ?? null,
+    thinking,
     ...(error ? { error } : {}),
   });
   const message = await finishTurn(conv, acc.trim(), meta);

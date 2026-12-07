@@ -376,6 +376,7 @@ export async function stopTurn({ turnId, tgId }) {
           partial,
           buildMeta({
             started: turn.llmCtx?.startedAt ?? Date.now(),
+            thinking: String(turn.llmCtx?.thinking ?? ""),
             error: "stopped by user",
           }),
         );

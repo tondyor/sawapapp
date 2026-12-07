@@ -304,6 +304,9 @@ function Message({
       )}
       <div className="bubble-wrap">
         <Attachments items={atts} />
+        {!isUser && m.meta?.thinking ? (
+          <ThinkingBlock thinking={String(m.meta.thinking)} />
+        ) : null}
         {isUser ? (
           <div className="bubble user">{m.content}</div>
         ) : (
@@ -365,11 +368,16 @@ function Message({
   );
 }
 
-function ThinkingBlock({ thinking, open, onToggle }) {
+// Управляемый (живой ход: open/onToggle снаружи) или самодостаточный
+// (сохранённые размышления в сообщении: своё состояние, свёрнуто).
+function ThinkingBlock({ thinking, open: openProp, onToggle }) {
+  const [openLocal, setOpenLocal] = useState(false);
   if (!thinking) return null;
+  const open = openProp ?? openLocal;
+  const toggle = onToggle ?? (() => setOpenLocal((v) => !v));
   return (
     <div className="thinking">
-      <button className="thinking-toggle" onClick={onToggle}>
+      <button className="thinking-toggle" onClick={toggle}>
         <span className="thinking-caret">{open ? "▾" : "▸"}</span>
         Размышления
       </button>

@@ -60,7 +60,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v17";
+export const AGENT_VERSION = "sawap-agent-v18";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -979,7 +979,12 @@ export function toolStatusText(name, args) {
         new URL(String(args?.url ?? "")).hostname || String(args?.url ?? "");
       return `Читаю страницу ${host}…`;
     }
-    if (name === "calculator") return "Считаю…";
+    if (name === "calculator") {
+      const list = Array.isArray(args?.expressions) ? args.expressions : [];
+      const joined = list.map((e) => String(e ?? "")).join(", ");
+      const short = joined.length > 100 ? joined.slice(0, 100) + "…" : joined;
+      return short ? `Считаю: ${short}` : "Считаю…";
+    }
   } catch (_) {}
   return "Выполняю запрос…";
 }
