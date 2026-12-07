@@ -911,26 +911,22 @@ button {
   align-items: flex-end;
   justify-content: center;
 }
+/* Шторки и вложенные меню повторяют поверхность меню «+»:
+   тот же фон, рамка, радиус 14 и нулевые отступы (строки сами дают padding). */
 .model-sheet {
   width: 100%;
   max-width: 430px;
   background: #141a2c;
   border: 1px solid var(--border);
   border-bottom: none;
-  border-radius: 20px 20px 0 0;
-  padding: 14px 14px calc(env(safe-area-inset-bottom, 0px) + 14px);
+  border-radius: 14px 14px 0 0;
+  padding: 0 0 env(safe-area-inset-bottom, 0px);
   box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
 }
-.model-sheet-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-/* Шторка без заголовка (профиль): крестик прижат вправо. */
-.model-sheet-title {
-  font-size: 15px;
-  font-weight: 700;
+/* Профиль — не меню: тот же фон/рамка, но со своими отступами контента. */
+.profile-sheet {
+  padding: 14px 14px calc(env(safe-area-inset-bottom, 0px) + 14px);
 }
 .model-sheet-close {
   border: none;
@@ -1082,31 +1078,28 @@ button {
 .model-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
 }
 .model-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border: 1px solid var(--border);
-  background: var(--panel);
+  border: none;
+  background: none;
   color: var(--text);
-  border-radius: 12px;
-  padding: 6px;
+  border-radius: 0;
+  padding: 4px 5px;
   font-size: 14px;
   font-family: inherit;
   cursor: pointer;
   text-align: left;
 }
-.model-item.active {
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+.model-item:active {
+  background: var(--panel-strong);
 }
 /* Отдельное меню модели: пункт + своя строка уровней под ним. */
 .model-entry {
   display: flex;
   flex-direction: column;
-  gap: 4px;
 }
 .model-entry .effort-row {
   margin-top: 0;
@@ -1115,17 +1108,16 @@ button {
 .sheet-root {
   display: flex;
   flex-direction: column;
-  gap: 4px;
 }
 .sheet-root-btn {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border: 1px solid var(--border);
-  background: var(--panel);
+  border: none;
+  background: none;
   color: var(--text);
-  border-radius: 12px;
-  padding: 10px 12px;
+  border-radius: 0;
+  padding: 4px 5px;
   font-size: 14px;
   font-family: inherit;
   cursor: pointer;
@@ -1139,33 +1131,18 @@ button {
   font-size: 15px;
   line-height: 1;
 }
-.model-sheet-back {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  color: var(--text);
-  font-size: 18px;
-  line-height: 1;
-  cursor: pointer;
-  flex: 0 0 auto;
-}
 /* Кнопки-пустышки агентов в шторке модели. */
 .agents-row {
   display: flex;
   flex-direction: column;
-  gap: 4px;
 }
 .agent-dummy {
-  border: 1px dashed var(--border);
+  border: none;
   background: none;
   color: var(--muted);
-  border-radius: 12px;
-  padding: 8px 10px;
-  font-size: 13px;
+  border-radius: 0;
+  padding: 4px 5px;
+  font-size: 14px;
   font-family: inherit;
   text-align: left;
   cursor: default;
@@ -1177,19 +1154,18 @@ button {
 .effort-row {
   display: flex;
   gap: 5px;
-  /* Одинаковый отступ с промежутком между моделями в списке (4px). */
-  margin-top: 4px;
+  padding: 0 5px 4px;
   flex-wrap: nowrap; /* уровни всегда в одну строку */
 }
 .effort-chip {
   flex: 1 1 0;
   min-width: 0;
   border: 1px solid var(--border);
-  background: var(--panel);
+  background: none;
   color: var(--text);
-  border-radius: 999px;
-  padding: 8px 2px;
-  font-size: 12.5px;
+  border-radius: 8px;
+  padding: 4px 5px;
+  font-size: 14px;
   font-family: inherit;
   white-space: nowrap;
   text-align: center;
@@ -1322,12 +1298,11 @@ button {
   background: #141a2c;
   border: 1px solid var(--border);
   border-radius: 14px;
-  padding: 10px;
+  padding: 0;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
   z-index: 31;
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
 /* Мостик через 6px-зазор между пунктом и попапом: курсор остаётся внутри
    поддерева .mcp-item, pointerLeave не срабатывает на пути к попапу. */
@@ -1352,7 +1327,7 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 6px 4px;
+  padding: 4px 5px;
   cursor: pointer;
 }
 .mcp-row-text {
@@ -1361,8 +1336,8 @@ button {
   gap: 2px;
 }
 .mcp-row-title {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 500;
   color: var(--text);
 }
 .mcp-row-desc {

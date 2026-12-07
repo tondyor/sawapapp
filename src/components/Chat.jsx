@@ -154,32 +154,9 @@ function ModelSheet({ options, model, effort, onPick, onClose }) {
   const [expanded, setExpanded] = useState(current?.id ?? null);
   // Агенты — 4 пустышки (функциональность будет позже).
   const AGENTS = ["Помощник", "Дизайнер", "Маркетолог", "Программист"];
-  const title = view === "agents" ? "Агенты" : "Модель";
   return createPortal(
     <div className="model-sheet-overlay" onClick={onClose}>
       <div className="model-sheet" onClick={(e) => e.stopPropagation()}>
-        <div className="model-sheet-head">
-          {view !== "root" && (
-            <button
-              className="model-sheet-back"
-              onClick={() => {
-                haptic();
-                setView("root");
-              }}
-              aria-label="Назад"
-            >
-              ‹
-            </button>
-          )}
-          <span className="model-sheet-title">{title}</span>
-          <button
-            className="model-sheet-close"
-            onClick={onClose}
-            aria-label="Закрыть"
-          >
-            ×
-          </button>
-        </div>
         {view === "root" && (
           <div className="sheet-root">
             <button className="sheet-root-btn" onClick={() => { haptic(); setView("models"); }}>
@@ -444,7 +421,6 @@ export default function Chat({
   const [sheetOpen, setSheetOpen] = useState(false);
   const taRef = useRef(null);
   const endRef = useRef(null);
-  const photoInputRef = useRef(null);
   const cameraInputRef = useRef(null);
   const fileInputRef = useRef(null);
   const attachWrapRef = useRef(null);
@@ -679,14 +655,6 @@ export default function Chat({
                 <button
                   onClick={() => {
                     setMenuOpen(false);
-                    photoInputRef.current?.click();
-                  }}
-                >
-                  Фото с устройства
-                </button>
-                <button
-                  onClick={() => {
-                    setMenuOpen(false);
                     setCameraOpen(true);
                   }}
                 >
@@ -698,7 +666,7 @@ export default function Chat({
                     fileInputRef.current?.click();
                   }}
                 >
-                  Файл
+                  Изображения и файлы
                 </button>
                 <div className={"mcp-item" + (mcpOpen ? " open" : "")}>
                   <button
@@ -834,17 +802,6 @@ export default function Chat({
           )}
         </div>
         <input
-          ref={photoInputRef}
-          type="file"
-          accept="image/*"
-          multiple
-          hidden
-          onChange={(e) => {
-            addFiles(e.target.files);
-            e.target.value = "";
-          }}
-        />
-        <input
           ref={cameraInputRef}
           id="sawap-camera-fallback"
           type="file"
@@ -859,7 +816,8 @@ export default function Chat({
         <input
           ref={fileInputRef}
           type="file"
-          accept={DOC_ACCEPT}
+          accept={"image/*," + DOC_ACCEPT}
+          multiple
           hidden
           onChange={(e) => {
             addFiles(e.target.files);
