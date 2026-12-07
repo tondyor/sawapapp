@@ -536,14 +536,14 @@ export default function App() {
               />
             </svg>
           </button>
+          <button
+            className="icon-btn"
+            onClick={handleNewChat}
+            aria-label="Новый диалог"
+          >
+            <IconCompose size={18} />
+          </button>
           <div className="header-right">
-            <button
-              className="icon-btn"
-              onClick={handleNewChat}
-              aria-label="Новый диалог"
-            >
-              <IconCompose size={18} />
-            </button>
             <button
               className="avatar-btn"
             onClick={() => {

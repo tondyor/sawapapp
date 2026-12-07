@@ -82,15 +82,6 @@ export default function ProfileSheet({ user, onSaved, onClose }) {
   return createPortal(
     <div className="model-sheet-overlay" onClick={onClose}>
       <div className="model-sheet" onClick={(e) => e.stopPropagation()}>
-        <div className="model-sheet-head model-sheet-head--right">
-          <button
-            className="model-sheet-close"
-            onClick={onClose}
-            aria-label="Закрыть"
-          >
-            ×
-          </button>
-        </div>
         <div className="profile-head">
           {user?.photoUrl ? (
             <img
@@ -129,6 +120,13 @@ export default function ProfileSheet({ user, onSaved, onClose }) {
               </div>
             )}
           </div>
+          <button
+            className="model-sheet-close profile-close"
+            onClick={onClose}
+            aria-label="Закрыть"
+          >
+            ×
+          </button>
         </div>
         <div className="profile-sections">
           <div className="profile-section">

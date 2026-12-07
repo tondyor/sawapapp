@@ -847,12 +847,12 @@ button {
   background: #1a2030;
   border-radius: 25px 0 0 25px;
   /* Без вертикальных отступов: кружок отправки занимает всю высоту пилюли */
-  padding: 0 8px 0 6px;
+  padding: 0 8px 0 12px;
 }
 .composer.open {
   flex-wrap: wrap;
   row-gap: 2px;
-  padding: 4px 8px 4px 6px;
+  padding: 4px 8px 4px 12px;
 }
 .composer.open textarea {
   order: -1;
@@ -925,9 +925,6 @@ button {
   margin-bottom: 8px;
 }
 /* Шторка без заголовка (профиль): крестик прижат вправо. */
-.model-sheet-head--right {
-  justify-content: flex-end;
-}
 .model-sheet-title {
   font-size: 15px;
   font-weight: 700;
@@ -940,6 +937,11 @@ button {
   line-height: 1;
   cursor: pointer;
   padding: 2px 6px;
+}
+/* Крестик закрытия профиля: в строке с именем, у правого края ряда. */
+.profile-close {
+  align-self: flex-start;
+  flex: 0 0 auto;
 }
 /* Профиль пользователя (кнопка-аватар в шапке): аватар прижат к левому
    краю, справа — имя (+Prem) и строка «username · Telegram ID» у верхнего
