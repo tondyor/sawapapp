@@ -348,7 +348,9 @@ function Message({
 // Управляемый (живой ход: open/onToggle снаружи) или самодостаточный
 // (сохранённые размышления в сообщении: своё состояние, свёрнуто).
 function ThinkingBlock({ thinking, open: openProp, onToggle }) {
-  const [openLocal, setOpenLocal] = useState(false);
+  // Размышления и шаги инструментов видны сразу: блок всегда раскрыт,
+  // свернуть можно тапом (требование владельца «показывать всегда»).
+  const [openLocal, setOpenLocal] = useState(true);
   if (!thinking) return null;
   const open = openProp ?? openLocal;
   const toggle = onToggle ?? (() => setOpenLocal((v) => !v));
@@ -504,7 +506,7 @@ export default function Chat({
     (ctxPct > 0 && ctxPct < 1 ? "<1%" : Math.round(ctxPct) + "%");
   const liveText = liveTurn?.answerText ?? "";
   const liveThinking = liveTurn?.thinking ?? "";
-  const [thinkOpen, setThinkOpen] = useState(false);
+  const [thinkOpen, setThinkOpen] = useState(true);
   return (
     <>
       <div className="chat-scroll">
