@@ -1,4 +1,4 @@
-import { callEndpoint } from "./tg.js";
+import { callEndpoint, isLocalPreview, LOCAL_USER } from "./tg.js";
 
 export async function fetchHistory(conversationId = null) {
   return callEndpoint("getHistory", { conversationId });
@@ -62,16 +62,19 @@ export async function deleteConversation(conversationId) {
 // Настройки инструментов интернета (меню «+» → MCP). Без аргумента —
 // вернуть текущие; с { tools } — сохранить и вернуть актуальные.
 export async function fetchUserTools() {
+  if (isLocalPreview()) return { tools: null };
   return callEndpoint("userTools", {});
 }
 
 export async function saveUserTools(tools) {
+  if (isLocalPreview()) return { tools };
   return callEndpoint("userTools", { tools });
 }
 
 // Профиль текущего пользователя: вся строка таблицы users
 // (аватар, имя, username, premium, инструменты, даты).
 export async function fetchMe() {
+  if (isLocalPreview()) return { user: LOCAL_USER };
   return callEndpoint("me", {});
 }
 

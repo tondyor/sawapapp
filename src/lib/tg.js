@@ -75,3 +75,25 @@ export function haptic(kind = "light") {
 export function isTelegram() {
   return Boolean(tg && tg.initData);
 }
+
+// Локальная сборка (localhost без Telegram): фиксированный пользователь,
+// чтобы интерфейс (шапка, профиль, меню) всегда был рабочим.
+// В Telegram и на проде не используется.
+export const LOCAL_USER = {
+  tgId: 1707415385,
+  id: 1707415385,
+  username: "Aispin",
+  name: "Aispin",
+  lastName: null,
+  photoUrl: null,
+  isPremium: false,
+  chatStyle: null,
+  customInstructions: "",
+};
+
+export function isLocalPreview() {
+  if (typeof window === "undefined") return false;
+  if (isTelegram()) return false;
+  const host = window.location?.hostname ?? "";
+  return host === "localhost" || host === "127.0.0.1";
+}
