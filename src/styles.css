@@ -206,6 +206,20 @@ button {
 .row.user {
   justify-content: flex-end;
 }
+/* Иконка агента у сообщений бота не отнимает ширину у блока:
+   она закреплена в левом нижнем углу поверх пустого места строки. */
+.row.bot {
+  position: relative;
+}
+.row.bot .avatar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+}
+.row.bot .model-label,
+.row.bot .actions {
+  margin-left: 38px;
+}
 .avatar {
   flex: 0 0 auto;
   margin-bottom: 2px;
@@ -215,6 +229,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  width: 100%;
   max-width: 100%;
   min-width: 0;
 }
