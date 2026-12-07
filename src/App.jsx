@@ -586,7 +586,12 @@ export default function App() {
             onCopy={(t) => {
               navigator.clipboard.writeText(t).then(() => haptic());
             }}
-            onEditMessage={setEditingId}
+            onEditMessage={(id) => {
+              // Редактор открывается с ТЕКСТОМ сообщения, а не пустым.
+              const msg = messages.find((m) => String(m.id) === String(id));
+              setEditContent(msg?.content ?? "");
+              setEditingId(id);
+            }}
             onRegenerate={handleRegenerate}
             liveTurn={openTurn}
             onStopTurn={handleStopTurn}

@@ -120,6 +120,12 @@ async function throttled(name, minMs, fn) {
       lastRun.set(name, { at: Date.now(), result });
       return result;
     })
+    .catch((e) => {
+      // Лимит платформы: отдаём последний успешный ответ, а не пустой экран.
+      const stale = lastRun.get(name);
+      if (stale) return stale.result;
+      throw e;
+    })
     .finally(() => inFlight.delete(name));
   inFlight.set(name, p);
   return p;
@@ -186,8 +192,20 @@ export function localApiPlugin() {
                 },
               },
             );
-          const result =
-            m[1] === "sweepTurns" ? await throttled(m[1], 10000, call) : await call();
+          // Только чтения кэшируются: записи всегда идут в облако и
+          // сбрасывают кэш, чтобы интерфейс сразу видел изменения.
+          const ttl = {
+            me: 300000,
+            userTools: 300000,
+            modelOptions: 600000,
+            listConversations: 60000,
+            sweepTurns: 30000,
+            getHistory: 20000,
+          }[m[1]];
+          const key =
+            m[1] === "getHistory" ? `getHistory:${input?.conversationId ?? "latest"}` : m[1];
+          const result = ttl ? await throttled(key, ttl, call) : await call();
+          if (!ttl) lastRun.clear();
           send(200, { ok: true, result });
         } catch (e) {
           const code = Number(e?.code);

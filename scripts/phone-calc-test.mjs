@@ -75,26 +75,25 @@ n++;
 eq(mixed.results[2].result, 9);
 eq(mixed.results[3].ok, false);
 
-const at = new Date(2026, 0, 1, 9, 5, 7).getTime();
 eq(
-  toolStepLine("web_search", { query: "abc" }, "", at),
-  "[09:05:07] Ищу в интернете: «abc»…\n",
+  toolStepLine("web_search", { query: "abc" }, ""),
+  "web_search: Ищу в интернете: «abc»…\n",
 );
 eq(
-  toolStepLine("web_search", { query: "abc" }, "prev text", at),
-  "\n[09:05:07] Ищу в интернете: «abc»…\n",
+  toolStepLine("web_search", { query: "abc" }, "prev text"),
+  "\nweb_search: Ищу в интернете: «abc»…\n",
 );
 eq(
-  toolStepLine("web_search", { query: "abc" }, "prev\n", at),
-  "[09:05:07] Ищу в интернете: «abc»…\n",
+  toolStepLine("web_search", { query: "abc" }, "prev\n"),
+  "web_search: Ищу в интернете: «abc»…\n",
 );
 eq(
-  toolStepLine("calculator", { expressions: ["2+2"] }, "", at),
-  "[09:05:07] Считаю: 2+2\n",
+  toolStepLine("calculator", { expressions: ["2+2"] }, ""),
+  "calculator: Считаю: 2+2\n",
 );
 eq(
-  toolStepLine("open_url", { url: "https://example.com/x" }, "", at),
-  "[09:05:07] Читаю страницу example.com…\n",
+  toolStepLine("open_url", { url: "https://example.com/x" }, ""),
+  "open_url: Читаю страницу example.com…\n",
 );
 
 console.log(`phone-calc-test: OK (${n} checks)`);

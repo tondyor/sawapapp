@@ -136,10 +136,9 @@ function CameraCapture({ onShot, onClose }) {
   );
 }
 
-// Шторка выбора модели и уровня рассуждений. Портал в body по той же
-// причине, что и камера: композер с backdrop-filter становится содержащим
-// блоком для position:fixed — оверлей внутри него схлопнулся бы.
-function ModelSheet({ options, model, effort, onPick, onClose }) {
+// Меню выбора модели и уровня рассуждений: обычный попап у кнопки «S»,
+// как меню «+» у плюса (absolute внутри .model-wrap, без оверлея).
+function ModelSheet({ options, model, effort, onPick }) {
   const current =
     options.find((m) => m.id === model) ??
     options[0] ??
@@ -154,9 +153,8 @@ function ModelSheet({ options, model, effort, onPick, onClose }) {
   const [expanded, setExpanded] = useState(current?.id ?? null);
   // Агенты — 4 пустышки (функциональность будет позже).
   const AGENTS = ["Помощник", "Дизайнер", "Маркетолог", "Программист"];
-  return createPortal(
-    <div className="model-sheet-overlay" onClick={onClose}>
-      <div className="model-sheet" onClick={(e) => e.stopPropagation()}>
+  return (
+    <div className="model-pop" onClick={(e) => e.stopPropagation()}>
         {view === "root" && (
           <div className="sheet-root">
             <button className="sheet-root-btn" onClick={() => { haptic(); setView("models"); }}>
@@ -228,9 +226,7 @@ function ModelSheet({ options, model, effort, onPick, onClose }) {
             ))}
           </div>
         )}
-      </div>
-    </div>,
-    document.body,
+    </div>
   );
 }
 
@@ -360,7 +356,29 @@ function ThinkingBlock({ thinking, open: openProp, onToggle }) {
         <span className="thinking-caret">{open ? "▾" : "▸"}</span>
         Размышления
       </button>
-      {open && <div className="thinking-body">{thinking}</div>}
+      {open && (
+        <div className="thinking-body">
+          {/* Шаг инструмента приходит строкой "имя: статус" (пишет телефон)
+              — имя подписываем зелёным, остальной текст обычный. */}
+          {String(thinking)
+            .split("\n")
+            .map((line, i) => {
+              const step = /^(web_search|open_url|calculator):\s?/.exec(line);
+              return (
+                <div key={i}>
+                  {step ? (
+                    <>
+                      <span className="tool-step-name">{step[1]}</span>
+                      {line.slice(step[1].length)}
+                    </>
+                  ) : (
+                    line || "\u00a0"
+                  )}
+                </div>
+              );
+            })}
+        </div>
+      )}
     </div>
   );
 }
@@ -426,6 +444,7 @@ export default function Chat({
   const cameraInputRef = useRef(null);
   const fileInputRef = useRef(null);
   const attachWrapRef = useRef(null);
+  const modelWrapRef = useRef(null);
   // Клик/тап вне меню плюсика закрывает его. Слушатель на document, потому
   // что fixed-подложка внутри композера не работает: backdrop-filter
   // композера делает его содержащим блоком для position:fixed.
@@ -437,6 +456,15 @@ export default function Chat({
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
   }, [menuOpen]);
+  // Меню «S» закрывается тапом вне него — как меню «+».
+  useEffect(() => {
+    if (!sheetOpen) return;
+    const onDown = (e) => {
+      if (!modelWrapRef.current?.contains(e.target)) setSheetOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [sheetOpen]);
   // При открытии меню — снимок настроек инструментов; при закрытии — попап тоже.
   useEffect(() => {
     if (menuOpen) setLocalTools(userTools ?? { web_search: true, open_url: true });
@@ -638,17 +666,27 @@ export default function Chat({
           </div>
         )}
         <div className={"composer" + (expanded ? " open" : "")}>
-          <button
-            className="model-btn"
-            onClick={() => {
-              haptic();
-              setSheetOpen(true);
-            }}
-            aria-label="Модель и уровень рассуждений"
-            title="Модель и уровень рассуждений"
-          >
-            <IconSawapS size={20} />
-          </button>
+          <div className="model-wrap" ref={modelWrapRef}>
+            <button
+              className="model-btn"
+              onClick={() => {
+                haptic();
+                setSheetOpen((v) => !v);
+              }}
+              aria-label="Модель и уровень рассуждений"
+              title="Модель и уровень рассуждений"
+            >
+              <IconSawapS size={20} />
+            </button>
+            {sheetOpen && (
+              <ModelSheet
+                options={modelOptions}
+                model={modelSel?.model}
+                effort={modelSel?.effort}
+                onPick={onPickModel}
+              />
+            )}
+          </div>
           <div className="attach-wrap" ref={attachWrapRef}>
             <button
               className="plus"
@@ -841,15 +879,6 @@ export default function Chat({
               addFiles([file]);
             }}
             onClose={() => setCameraOpen(false)}
-          />
-        )}
-        {sheetOpen && (
-          <ModelSheet
-            options={modelOptions}
-            model={modelSel?.model}
-            effort={modelSel?.effort}
-            onPick={onPickModel}
-            onClose={() => setSheetOpen(false)}
           />
         )}
       </div>

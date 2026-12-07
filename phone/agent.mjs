@@ -60,7 +60,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v19";
+export const AGENT_VERSION = "sawap-agent-v20";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -968,13 +968,12 @@ export class ToolCallAccumulator {
 }
 
 // Строка шага инструмента для рассуждений: всегда отдельной строкой
-// (перевод строки и до, и после), с временем вызова — порядок и время
-// вызовов видны как в живом черновике, так и в сохранённых размышлениях.
-export function toolStepLine(name, args, prev, now = Date.now()) {
+// (перевод строки и до, и после), в начале — имя инструмента. UI подписывает
+// имя зелёным цветом; порядок строк = порядок реальных вызовов.
+export function toolStepLine(name, args, prev) {
   const status = toolStatusText(name, args);
   const sep = prev && !String(prev).endsWith("\n") ? "\n" : "";
-  const stamp = new Date(now).toTimeString().slice(0, 8);
-  return `${sep}[${stamp}] ${status}\n`;
+  return `${sep}${name}: ${status}\n`;
 }
 
 // Человеческий статус для thinking-черновика во время исполнения инструмента.
