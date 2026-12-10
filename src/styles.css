@@ -771,7 +771,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 0 calc(env(safe-area-inset-bottom, 0px) + 10px);
+  padding: 7px 0 calc(env(safe-area-inset-bottom, 0px) + 10px);
   background: rgba(7, 10, 18, 0.55); /* фон видно сквозь панель композера */
   border-top: 1px solid var(--border);
   backdrop-filter: blur(16px);
