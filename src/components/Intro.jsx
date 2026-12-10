@@ -168,8 +168,8 @@ export default function Intro({ onGone, onExit }) {
       els.hint.style.opacity = String(1 - clamp01(p / 0.15));
       return;
     }
-    // Подсказка появляется вдвое быстрее: старт 550 мс, фейд 210 мс.
-    els.hint.style.opacity = String(EASE((tMs - 550) / 210));
+    // Подсказка видна сразу и целиком с первого кадра; гаснет на DIVE..END.
+    els.hint.style.opacity = "1";
   }, []);
   useLayoutEffect(() => {
     const root = rootRef.current;

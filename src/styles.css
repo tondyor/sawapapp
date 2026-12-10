@@ -133,7 +133,7 @@ button {
   z-index: 1;
   flex: 1;
   overflow-y: auto;
-  padding: 16px 12px 8px;
+  padding: 0;
   scroll-behavior: smooth;
   background: #000;
 }
@@ -727,15 +727,15 @@ button {
   white-space: nowrap;
 }
 .empty {
-  /* -16px гасит верхний паддинг области чата: зона центрирования значка
-     начинается ровно от шапки, а не ниже — центр точный */
-  margin-top: -16px;
+  /* Верхний паддинг области чата убран, поэтому и компенсирующий
+     отрицательный отступ больше не нужен */
+  margin-top: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
   min-height: 100%; /* растянуть на всю область чата */
-  padding: 0 8px 8px;
+  padding: 0; /* без боковых и нижнего отступов */
   animation: rise 0.5s ease both;
 }
 .chips {

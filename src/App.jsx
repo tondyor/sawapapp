@@ -238,7 +238,7 @@ export default function App() {
     async (text, attachments = null) => {
       const key = String(conversationId ?? "new");
       if (turnMapRef.current[key]) return; // этот чат уже считает
-      lastSent.current = { text, conversationId };
+      lastSent.current = { kind: "send", text, conversationId };
       setMessages((prev) => [
         ...prev,
         {
@@ -288,7 +288,9 @@ export default function App() {
         setConversationId(st.conversationId ?? conversationId);
         setMessages((prev) =>
           prev.map((m) =>
-            String(m.id).startsWith("tmp-") ? { ...m, id: `u-${st.turnId}` } : m,
+            String(m.id).startsWith("tmp-")
+              ? { ...m, id: st.userMessageId ?? `u-${st.turnId}` }
+              : m,
           ),
         );
       } catch (e) {
@@ -325,15 +327,6 @@ export default function App() {
       }
     } catch (_) {}
   }, [updateTurnMap]);
-
-  const handleRetry = useCallback(() => {
-    if (lastSent.current) {
-      const { text, conversationId: c } = lastSent.current;
-      handleSend(text, { conversationId: c });
-    } else {
-      setError(null);
-    }
-  }, [handleSend]);
 
   const handleNewChat = useCallback(() => {
     haptic();
@@ -450,6 +443,7 @@ export default function App() {
     async (messageId) => {
       const key = String(conversationId ?? "new");
       if (!conversationId || turnMapRef.current[key]) return;
+      lastSent.current = { kind: "regenerate", messageId, conversationId };
       setError(null);
       updateTurnMap((m) => ({
         ...m,
@@ -497,6 +491,25 @@ export default function App() {
     },
     [conversationId, updateTurnMap, refreshConversations, modelSel],
   );
+
+  // «Повторить» у ошибки: повторяет последнее действие (отправку или
+  // перегенерацию), а не всегда шлёт текст заново.
+  const handleRetry = useCallback(() => {
+    const last = lastSent.current;
+    if (last?.kind === "regenerate") {
+      if (conversationId && String(last.conversationId) === String(conversationId)) {
+        handleRegenerate(last.messageId);
+      } else {
+        setError(null);
+      }
+      return;
+    }
+    if (last?.text) {
+      handleSend(last.text);
+    } else {
+      setError(null);
+    }
+  }, [handleSend, handleRegenerate, conversationId]);
 
   // Выбор из шторки значка «S»: приводится к набору модели и запоминается.
   const handlePickModel = useCallback(

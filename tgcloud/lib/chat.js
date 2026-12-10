@@ -314,6 +314,10 @@ export async function prepareTurn({
   const fresh = last && last.role === "user" && Date.now() - ts < 5 * 60 * 1e3;
   const sameText = String(last?.content ?? "").trim() === contentForDb;
   const reused = reuseLastUser && fresh && sameText;
+  // Реальный id строки messages у сообщения пользователя этого хода:
+  // клиент использует его вместо временного id, иначе перегенерация
+  // получает не числовой messageId и падает с BAD_INPUT.
+  let userMessageId = reused ? (last?.id ?? null) : null;
   if (!reused) {
     // В каждом сообщении хранится его размер (оценка токенов) — для будущей
     // разбивки контекста; у ответов ассистента — реальный usage от API.
@@ -321,6 +325,7 @@ export async function prepareTurn({
       tokensEstimate: Math.max(1, Math.round(contentForDb.length / CHARS_PER_TOKEN)),
     };
     const msg = await appendMessage(conv, "user", contentForDb, meta);
+    userMessageId = msg?.id ?? null;
     await saveMessageFiles(msg, attachments);
     history = await getHistory(conv.id, userRow.tgId);
   } else if (
@@ -336,7 +341,7 @@ export async function prepareTurn({
   const compacted = await compactIfNeeded(conv);
   conv = { ...conv, checkpoint: compacted.checkpoint };
   const model = await getChatModel();
-  return { user: userRow, conv, history, model };
+  return { user: userRow, conv, history, model, userMessageId };
 }
 
 export async function finishTurn(conv, replyText, meta = null) {

@@ -80,6 +80,10 @@ export async function startTurn({
   effort,
 }) {
   let conv, history, question;
+  // Реальный id user-сообщения хода: regenerate/edit приходят уже с ним,
+  // обычный ход получает его из prepareTurn. Клиент подставляет его в UI
+  // вместо временного u-<turnId>, чтобы кнопки на сообщении работали.
+  let userMessageId = null;
   if (fromMessageId) {
     conv = await getConversationById(Number(conversationId) || 0, tgUser.id);
     if (!conv) {
@@ -103,6 +107,7 @@ export async function startTurn({
       e.code = "MESSAGE_NOT_FOUND";
       throw e;
     }
+    userMessageId = msg.id;
     await deleteMessagesAfter(conv.id, tgUser.id, msg.id);
     history = await getHistory(conv.id, tgUser.id);
     question = String(msg.content ?? "").trim();
@@ -130,6 +135,7 @@ export async function startTurn({
     conv = prepared.conv;
     history = prepared.history;
     question = String(text).trim() || "(вложение)";
+    userMessageId = prepared.userMessageId ?? null;
   }
   const turnId = sanitizeTurnId(requestedTurnId) ?? genTurnId();
   // Выбор хода пишется в llmCtx сразу при создании: chain.chatTask соберёт
@@ -159,6 +165,7 @@ export async function startTurn({
     turnId: row.turnId,
     conversationId: conv.id,
     status: row.status,
+    userMessageId,
   };
 }
 
