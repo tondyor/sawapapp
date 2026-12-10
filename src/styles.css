@@ -771,7 +771,10 @@ button {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 7px 0 calc(env(safe-area-inset-bottom, 0px) + 10px);
+  /* Зазор до чипов/сообщений снаружи панели (8px как между чипами),
+     а не внутри неё: иначе рамка панели примыкает к чипу вплотную */
+  margin-top: 8px;
+  padding: 0 0 calc(env(safe-area-inset-bottom, 0px) + 10px);
   background: rgba(7, 10, 18, 0.55); /* фон видно сквозь панель композера */
   border-top: 1px solid var(--border);
   backdrop-filter: blur(16px);
