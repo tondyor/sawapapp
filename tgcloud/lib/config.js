@@ -65,6 +65,16 @@ export const MODEL_OPTIONS = [
     contextWindow: 1e6,
   },
   {
+    // build.nvidia.com/thinkingmachines/inkling-2-mini: полный enum
+    // reasoning_effort из API reference (none…max), дефолт схемы high.
+    id: "thinkingmachines/inkling-2-mini",
+    title: "Inkling 2 Mini",
+    short: "Inkling Mini",
+    efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultEffort: "high",
+    contextWindow: 1e6,
+  },
+  {
     id: "moonshotai/kimi-k3.1-pro",
     title: "Kimi K3.1 Pro",
     short: "Kimi K3.1",

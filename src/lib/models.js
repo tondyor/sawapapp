@@ -29,6 +29,13 @@ export const FALLBACK_OPTIONS = [
     defaultEffort: "high",
   },
   {
+    id: "thinkingmachines/inkling-2-mini",
+    title: "Inkling 2 Mini",
+    short: "Inkling Mini",
+    efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultEffort: "high",
+  },
+  {
     id: "moonshotai/kimi-k3.1-pro",
     title: "Kimi K3.1 Pro",
     short: "Kimi K3.1",

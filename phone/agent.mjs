@@ -61,7 +61,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v22";
+export const AGENT_VERSION = "sawap-agent-v23";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -2068,9 +2068,6 @@ async function ingest(task, { content, thinking, done, result, error }) {
   }
 }
 
-// Модели, отклонившие параметр tools (HTTP 400): дальше им шлём без tools.
-const noToolsModels = new Set();
-
 // usage раундов суммируется по числовым полям (индикатор контекста — серверный).
 function mergeUsage(a, b) {
   if (!b) return a ?? null;
@@ -2108,7 +2105,7 @@ async function flushAcc(task, acc, force = false) {
 
 // Один проход completion со стримом: копит общие аккумуляторы хода (acc),
 // возвращает finish и накопленные tool_calls раунда. HTTP-ошибку НЕ
-// обрабатывает — отдаёт вызывающему (там 400-фолбэк и честная ошибка хода).
+// обрабатывает — отдаёт вызывающему (там честная ошибка хода).
 async function runCompletionRound(task, body, ac, acc) {
   const tcAcc = new ToolCallAccumulator();
   let finish = null;
@@ -2265,14 +2262,11 @@ export async function runTask(task) {
   });
   // Инструменты — только обычный диалог (chat): компактизация (checkpoint)
   // никогда не ходит в интернет. Прогрева нет: keenable дергается по вызову.
-  // Сервер (v13) присылает task.tools — подмножество включённых пользователем;
-  // отсутствующее поле = все включены (совместимость со старыми заданиями),
-  // пустой список = инструментов нет вовсе: без tools и без [TOOLS]-патча.
+  // Встроенный набор всегда доступен всем моделям: task.tools больше не
+  // фильтрует встроенные инструменты (зарезервировано под список MCP).
   const chatMode = task.kind === "chat";
-  const allowedTools = Array.isArray(task.tools)
-    ? OPENAI_TOOLS.filter((t) => task.tools.includes(t.function.name))
-    : OPENAI_TOOLS;
-  const toolsReady = chatMode && allowedTools.length > 0;
+  const allowedTools = OPENAI_TOOLS;
+  const toolsReady = chatMode;
   let messages = toolsReady ? patchSystemMessages(task.messages) : task.messages;
   let toolBudget = 40000;
   let lastFinish = null;
@@ -2292,20 +2286,13 @@ export async function runTask(task) {
           },
         ];
       }
-      const useTools = toolsReady && !noToolsModels.has(task.model) && !lastRound;
+      const useTools = toolsReady && !lastRound;
       const body = buildNvidiaBody(
         { ...task, messages },
         { tools: useTools ? allowedTools : null },
       );
       const r = await runCompletionRound(task, body, ac, acc);
       if (r.httpStatus !== 200) {
-        if (r.httpStatus === 400 && useTools) {
-          // Модель не принимает tools: запоминаем и повторяем раунд без них.
-          noToolsModels.add(task.model);
-          log("task", task.kind, "model rejected tools (400), повтор без tools:", task.model);
-          round--;
-          continue;
-        }
         await ingest(task, {
           done: true,
           result: null,

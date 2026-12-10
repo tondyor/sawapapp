@@ -5,7 +5,7 @@
 // шагов и «продолжай с места обрыва» не существует.
 import { db } from "sdk";
 import { eq } from "sdk/db";
-import { turns, users } from "../../schema.js";
+import { turns } from "../../schema.js";
 import {
   buildLlmMessages,
   finishTurn,
@@ -56,9 +56,6 @@ async function dispatch(turn, task, extra = {}) {
     model: task.model,
     messages: task.messages,
     opts: task.opts ?? {},
-    // Включённые пользователем инструменты (v13 телефон фильтрует по списку;
-    // отсутствующее поле = «все включены» — совместимость со старыми ходами).
-    ...(Array.isArray(task.tools) ? { tools: task.tools } : {}),
     // Файлы текущего сообщения и его id: file_inspect разбирает их локально,
     // а по messageId достаёт вложения прошлых сообщений через manage/run.
     ...(Array.isArray(task.files) ? { files: task.files } : {}),
@@ -97,21 +94,6 @@ async function chatTask(ctx) {
     checkpoint: conv?.checkpoint ?? null,
     attachments,
   });
-  // Инструменты: per-user выбор (users.tools, меню «+» → tools). Все включены
-  // по умолчанию: null/битая колонка или отсутствующий ключ = включён.
-  const urow = await db
-    .select()
-    .from(users)
-    .where(eq(users.tgId, ctx.turn.tgId))
-    .get();
-  const prefs = urow?.tools ?? null;
-  const tools = [
-    "web_search",
-    "open_url",
-    "calculator",
-    "datetime",
-    "file_inspect",
-  ].filter((n) => prefs?.[n] !== false);
   // Файлы текущего сообщения: разбирает file_inspect на телефоне. Картинки
   // уже уходят vision-частями в messages, поэтому здесь достаточно байтов
   // документов и текста текстовых файлов.
@@ -133,7 +115,6 @@ async function chatTask(ctx) {
     // resendStalled пересобирает задание по нему.
     effort: reasoningEffort,
     messages,
-    tools,
     ...(files.length ? { files } : {}),
     ...(lastUser?.id ? { messageId: lastUser.id } : {}),
     opts: {
