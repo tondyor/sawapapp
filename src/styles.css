@@ -733,15 +733,17 @@ button {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: flex-end; /* чипы прижаты к нижней границе области чата */
   text-align: center;
   min-height: 100%; /* растянуть на всю область чата */
   padding: 0; /* без боковых и нижнего отступов */
   animation: rise 0.5s ease both;
 }
 .chips {
-  /* Прижаты к низу пустого экрана (раньше их туда отодвигал блок
-     empty-center, удалённый по просьбе владельца). */
-  margin-top: auto;
+  /* Прижаты к низу через justify-content родителя (.empty):
+     собственного верхнего отступа у блока нет; снизу — тот же
+     8px, что и между чипами, чтобы был зазор до композера. */
+  margin-bottom: 8px;
   display: flex;
   flex-direction: column;
   gap: 8px;
