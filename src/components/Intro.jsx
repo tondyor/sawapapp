@@ -6,15 +6,17 @@ import React, {
   useLayoutEffect,
 } from "react";
 import "../intro.css";
-// Таймлайн заставки (отсчет от готовности картинки, img.decode):
+// Таймлайн заставки (отсчет от готовности первого кадра, img.decode):
 //  0..FADE_IN         фон проявляется из темноты;
 //  0..DIVE            подсказка «нажми, чтобы пропустить» видна целиком;
 //  DIVE (1.95 с)      подсказка исчезает мгновенно, без угасания;
 //  END (2.0 с)        весь интерфейс приложения появляется: снимается черная
 //                     подложка, заставка перестает ловить нажатия;
-//  OWL_FADE_START     сова, оставшаяся поверх интерфейса, начинает плавно
+//  OWL_FADE_START     анимация, оставшаяся поверх интерфейса, начинает плавно
 //                     растворяться (2.3 с) и полностью исчезает через
 //                     OWL_FADE мс (3.5 с), после чего заставка снимается.
+// Сама анимация — 90 WebP-кадров (public/intro) из видео 30 fps: кадр в
+// момент t = floor(t / 1000 * 30), играет 0..3 с, дальше держится последний.
 const T = {
   END: 2e3,
   // Подсказка «нажми, чтобы пропустить» исчезает мгновенно (без угасания)
@@ -26,6 +28,12 @@ const T = {
   OWL_FADE_START: 2.3e3,
   OWL_FADE: 1.2e3,
 };
+// Анимация заставки: 90 WebP-кадров (public/intro/frame_0001..0090), нарезанных
+// из видео 30 fps. Кадр для момента t: floor(t/1000*30), последний держится.
+const INTRO_FRAMES = 90;
+const INTRO_FPS = 30;
+const frameSrc = (n) =>
+  `/intro/frame_${String(n).padStart(4, "0")}.webp`;
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const smooth = (x) => {
   const u = clamp01(x);
@@ -79,6 +87,7 @@ export default function Intro({ onGone, onExit }) {
   const rootRef = useRef(null);
   const bgImgRef = useRef(null);
   const elsRef = useRef(null);
+  const frameIdxRef = useRef(-1);
   // Конец всей жизни заставки: растворение совы завершено.
   const tailEnd = T.OWL_FADE_START + T.OWL_FADE;
   const finish = useCallback(() => {
@@ -95,7 +104,9 @@ export default function Intro({ onGone, onExit }) {
     exitFiredRef.current = true;
     if (onExit) onExit();
   }, [onExit]);
-  // Ждем decode() фоновой картинки, чтобы проявление шло по готовому битмапу.
+  // Ждем decode() первого кадра анимации, чтобы таймлайн стартовал по
+  // готовому битмапу; остальные 89 кадров догружаются в фоне и подхватываются
+  // по мере готовности (если кадр не успел — держится предыдущий).
   // Страховка 1.2 с: даже если файл не пришел, приложение не блокируем.
   // В застывшем режиме кадра (?introAt=) ожидание не нужно.
   useEffect(() => {
@@ -104,13 +115,23 @@ export default function Intro({ onGone, onExit }) {
       return void 0;
     }
     let cancelled = false;
+    let started = false;
     const go = () => {
-      if (!cancelled) setBgReady(true);
+      if (!cancelled && !started) {
+        started = true;
+        setBgReady(true);
+      }
     };
     const fallback = setTimeout(go, 1200);
-    const img = bgImgRef.current;
-    if (img && typeof img.decode === "function") {
-      img.decode().then(go, go);
+    const frames = [];
+    for (let n = 1; n <= INTRO_FRAMES; n++) {
+      const im = new Image();
+      im.src = frameSrc(n);
+      frames.push(im);
+    }
+    const first = frames[0];
+    if (first && typeof first.decode === "function") {
+      first.decode().then(go, go);
     } else {
       go();
     }
@@ -143,6 +164,16 @@ export default function Intro({ onGone, onExit }) {
   const applyFrame = useCallback((tMs) => {
     const els = elsRef.current;
     if (!els) return;
+    // Кадр анимации по времени: 30 fps, после конца держится последний.
+    // Если кадр ещё не догрузился, <img> оставляет предыдущий.
+    const frameIdx = Math.min(
+      INTRO_FRAMES - 1,
+      Math.max(0, Math.floor((tMs / 1000) * INTRO_FPS)),
+    );
+    if (frameIdx !== frameIdxRef.current) {
+      frameIdxRef.current = frameIdx;
+      els.bg.src = frameSrc(frameIdx + 1);
+    }
     const skipAt = skipAtRef.current;
     if (skipAt != null) {
       els.root.style.opacity = String(1 - clamp01((tMs - skipAt) / T.SKIP));
@@ -154,7 +185,7 @@ export default function Intro({ onGone, onExit }) {
       els.root.style.background = "transparent";
       els.root.style.pointerEvents = "none";
     }
-    // Фон-изображение: проявляется из темноты за FADE_IN мс, держится до
+    // Слой анимации: проявляется из темноты за FADE_IN мс, держится до
     // OWL_FADE_START, затем плавно растворяется за OWL_FADE к 3.5 с.
     const bgO =
       tMs <= T.FADE_IN
@@ -229,7 +260,6 @@ export default function Intro({ onGone, onExit }) {
       <img
         ref={bgImgRef}
         className="si-bg"
-        src="/bu.webp"
         alt=""
         aria-hidden="true"
         draggable={false}
