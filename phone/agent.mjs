@@ -61,7 +61,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v24";
+export const AGENT_VERSION = "sawap-agent-v25";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -520,6 +520,10 @@ const RUN_PATH = `${HOME}/.sawap/run.sh`;
 const STARTED_AT = Date.now();
 let cfProc = null;
 let pendingRestart = false;
+// Последний вывод cloudflared (stderr) — причина падений туннеля видна в снимке
+// состояния телефона, даже если сам туннель не поднялся.
+let lastCloudflaredOutput = "";
+let tunnelAttempt = 0;
 
 // --- снимок состояния телефона для репозитория ---
 // Агент раз в 10 минут отправляет его в settings (PHONE_STATE): я всегда вижу
@@ -575,6 +579,8 @@ export function collectPhoneState() {
     termuxApiInstalled: pmHasPackage("com.termux.api"),
     node: process.version,
     cloudflared,
+    tunnelAttempt,
+    lastCloudflaredOutput,
     files: {
       "run.sh": runSh,
       "boot/sawap.sh": bootSh,
@@ -668,19 +674,30 @@ async function register(url) {
 }
 
 function startTunnel() {
-  const cf = spawn(
-    "cloudflared",
-    ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${port()}`],
-    { stdio: ["ignore", "pipe", "pipe"] },
-  );
+  tunnelAttempt += 1;
+  // Стратегия: первые две попытки — по умолчанию (QUIC), дальше HTTP/2 и IPv4:
+  // на мобильных сетях QUIC часто режется оператором, и cloudflared молча
+  // падает с кодом 1, не оставляя публичного адреса.
+  const args = ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${port()}`];
+  if (tunnelAttempt >= 3) args.push("--protocol", "http2");
+  if (tunnelAttempt >= 5) args.push("--edge-ip-version", "4");
+  if (tunnelAttempt > 1) log("cloudflared attempt", tunnelAttempt, args.join(" "));
+  const cf = spawn("cloudflared", args, { stdio: ["ignore", "pipe", "pipe"] });
   cfProc = cf;
+  let cfTail = "";
+  const capture = (d) => {
+    cfTail = (cfTail + String(d)).slice(-4000);
+    scan(d);
+  };
   // Перезапуск ровно один раз: и exit, и error ведут сюда.
   let restarted = false;
   const restart = (why) => {
     if (restarted) return;
     restarted = true;
     state.tunnelUrl = null;
+    lastCloudflaredOutput = cfTail.replace(/\s+/g, " ").trim().slice(-1500);
     log("cloudflared restart:", why, "— через 5 с");
+    if (lastCloudflaredOutput) log("cloudflared output:", lastCloudflaredOutput);
     setTimeout(startTunnel, 5000);
   };
   // Сторож: за 60 с без адреса туннеля считаем запуск неудачным и
@@ -694,18 +711,19 @@ function startTunnel() {
       restart("нет адреса туннеля за 60 с");
     }
   }, 15000);
-  const scan = (d) => {
+  function scan(d) {
     const s = String(d);
     const m = s.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
     if (m && m[0] !== state.tunnelUrl) {
       clearInterval(watchdog);
+      tunnelAttempt = 0;
       state.tunnelUrl = m[0];
       log("TUNNEL:", m[0]);
       register(m[0]).catch(() => {});
     }
-  };
-  cf.stdout.on("data", scan);
-  cf.stderr.on("data", scan);
+  }
+  cf.stdout.on("data", capture);
+  cf.stderr.on("data", capture);
   cf.on("exit", (code) => {
     clearInterval(watchdog);
     restart("exit " + code);

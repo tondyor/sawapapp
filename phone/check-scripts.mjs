@@ -65,6 +65,9 @@ assert.match(src, /startTunnelHealthWatch/, "сторож туннеля выз�
 assert.match(src, /tunnel health failed/, "проверка публичного адреса изнутри телефона");
 assert.match(src, /PHONE_STATE/, "снимок состояния телефона уходит в settings");
 assert.match(src, /SAWAP_SUPERVISOR_REEXEC/, "замена старого супервизора при обновлении");
+assert.match(src, /cloudflared output:/, "причина падения cloudflared попадает в лог");
+assert.match(src, /--protocol.*http2|"http2"/, "fallback на HTTP/2 при недоступном QUIC");
+assert.match(src, /lastCloudflaredOutput/, "последний вывод cloudflared виден в снимке состояния");
 
 // Модуль heartbeat (исполняется в изоляте платформы) обязан быть валидным JS.
 const modDir = mkdtempSync(path.join(tmpdir(), "sawap-mod-"));
