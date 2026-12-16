@@ -76,7 +76,12 @@ export default function App() {
   const lastSent = useRef(null);
   const turnMapRef = useRef({});
   const convIdRef = useRef(null);
-  const relayFails = useRef(0);
+  // Неудачные подряд вызовы sweepTurns: 5 подряд — интерфейс честно говорит,
+  // что связи с сервером нет, вместо бесконечных точек.
+  const sweepFails = useRef(0);
+  // Прогресс активных ходов: turnId -> { sig, at }. Если текст/размышления
+  // не меняются дольше минуты, показываем «задерживается».
+  const progressRef = useRef(new Map());
   // Финалы ходов, уже обработанные клиентом: сервер дублирует свежие
   // финалы несколько минут (защита от потерянного ответа), повторная
   // обработка должна быть бесплатной.
@@ -139,12 +144,37 @@ export default function App() {
         try {
           const res = await apiSweepTurns();
           if (!alive) break;
+          sweepFails.current = 0;
           const list = Array.isArray(res?.turns) ? res.turns : [];
-          // Доставка ходов временно не идёт: считаем подряд идущие сбои;
-          // после пяти показываем спокойный статус вместо немых точек.
+          // «Задерживается» ставим по фактам: релей вернул ошибку, открытый
+          // ход не меняется дольше минуты или сам sweep падает подряд.
+          const now = Date.now();
           const anyRelayError = list.some((t) => t.relayError);
-          relayFails.current = anyRelayError ? relayFails.current + 1 : 0;
-          const busy = relayFails.current >= 5;
+          for (const t of list) {
+            if (
+              t.status === "done" ||
+              t.status === "error" ||
+              t.status === "stopped"
+            ) {
+              progressRef.current.delete(t.turnId);
+              continue;
+            }
+            const sig = `${t.status}|${String(t.answerText ?? "").length}|${String(t.thinking ?? "").length}`;
+            const prev = progressRef.current.get(t.turnId);
+            if (!prev || prev.sig !== sig) {
+              progressRef.current.set(t.turnId, { sig, at: now });
+            }
+          }
+          const openActive = list.find(
+            (t) =>
+              String(t.conversationId) === String(convIdRef.current) &&
+              !["done", "error", "stopped"].includes(t.status),
+          );
+          const openProgress = openActive
+            ? progressRef.current.get(openActive.turnId)
+            : null;
+          const stalled = Boolean(openProgress && now - openProgress.at > 60000);
+          const busy = anyRelayError || stalled || sweepFails.current >= 5;
           setServerBusy((prev) => (prev === busy ? prev : busy));
           for (const t of list) {
             const cidKey = String(t.conversationId);
@@ -225,7 +255,12 @@ export default function App() {
               }));
             }
           }
-        } catch (_) {}
+        } catch (_) {
+          // Сервер/сеть не ответили: после пяти подряд сбоев показываем
+          // спокойный статус вместо немых точек.
+          sweepFails.current += 1;
+          if (sweepFails.current >= 5) setServerBusy(true);
+        }
         if (alive) await sleep(1500);
       }
     })();

@@ -71,6 +71,8 @@ assert.match(src, /lastCloudflaredOutput/, "последний вывод cloudf
 assert.match(src, /TUNNEL_BACKOFF_MAX_MS/, "пауза между попытками туннеля ограничена");
 assert.match(src, /tunnelBackoffMs \* 2/, "пауза растёт экспоненциально");
 assert.match(src, /tunnelBackoffMs = 5000/, "после успешного туннеля пауза сбрасывается");
+assert.match(src, /PHONE_TUNNEL_OK/, "heartbeat сообщает серверу, жив ли туннель");
+assert.match(src, /tunnel: state\.tunnelUrl \? 1 : 0/, "флаг туннеля в каждом heartbeat");
 
 // Модуль heartbeat (исполняется в изоляте платформы) обязан быть валидным JS.
 const modDir = mkdtempSync(path.join(tmpdir(), "sawap-mod-"));

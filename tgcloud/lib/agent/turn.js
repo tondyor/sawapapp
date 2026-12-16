@@ -5,7 +5,7 @@
 // пользователя идут параллельно, клиент ходы не двигает.
 import { db } from "sdk";
 import { eq, and, desc } from "sdk/db";
-import { turns, messages } from "../../schema.js";
+import { turns, messages, settings } from "../../schema.js";
 import { sanitizeTurnId } from "../util.js";
 import {
   prepareTurn,
@@ -27,6 +27,26 @@ import { MAX_MESSAGE_CHARS } from "../config.js";
 
 const TERMINAL = ["done", "error", "stopped"];
 const STALE_MS = 120e3;
+// Человеческий статус, когда исполнитель недоступен по факту.
+const UNAVAILABLE = "Сервер сейчас недоступен. Продолжим диалог немного позже.";
+const RELAY_STALE_MS = 150e3;
+
+// Телефон шлёт heartbeat раз в минуту и сам сообщает, живой ли публичный
+// туннель (PHONE_TUNNEL_OK). Если туннеля нет или heartbeat старше 2.5 минут,
+// релей недоступен: держать ход в «точках» 14 минут незачем — закрываем
+// честной ошибкой на первом же шаге.
+async function relayUnavailable() {
+  try {
+    const rows = await db.select().from(settings).all();
+    const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    const seen = Number(map.RELAY_LAST_SEEN || 0);
+    const fresh = seen > 0 && Date.now() - seen < RELAY_STALE_MS;
+    const tunnelOk = map.PHONE_TUNNEL_OK !== "0";
+    return !fresh || !tunnelOk;
+  } catch (_) {
+    return false;
+  }
+}
 
 function genTurnId() {
   return (
@@ -245,8 +265,13 @@ async function stepTurn(turn) {
       try {
         await sendTaskAsync(first);
       } catch (e) {
-        // Релей недоступен: ход остаётся generating без pending —
-        // следующий sweep повторит выдачу сам.
+        // Релей недоступен: если телефон сам подтверждает, что туннеля нет
+        // (или молчит дольше 2.5 минут), закрываем ход сразу человеческой
+        // ошибкой. Иначе следующий sweep повторит выдачу.
+        if (await relayUnavailable()) {
+          await closeError(turn, UNAVAILABLE);
+          return { ...base, status: "error", error: UNAVAILABLE };
+        }
         return {
           ...base,
           status: "generating",
@@ -264,6 +289,12 @@ async function stepTurn(turn) {
     const updatedAt = turn.updatedAt ? new Date(turn.updatedAt).getTime() : 0;
     const activeAt = Math.max(sentAt, updatedAt);
     if (activeAt && Date.now() - activeAt > STALE_MS) {
+      // Исполнитель точно недоступен (нет туннеля / heartbeat устарел):
+      // не ждём шесть перевыдач по 2 минуты, а закрываем ход честно.
+      if (await relayUnavailable()) {
+        await closeError(turn, UNAVAILABLE);
+        return { ...base, status: "error", error: UNAVAILABLE };
+      }
       if (Number(ctx.resent ?? 0) >= 6) {
         await closeError(
           turn,

@@ -61,7 +61,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v26";
+export const AGENT_VERSION = "sawap-agent-v27";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -400,6 +400,11 @@ export const REGISTER_MODULE = [
   '    await db.insert(settings).values({ key: "PHONE_STATE_AT", value: at })',
   '      .onConflictDoUpdate({ target: settings.key, set: { value: at, updatedAt: now } }).run();',
   "  }",
+  "  if (input && input.tunnel != null) {",
+  '    const ok = input.tunnel ? "1" : "0";',
+  '    await db.insert(settings).values({ key: "PHONE_TUNNEL_OK", value: ok })',
+  '      .onConflictDoUpdate({ target: settings.key, set: { value: ok, updatedAt: now } }).run();',
+  "  }",
   '  const seen = String(Date.now());',
   '  await db.insert(settings).values({ key: "RELAY_LAST_SEEN", value: seen })',
   '    .onConflictDoUpdate({ target: settings.key, set: { value: seen, updatedAt: now } }).run();',
@@ -664,6 +669,7 @@ async function register(url) {
   try {
     await manageRun("endpoints/phoneRegister", REGISTER_MODULE, {
       url,
+      tunnel: 1,
       state: collectPhoneState(),
     });
     log("REGISTERED:", url);
@@ -2806,7 +2812,7 @@ function main() {
   let heartbeatCount = 0;
   const checkRelease = () => {
     heartbeatCount += 1;
-    const payload = { heartbeat: true };
+    const payload = { heartbeat: true, tunnel: state.tunnelUrl ? 1 : 0 };
     if (heartbeatCount === 1 || heartbeatCount % 10 === 0) {
       payload.state = collectPhoneState();
     }
