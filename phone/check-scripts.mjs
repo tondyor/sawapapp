@@ -77,6 +77,8 @@ assert.match(src, /startLocaltunnel/, "резервный туннель localtu
 assert.match(src, /localtunnel\/localtunnel\.js|localtunnel\.js/, "путь к библиотеке localtunnel");
 assert.doesNotMatch(src, /bin\/lt\.js/, "CLI localtunnel не используется (openurl падает на Android)");
 assert.match(src, /LT_WRAPPER/, "библиотека запускается через обёртку без openurl");
+assert.match(src, /\^\(api\|www\|metrics\)\\\.\/i/, "служебные поддомены trycloudflare не принимаются за туннель");
+assert.match(src, /no such host\|dial tcp/, "строки сетевых ошибок cloudflared не дают ложный адрес туннеля");
 assert.match(src, /activeTunnel/, "агент знает, какой туннель сейчас основной");
 assert.match(src, /localtunnel restart:/, "перезапуск резервного туннеля логируется");
 assert.match(src, /localtunnelInstalled/, "снимок показывает, установлен ли резервный клиент");

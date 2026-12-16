@@ -61,7 +61,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v31";
+export const AGENT_VERSION = "sawap-agent-v32";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -881,7 +881,10 @@ function startTunnel() {
   function scan(d) {
     const s = String(d);
     const m = s.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
-    if (m && m[0] !== state.tunnelUrl) {
+    // Служебные поддомены (api.trycloudflare.com — адрес API Cloudflare) и
+    // строки сетевых ошибок — не туннель: регистрировать их нельзя, иначе
+    // сервер получит мёртвый адрес на ~12 секунд до появления настоящего.
+    if (m && !/^(api|www|metrics)\./i.test(m[0]) && !/no such host|dial tcp/i.test(s) && m[0] !== state.tunnelUrl) {
       clearInterval(watchdog);
       cfGotUrl = true;
       tunnelAttempt = 0;
