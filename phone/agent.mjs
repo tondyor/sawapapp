@@ -61,7 +61,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v29";
+export const AGENT_VERSION = "sawap-agent-v30";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -608,7 +608,7 @@ export function collectPhoneState() {
     lastCloudflaredOutput,
     tunnelBackoffSec: Math.round(tunnelBackoffMs / 1000),
     activeTunnel,
-    localtunnelInstalled: existsSync(LT_CLI),
+    localtunnelInstalled: Boolean(ltCliPath()),
     localtunnelPid: ltProc?.pid ?? null,
     lastLocaltunnelOutput,
     files: {
@@ -706,13 +706,21 @@ async function register(url) {
 }
 
 // --- резервный туннель localtunnel ---
-const LT_CLI = `${HOME}/.sawap/node_modules/localtunnel/bin/client`;
+const LT_CLI = `${HOME}/.sawap/node_modules/localtunnel/bin/lt.js`;
+const LT_CLI_LEGACY = `${HOME}/.sawap/node_modules/localtunnel/bin/client`;
+
+function ltCliPath() {
+  if (existsSync(LT_CLI)) return LT_CLI;
+  if (existsSync(LT_CLI_LEGACY)) return LT_CLI_LEGACY;
+  return null;
+}
 
 // Клиент ставится один раз в ~/.sawap и переиспользуется. npm запускается
 // асинхронно: установка не должна блокировать heartbeat и ингест.
 function ensureLocaltunnel() {
   return new Promise((resolve) => {
-    if (existsSync(LT_CLI)) return resolve(LT_CLI);
+    const ready = ltCliPath();
+    if (ready) return resolve(ready);
     log("localtunnel: установка клиента...");
     const p = spawn(
       "npm",
@@ -726,7 +734,9 @@ function ensureLocaltunnel() {
     });
     const done = (ok) => {
       if (!ok) log("localtunnel install error:", err.replace(/\s+/g, " ").slice(0, 300));
-      resolve(ok && existsSync(LT_CLI) ? LT_CLI : null);
+      const cli = ltCliPath();
+      if (!cli) log("localtunnel: клиент не найден после npm install");
+      resolve(cli);
     };
     p.on("exit", (code) => done(code === 0));
     p.on("error", (e) => {
