@@ -61,7 +61,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v27";
+export const AGENT_VERSION = "sawap-agent-v28";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -534,6 +534,14 @@ let tunnelAttempt = 0;
 // Requests») на создание quick tunnel, и частые ретраи не дают бану сняться.
 let tunnelBackoffMs = 5000;
 const TUNNEL_BACKOFF_MAX_MS = 15 * 60 * 1000;
+// Резервный туннель localtunnel: Cloudflare банит создание quick tunnel по IP
+// (429/1015) на часы. Пока бан не снялся, публичный адрес даёт localtunnel —
+// Node-клиент, без сторонних бинарников. Когда cloudflared поднимется, он
+// забирает роль основного, а резервный гасится.
+let ltProc = null;
+let ltStarting = false;
+let activeTunnel = null;
+let lastLocaltunnelOutput = "";
 
 // --- снимок состояния телефона для репозитория ---
 // Агент раз в 10 минут отправляет его в settings (PHONE_STATE): я всегда вижу
@@ -592,6 +600,8 @@ export function collectPhoneState() {
     tunnelAttempt,
     lastCloudflaredOutput,
     tunnelBackoffSec: Math.round(tunnelBackoffMs / 1000),
+    activeTunnel,
+    lastLocaltunnelOutput,
     files: {
       "run.sh": runSh,
       "boot/sawap.sh": bootSh,
@@ -612,6 +622,7 @@ export function collectPhoneState() {
 
 function shutdown() {
   try { cfProc?.kill("SIGKILL"); } catch (_) {}
+  try { ltProc?.kill("SIGKILL"); } catch (_) {}
 }
 
 // Перезапуск агента: сначала гасим туннель, потом выходим — супервизор
@@ -685,6 +696,101 @@ async function register(url) {
   }
 }
 
+// --- резервный туннель localtunnel ---
+const LT_CLI = `${HOME}/.sawap/node_modules/localtunnel/bin/client`;
+
+// Клиент ставится один раз в ~/.sawap и переиспользуется. npm запускается
+// асинхронно: установка не должна блокировать heartbeat и ингест.
+function ensureLocaltunnel() {
+  return new Promise((resolve) => {
+    if (existsSync(LT_CLI)) return resolve(LT_CLI);
+    log("localtunnel: установка клиента...");
+    const p = spawn(
+      "npm",
+      ["install", "--prefix", `${HOME}/.sawap`, "localtunnel", "--no-audit", "--no-fund"],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let err = "";
+    p.stdout.on("data", () => {});
+    p.stderr.on("data", (d) => {
+      err = (err + String(d)).slice(-1200);
+    });
+    const done = (ok) => {
+      if (!ok) log("localtunnel install error:", err.replace(/\s+/g, " ").slice(0, 300));
+      resolve(ok && existsSync(LT_CLI) ? LT_CLI : null);
+    };
+    p.on("exit", (code) => done(code === 0));
+    p.on("error", (e) => {
+      log("localtunnel install error:", String(e?.message ?? e));
+      done(false);
+    });
+  });
+}
+
+function stopLocaltunnel() {
+  const p = ltProc;
+  ltProc = null;
+  if (p) {
+    try { p.kill("SIGKILL"); } catch (_) {}
+  }
+}
+
+async function startLocaltunnel() {
+  if (ltProc || ltStarting) return;
+  ltStarting = true;
+  let cli = null;
+  try {
+    cli = await ensureLocaltunnel();
+  } finally {
+    ltStarting = false;
+  }
+  if (!cli) {
+    log("localtunnel недоступен — остаёмся на cloudflared");
+    return;
+  }
+  if (ltProc) return;
+  const p = spawn(process.execPath, [cli, "--port", String(port())], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  ltProc = p;
+  let tail = "";
+  let got = false;
+  const onData = (d) => {
+    const s = String(d);
+    tail = (tail + s).slice(-4000);
+    const m = s.match(/https:\/\/[a-z0-9-]+\.(?:loca\.lt|localtunnel\.me)/i);
+    if (m && !got) {
+      got = true;
+      activeTunnel = "localtunnel";
+      state.tunnelUrl = m[0];
+      log("TUNNEL (localtunnel):", m[0]);
+      register(m[0]).catch(() => {});
+    }
+  };
+  p.stdout.on("data", onData);
+  p.stderr.on("data", onData);
+  const restartLt = (why) => {
+    if (ltProc !== p) return;
+    ltProc = null;
+    lastLocaltunnelOutput = tail.replace(/\s+/g, " ").trim().slice(-1500);
+    if (activeTunnel === "localtunnel") {
+      activeTunnel = null;
+      state.tunnelUrl = null;
+    }
+    log("localtunnel restart:", why, "— через 30 с");
+    if (lastLocaltunnelOutput) log("localtunnel output:", lastLocaltunnelOutput);
+    setTimeout(() => startLocaltunnel().catch(() => {}), 30000);
+  };
+  p.on("exit", (code) => restartLt("exit " + code));
+  p.on("error", (e) => restartLt("spawn error " + String(e?.message ?? e)));
+  setTimeout(() => {
+    if (!got && ltProc === p) {
+      log("localtunnel: адрес не появился за 90 с — перезапуск");
+      try { p.kill("SIGKILL"); } catch (_) {}
+    }
+  }, 90000).unref();
+}
+
 function startTunnel() {
   tunnelAttempt += 1;
   // Стратегия: первые две попытки — по умолчанию (QUIC), дальше HTTP/2 и IPv4:
@@ -697,6 +803,7 @@ function startTunnel() {
   const cf = spawn("cloudflared", args, { stdio: ["ignore", "pipe", "pipe"] });
   cfProc = cf;
   let cfTail = "";
+  let cfGotUrl = false;
   const capture = (d) => {
     cfTail = (cfTail + String(d)).slice(-4000);
     scan(d);
@@ -706,19 +813,25 @@ function startTunnel() {
   const restart = (why) => {
     if (restarted) return;
     restarted = true;
-    state.tunnelUrl = null;
+    if (activeTunnel === "cloudflare") {
+      activeTunnel = null;
+      state.tunnelUrl = null;
+    }
     lastCloudflaredOutput = cfTail.replace(/\s+/g, " ").trim().slice(-1500);
     const delay = tunnelBackoffMs;
     tunnelBackoffMs = Math.min(tunnelBackoffMs * 2, TUNNEL_BACKOFF_MAX_MS);
     log("cloudflared restart:", why, `— через ${Math.round(delay / 1000)} с`);
     if (lastCloudflaredOutput) log("cloudflared output:", lastCloudflaredOutput);
+    // Вторая неудача подряд — поднимаем резервный туннель, чтобы сервис
+    // не стоял, пока Cloudflare держит бан на quick tunnel.
+    if (tunnelAttempt >= 2) startLocaltunnel().catch(() => {});
     setTimeout(startTunnel, delay);
   };
   // Сторож: за 60 с без адреса туннеля считаем запуск неудачным и
   // перезапускаем — иначе агент жив, а публичного адреса нет никогда.
   const startedAt = Date.now();
   const watchdog = setInterval(() => {
-    if (restarted || state.tunnelUrl) return clearInterval(watchdog);
+    if (restarted || cfGotUrl) return clearInterval(watchdog);
     if (Date.now() - startedAt > 60000) {
       clearInterval(watchdog);
       try { cf.kill("SIGKILL"); } catch (_) {}
@@ -730,8 +843,12 @@ function startTunnel() {
     const m = s.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
     if (m && m[0] !== state.tunnelUrl) {
       clearInterval(watchdog);
+      cfGotUrl = true;
       tunnelAttempt = 0;
       tunnelBackoffMs = 5000;
+      // cloudflared с TLS — основной; резервный localtunnel больше не нужен.
+      activeTunnel = "cloudflare";
+      stopLocaltunnel();
       state.tunnelUrl = m[0];
       log("TUNNEL:", m[0]);
       register(m[0]).catch(() => {});
@@ -765,7 +882,11 @@ function startTunnelHealthWatch() {
       if (!res.ok) throw new Error(`http ${res.status}`);
     } catch (e) {
       log("tunnel health failed:", String(e?.message ?? e).slice(0, 120));
-      try { cfProc?.kill("SIGKILL"); } catch (_) {}
+      if (activeTunnel === "localtunnel") {
+        try { ltProc?.kill("SIGKILL"); } catch (_) {}
+      } else {
+        try { cfProc?.kill("SIGKILL"); } catch (_) {}
+      }
     }
   }, 300000).unref();
 }

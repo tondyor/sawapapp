@@ -73,6 +73,10 @@ assert.match(src, /tunnelBackoffMs \* 2/, "пауза растёт экспон�
 assert.match(src, /tunnelBackoffMs = 5000/, "после успешного туннеля пауза сбрасывается");
 assert.match(src, /PHONE_TUNNEL_OK/, "heartbeat сообщает серверу, жив ли туннель");
 assert.match(src, /tunnel: state\.tunnelUrl \? 1 : 0/, "флаг туннеля в каждом heartbeat");
+assert.match(src, /startLocaltunnel/, "резервный туннель localtunnel в коде");
+assert.match(src, /localtunnel\/bin\/client/, "путь к клиенту localtunnel");
+assert.match(src, /activeTunnel/, "агент знает, какой туннель сейчас основной");
+assert.match(src, /localtunnel restart:/, "перезапуск резервного туннеля логируется");
 
 // Модуль heartbeat (исполняется в изоляте платформы) обязан быть валидным JS.
 const modDir = mkdtempSync(path.join(tmpdir(), "sawap-mod-"));
