@@ -61,7 +61,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v25";
+export const AGENT_VERSION = "sawap-agent-v26";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -524,6 +524,11 @@ let pendingRestart = false;
 // состояния телефона, даже если сам туннель не поднялся.
 let lastCloudflaredOutput = "";
 let tunnelAttempt = 0;
+// Пауза между попытками поднять туннель. 5 с — только первая; дальше удваиваем
+// до 15 минут. Без этого Cloudflare отвечает 429 (error 1015, «Too Many
+// Requests») на создание quick tunnel, и частые ретраи не дают бану сняться.
+let tunnelBackoffMs = 5000;
+const TUNNEL_BACKOFF_MAX_MS = 15 * 60 * 1000;
 
 // --- снимок состояния телефона для репозитория ---
 // Агент раз в 10 минут отправляет его в settings (PHONE_STATE): я всегда вижу
@@ -581,6 +586,7 @@ export function collectPhoneState() {
     cloudflared,
     tunnelAttempt,
     lastCloudflaredOutput,
+    tunnelBackoffSec: Math.round(tunnelBackoffMs / 1000),
     files: {
       "run.sh": runSh,
       "boot/sawap.sh": bootSh,
@@ -696,9 +702,11 @@ function startTunnel() {
     restarted = true;
     state.tunnelUrl = null;
     lastCloudflaredOutput = cfTail.replace(/\s+/g, " ").trim().slice(-1500);
-    log("cloudflared restart:", why, "— через 5 с");
+    const delay = tunnelBackoffMs;
+    tunnelBackoffMs = Math.min(tunnelBackoffMs * 2, TUNNEL_BACKOFF_MAX_MS);
+    log("cloudflared restart:", why, `— через ${Math.round(delay / 1000)} с`);
     if (lastCloudflaredOutput) log("cloudflared output:", lastCloudflaredOutput);
-    setTimeout(startTunnel, 5000);
+    setTimeout(startTunnel, delay);
   };
   // Сторож: за 60 с без адреса туннеля считаем запуск неудачным и
   // перезапускаем — иначе агент жив, а публичного адреса нет никогда.
@@ -717,6 +725,7 @@ function startTunnel() {
     if (m && m[0] !== state.tunnelUrl) {
       clearInterval(watchdog);
       tunnelAttempt = 0;
+      tunnelBackoffMs = 5000;
       state.tunnelUrl = m[0];
       log("TUNNEL:", m[0]);
       register(m[0]).catch(() => {});

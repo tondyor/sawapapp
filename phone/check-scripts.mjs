@@ -68,6 +68,9 @@ assert.match(src, /SAWAP_SUPERVISOR_REEXEC/, "замена старого суп
 assert.match(src, /cloudflared output:/, "причина падения cloudflared попадает в лог");
 assert.match(src, /--protocol.*http2|"http2"/, "fallback на HTTP/2 при недоступном QUIC");
 assert.match(src, /lastCloudflaredOutput/, "последний вывод cloudflared виден в снимке состояния");
+assert.match(src, /TUNNEL_BACKOFF_MAX_MS/, "пауза между попытками туннеля ограничена");
+assert.match(src, /tunnelBackoffMs \* 2/, "пауза растёт экспоненциально");
+assert.match(src, /tunnelBackoffMs = 5000/, "после успешного туннеля пауза сбрасывается");
 
 // Модуль heartbeat (исполняется в изоляте платформы) обязан быть валидным JS.
 const modDir = mkdtempSync(path.join(tmpdir(), "sawap-mod-"));
