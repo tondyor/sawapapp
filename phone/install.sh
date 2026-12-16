@@ -33,6 +33,7 @@ termux-wake-lock 2>/dev/null || true
 
 # остановить прежний экземпляр и старый туннель (надёжно даже без pkill)
 pkill -9 -f "\.sawap/agent\.mjs" 2>/dev/null || true
+pkill -9 -f "\.sawap/run\.sh" 2>/dev/null || true
 pkill -9 -f cloudflared 2>/dev/null || true
 for d in /proc/[0-9]*; do
   if grep -qa "sawap/agent" "$d/cmdline" 2>/dev/null || grep -qa "cloudflared" "$d/cmdline" 2>/dev/null; then
@@ -41,16 +42,12 @@ for d in /proc/[0-9]*; do
 done
 sleep 1
 
-# автозапуск при загрузке телефона (если стоит Termux:Boot)
-mkdir -p "$HOME/.termux/boot"
-cat > "$HOME/.termux/boot/sawap.sh" <<'BOOT'
-#!/data/data/com.termux/files/usr/bin/bash
-termux-wake-lock
-node "$HOME/.sawap/agent.mjs" >> "$HOME/.sawap/agent.log" 2>&1 &
-BOOT
-chmod +x "$HOME/.termux/boot/sawap.sh"
+# Служебные скрипты (супервизор с wake-lock, boot-скрипт, стражи в ~/.bashrc
+# и ~/.bash_profile) ставит сам агент — единственный источник их текста.
+node "$HOME/.sawap/agent.mjs" --install
 
-nohup node "$HOME/.sawap/agent.mjs" >> "$HOME/.sawap/agent.log" 2>&1 &
+: > "$HOME/.sawap/agent.log"
+nohup "$HOME/.sawap/run.sh" >> "$HOME/.sawap/supervisor.log" 2>&1 </dev/null &
 sleep 4
 grep "СТАРТ" "$HOME/.sawap/agent.log" | tail -n 1
 curl -s http://127.0.0.1:8787/health && echo ""

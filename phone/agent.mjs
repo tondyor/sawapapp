@@ -61,7 +61,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v23";
+export const AGENT_VERSION = "sawap-agent-v24";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -91,9 +91,14 @@ export function supervisorScript(port = 8787) {
 # Супервизор SAWAP: держит агента живым и применяет обновления.
 # Перезаписывается агентом при старте (атомарно), поэтому правь агента, а не этот файл.
 # Каталог берётся из расположения самого скрипта — без привязки к $HOME.
+# SAWAP-SUPERVISOR: 2
 SAWAP_DIR="$(cd "$(dirname "$0")" && pwd)"
 SAWAP_PORT="${port}"
 cd "$SAWAP_DIR" || exit 1
+
+# Wake-lock обязателен при ЛЮБОМ способе запуска (boot, .bashrc, вручную):
+# без него Android усыпляет Termux и убивает агента в фоне через минуты.
+termux-wake-lock >/dev/null 2>&1 || true
 
 version_of() {
   grep -ao 'AGENT_VERSION = "[^"]*"' "$1" 2>/dev/null | head -n 1 | tr -d '"' | sed 's/AGENT_VERSION *= *//'
@@ -155,14 +160,20 @@ exec "$HOME/.sawap/run.sh"
 `;
 }
 
-// Страж в ~/.bashrc: Termux открыли — агента нет — поднимаем. Так Android,
-// убивший Termux, перестаёт означать ручную работу: любое открытие Termux
-// оживляет сервер.
+// Страж в ~/.bashrc и ~/.bash_profile: Termux открыли — агента нет — поднимаем.
+// Так Android, убивший Termux, перестаёт означать ручную работу: любое открытие
+// Termux оживляет сервер. Wake-lock берётся здесь же — без него Android
+// усыпляет Termux и агент умирает через несколько минут после старта.
 export function bashrcGuard() {
   return [
     "# SAWAP: agent auto-start",
     'if ! pgrep -f "sawap/agent.mjs" >/dev/null 2>&1; then',
-    '  nohup "$HOME/.sawap/run.sh" >/dev/null 2>&1 &',
+    '  termux-wake-lock >/dev/null 2>&1 || true',
+    '  if [ -x "$HOME/.sawap/run.sh" ]; then',
+    '    nohup "$HOME/.sawap/run.sh" >/dev/null 2>&1 &',
+    "  else",
+    '    nohup node "$HOME/.sawap/agent.mjs" >>"$HOME/.sawap/agent.log" 2>&1 &',
+    "  fi",
     "fi",
   ].join("\n");
 }
@@ -348,21 +359,24 @@ export function installScripts(home, port = 8787) {
   const boot = path.join(bootDir, "sawap.sh");
   writeFileAtomic(run, supervisorScript(port), 0o700);
   writeFileAtomic(boot, bootScript(), 0o700);
-  // Страж автозапуска в ~/.bashrc: идемпотентно, по маркеру.
-  try {
-    const rc = path.join(home, ".bashrc");
-    const guard = bashrcGuard();
-    const current = existsSync(rc) ? readFileSync(rc, "utf8") : "";
-    if (!current.includes("# SAWAP: agent auto-start")) {
-      const next = (current ? current.replace(/\s*$/, "\n") + "\n" : "") + guard + "\n";
-      writeFileSync(rc, next);
-    }
-  } catch (_) {}
+  // Страж автозапуска — в оба стартовых файла bash: логин-шелл Termux читает
+  // ~/.bash_profile (и .profile), интерактивный — ~/.bashrc. Идемпотентно, по маркеру.
+  for (const name of [".bashrc", ".bash_profile"]) {
+    try {
+      const rc = path.join(home, name);
+      const guard = bashrcGuard();
+      const current = existsSync(rc) ? readFileSync(rc, "utf8") : "";
+      if (!current.includes("# SAWAP: agent auto-start")) {
+        const next = (current ? current.replace(/\s*$/, "\n") + "\n" : "") + guard + "\n";
+        writeFileSync(rc, next);
+      }
+    } catch (_) {}
+  }
   return { run, boot };
 }
 
 // Модуль саморегистрации (manage/run): адрес телефона в settings.
-const REGISTER_MODULE = [
+export const REGISTER_MODULE = [
   'import { db } from "sdk";',
   'import { table, text, integer, sql } from "sdk/db";',
   'import { eq } from "sdk/db";',
@@ -377,6 +391,14 @@ const REGISTER_MODULE = [
   '    const url = String(input.url);',
   '    await db.insert(settings).values({ key: "PHONE_RELAY_URL", value: url })',
   '      .onConflictDoUpdate({ target: settings.key, set: { value: url, updatedAt: now } }).run();',
+  "  }",
+  "  if (input && input.state) {",
+  '    const val = JSON.stringify(input.state).slice(0, 24000);',
+  '    await db.insert(settings).values({ key: "PHONE_STATE", value: val })',
+  '      .onConflictDoUpdate({ target: settings.key, set: { value: val, updatedAt: now } }).run();',
+  '    const at = String(Date.now());',
+  '    await db.insert(settings).values({ key: "PHONE_STATE_AT", value: at })',
+  '      .onConflictDoUpdate({ target: settings.key, set: { value: at, updatedAt: now } }).run();',
   "  }",
   '  const seen = String(Date.now());',
   '  await db.insert(settings).values({ key: "RELAY_LAST_SEEN", value: seen })',
@@ -494,8 +516,82 @@ async function manageRun(moduleName, moduleSrc, args, { attempts = 3 } = {}) {
 const state = { tunnelUrl: null, registering: false };
 const AGENT_PATH = `${HOME}/.sawap/agent.mjs`;
 const FAILED_PATH = `${HOME}/.sawap/agent.failed`;
+const RUN_PATH = `${HOME}/.sawap/run.sh`;
+const STARTED_AT = Date.now();
 let cfProc = null;
 let pendingRestart = false;
+
+// --- снимок состояния телефона для репозитория ---
+// Агент раз в 10 минут отправляет его в settings (PHONE_STATE): я всегда вижу
+// файлы и окружение телефона, не подключаясь к нему по отладке.
+function readTextLimited(filePath, maxChars = 6000) {
+  try {
+    return readFileSync(filePath, "utf8").slice(0, maxChars);
+  } catch (_) {
+    return null;
+  }
+}
+
+function tailText(filePath, lines = 80, maxChars = 12000) {
+  try {
+    const arr = readFileSync(filePath, "utf8").split(/\r?\n/);
+    return arr.slice(-lines).join("\n").slice(-maxChars);
+  } catch (_) {
+    return null;
+  }
+}
+
+function pmHasPackage(name) {
+  try {
+    const r = spawnSync("pm", ["list", "packages", name], {
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    return String(r.stdout ?? "").includes(`package:${name}`);
+  } catch (_) {
+    return null;
+  }
+}
+
+export function collectPhoneState() {
+  const sawapDir = path.join(HOME, ".sawap");
+  const bashrc = readTextLimited(path.join(HOME, ".bashrc"));
+  const bashProfile = readTextLimited(path.join(HOME, ".bash_profile"));
+  const runSh = readTextLimited(path.join(sawapDir, "run.sh"));
+  const bootSh = readTextLimited(path.join(HOME, ".termux", "boot", "sawap.sh"));
+  let cloudflared = null;
+  try {
+    const r = spawnSync("cloudflared", ["--version"], { encoding: "utf8", timeout: 5000 });
+    cloudflared = String(r.stdout ?? "").trim() || null;
+  } catch (_) {}
+  return {
+    at: Date.now(),
+    agentVersion: AGENT_VERSION,
+    pid: process.pid,
+    startedAt: STARTED_AT,
+    underSupervisor: isUnderSupervisor(),
+    tunnelUrl: state.tunnelUrl,
+    termuxBootInstalled: pmHasPackage("com.termux.boot"),
+    termuxApiInstalled: pmHasPackage("com.termux.api"),
+    node: process.version,
+    cloudflared,
+    files: {
+      "run.sh": runSh,
+      "boot/sawap.sh": bootSh,
+      ".bashrc": bashrc,
+      ".bash_profile": bashProfile,
+    },
+    guards: {
+      bashrc: Boolean(bashrc && bashrc.includes("# SAWAP: agent auto-start")),
+      bashProfile: Boolean(bashProfile && bashProfile.includes("# SAWAP: agent auto-start")),
+      bootScript: Boolean(bootSh && bootSh.includes("run.sh")),
+      runShHasWakeLock: Boolean(runSh && runSh.includes("termux-wake-lock")),
+    },
+    logTail: tailText(path.join(sawapDir, "agent.log"), 80, 12000),
+    supervisorLogTail: tailText(path.join(sawapDir, "supervisor.log"), 30, 4000),
+    crash: tailText(path.join(sawapDir, "agent.crash"), 10, 1000),
+  };
+}
 
 function shutdown() {
   try { cfProc?.kill("SIGKILL"); } catch (_) {}
@@ -508,6 +604,32 @@ function scheduleExit(delay = 300) {
     shutdown();
     process.exit(0);
   }, delay);
+}
+
+// Замена самого супервизора: новый run.sh уже на диске, но работающий процесс —
+// старая версия скрипта. Запускаем свежую копию detached и гасим родителя,
+// иначе Android/wake-lock-правки не применятся до перезагрузки Termux.
+function restartSupervisor() {
+  try {
+    const child = spawn(
+      "/data/data/com.termux/files/usr/bin/bash",
+      [RUN_PATH],
+      {
+        detached: true,
+        stdio: "ignore",
+        env: { ...process.env, SAWAP_SUPERVISOR_REEXEC: "1" },
+      },
+    );
+    child.unref();
+    log("supervisor: запущена новая копия run.sh (скрипты изменились)");
+    try {
+      process.kill(process.ppid, "SIGKILL");
+    } catch (_) {}
+    shutdown();
+    setTimeout(() => process.exit(0), 500);
+  } catch (e) {
+    log("supervisor restart error:", String(e?.message ?? e).slice(0, 120));
+  }
 }
 
 function updateDeps() {
@@ -528,7 +650,10 @@ async function register(url) {
   if (state.registering) return;
   state.registering = true;
   try {
-    await manageRun("endpoints/phoneRegister", REGISTER_MODULE, { url });
+    await manageRun("endpoints/phoneRegister", REGISTER_MODULE, {
+      url,
+      state: collectPhoneState(),
+    });
     log("REGISTERED:", url);
   } catch (e) {
     log("register error:", String(e?.message ?? e).slice(0, 200));
@@ -549,10 +674,31 @@ function startTunnel() {
     { stdio: ["ignore", "pipe", "pipe"] },
   );
   cfProc = cf;
+  // Перезапуск ровно один раз: и exit, и error ведут сюда.
+  let restarted = false;
+  const restart = (why) => {
+    if (restarted) return;
+    restarted = true;
+    state.tunnelUrl = null;
+    log("cloudflared restart:", why, "— через 5 с");
+    setTimeout(startTunnel, 5000);
+  };
+  // Сторож: за 60 с без адреса туннеля считаем запуск неудачным и
+  // перезапускаем — иначе агент жив, а публичного адреса нет никогда.
+  const startedAt = Date.now();
+  const watchdog = setInterval(() => {
+    if (restarted || state.tunnelUrl) return clearInterval(watchdog);
+    if (Date.now() - startedAt > 60000) {
+      clearInterval(watchdog);
+      try { cf.kill("SIGKILL"); } catch (_) {}
+      restart("нет адреса туннеля за 60 с");
+    }
+  }, 15000);
   const scan = (d) => {
     const s = String(d);
     const m = s.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
     if (m && m[0] !== state.tunnelUrl) {
+      clearInterval(watchdog);
       state.tunnelUrl = m[0];
       log("TUNNEL:", m[0]);
       register(m[0]).catch(() => {});
@@ -561,13 +707,34 @@ function startTunnel() {
   cf.stdout.on("data", scan);
   cf.stderr.on("data", scan);
   cf.on("exit", (code) => {
-    log("cloudflared exited:", code, "— перезапуск через 5 с");
-    state.tunnelUrl = null;
-    setTimeout(startTunnel, 5000);
+    clearInterval(watchdog);
+    restart("exit " + code);
   });
   cf.on("error", (e) => {
+    clearInterval(watchdog);
     log("cloudflared spawn error:", String(e?.message ?? e));
+    restart("spawn error");
   });
+}
+
+// Публичный адрес туннеля проверяется с самого телефона: quick tunnel умирает
+// молча (сеть сменилась, edge закрыл соединение) — агент при этом жив и шлёт
+// heartbeat. Раз в 5 минут дергаем свой /health через туннель и перезапускаем
+// cloudflared, если он не отвечает.
+function startTunnelHealthWatch() {
+  setInterval(async () => {
+    const url = state.tunnelUrl;
+    if (!url) return;
+    try {
+      const res = await fetch(`${url}/health`, {
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) throw new Error(`http ${res.status}`);
+    } catch (e) {
+      log("tunnel health failed:", String(e?.message ?? e).slice(0, 120));
+      try { cfProc?.kill("SIGKILL"); } catch (_) {}
+    }
+  }, 300000).unref();
 }
 
 function readBody(req) {
@@ -2576,21 +2743,47 @@ function main() {
   }
 
   // Скрипты супервизора всегда соответствуют коду агента (и порту из конфига).
+  // Если run.sh на диске отличался (обновление принесло новую версию
+  // супервизора), старый супервизор нужно заменить: он не подхватит wake-lock
+  // и прочие правки сам, а перезапускает только агента.
+  const runWasCurrent = (() => {
+    try {
+      return readFileSync(RUN_PATH, "utf8") === supervisorScript(port());
+    } catch (_) {
+      return false;
+    }
+  })();
   try {
     const paths = installScripts(HOME, port());
     log("scripts:", paths.run, paths.boot);
   } catch (e) {
     log("install scripts error:", String(e?.message ?? e).slice(0, 120));
   }
+  if (
+    !runWasCurrent &&
+    isUnderSupervisor() &&
+    !process.env.SAWAP_SUPERVISOR_REEXEC
+  ) {
+    restartSupervisor();
+  }
 
   createAgentServer().listen(port(), "127.0.0.1", () => {
     log("agent listening on 127.0.0.1:" + port());
     startTunnel();
+    startTunnelHealthWatch();
   });
 
   // Heartbeat: сервер заодно отдаёт объявленный релиз телефона.
+  // Состояние телефона (файлы, окружение, логи) уходит на старте и раз в 10
+  // минут — по нему я вижу телефон без USB-отладки.
+  let heartbeatCount = 0;
   const checkRelease = () => {
-    manageRun("endpoints/phoneRegister", REGISTER_MODULE, { heartbeat: true })
+    heartbeatCount += 1;
+    const payload = { heartbeat: true };
+    if (heartbeatCount === 1 || heartbeatCount % 10 === 0) {
+      payload.state = collectPhoneState();
+    }
+    manageRun("endpoints/phoneRegister", REGISTER_MODULE, payload)
       .then(async (r) => {
         const applied = await maybeApplyRelease(
           { sha: r?.agentSha, version: r?.agentVersion },

@@ -14,7 +14,8 @@
     "status": "tgcloud status",
     "run": "tgcloud run",
     "preview": "vite preview --port 4173 --strictPort",
-    "phone:release": "node scripts/phone-release.mjs"
+    "phone:release": "node scripts/phone-release.mjs",
+    "phone:state": "node scripts/phone-state.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",
