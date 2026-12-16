@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef, useCallback } from "react";
 import { IconCompose } from "./components/icons.jsx";
+import { PresenceCore } from "./components/Presence.jsx";
 import Chat from "./components/Chat.jsx";
 import Intro from "./components/Intro.jsx";
 import { initTelegram, haptic } from "./lib/tg.js";
@@ -54,6 +55,9 @@ export default function App() {
   // Доставка ответа временно не идёт: сервер не может достучаться до
   // исполнителя. Показываем спокойный статус вместо немых точек.
   const [serverBusy, setServerBusy] = useState(false);
+  // Пользователь остановил ход: показываем след остановки, пока он не
+  // отправит следующее сообщение или не сменит чат.
+  const [stoppedAt, setStoppedAt] = useState(null);
   // Начальная заставка: играет при каждом открытии приложения, тап — пропуск.
   const [introGone, setIntroGone] = useState(false);
   // Модель и уровень рассуждений (значок «S»): список с сервера + выбор
@@ -149,7 +153,6 @@ export default function App() {
           // «Задерживается» ставим по фактам: релей вернул ошибку, открытый
           // ход не меняется дольше минуты или сам sweep падает подряд.
           const now = Date.now();
-          const anyRelayError = list.some((t) => t.relayError);
           for (const t of list) {
             if (
               t.status === "done" ||
@@ -174,7 +177,9 @@ export default function App() {
             ? progressRef.current.get(openActive.turnId)
             : null;
           const stalled = Boolean(openProgress && now - openProgress.at > 60000);
-          const busy = anyRelayError || stalled || sweepFails.current >= 5;
+          // «Задерживается» относится к открытому чату: ошибка релея в
+          // другом (фоновом) диалоге не должна пугать в текущем.
+          const busy = Boolean(openActive?.relayError) || stalled || sweepFails.current >= 5;
           setServerBusy((prev) => (prev === busy ? prev : busy));
           for (const t of list) {
             const cidKey = String(t.conversationId);
@@ -207,6 +212,7 @@ export default function App() {
                             role: "assistant",
                             content: t.message.content,
                             meta: t.message.meta ?? null,
+                            createdAt: Date.now(),
                           },
                         ],
                   );
@@ -240,6 +246,7 @@ export default function App() {
                   status: t.status,
                   answerText: t.answerText ?? "",
                   thinking: t.thinking ?? "",
+                  relayError: Boolean(t.relayError),
                   startedAt: Date.now(),
                 },
               }));
@@ -251,6 +258,7 @@ export default function App() {
                   status: t.status,
                   answerText: t.answerText ?? current.answerText ?? "",
                   thinking: t.thinking ?? current.thinking ?? "",
+                  relayError: Boolean(t.relayError),
                 },
               }));
             }
@@ -273,17 +281,21 @@ export default function App() {
     async (text, attachments = null) => {
       const key = String(conversationId ?? "new");
       if (turnMapRef.current[key]) return; // этот чат уже считает
-      lastSent.current = { kind: "send", text, conversationId };
+      lastSent.current = { kind: "send", text, attachments, conversationId };
+      // Повторная отправка после сбоя: прежняя «не отправлено» уходит,
+      // чтобы в ленте не осталось двух одинаковых сообщений.
       setMessages((prev) => [
-        ...prev,
+        ...prev.filter((m) => !m.meta?.failed),
         {
           id: `tmp-${Date.now()}`,
           role: "user",
           content: text,
           meta: attachments?.length ? { attachments } : null,
+          createdAt: Date.now(),
         },
       ]);
       setError(null);
+      setStoppedAt(null);
       updateTurnMap((m) => ({
         ...m,
         [key]: {
@@ -334,9 +346,22 @@ export default function App() {
           delete next[key];
           return next;
         });
-        setError(errorText(e));
+        // Сообщение не исчезает из ленты: остаётся с пометкой «Не отправлено»
+        // и кнопкой «Повторить». Текст пользователя никогда не теряется.
+        const reason = errorText(e);
         setMessages((prev) =>
-          prev.filter((m) => !String(m.id).startsWith("tmp-")),
+          prev.map((m) =>
+            String(m.id).startsWith("tmp-")
+              ? {
+                  ...m,
+                  meta: {
+                    ...(m.meta ?? {}),
+                    failed: true,
+                    failReason: reason,
+                  },
+                }
+              : m,
+          ),
         );
       }
     },
@@ -354,6 +379,7 @@ export default function App() {
         delete next[key];
         return next;
       });
+      setStoppedAt(Date.now());
       const cid = convIdRef.current;
       if (cid) {
         const hist = await fetchHistory(cid);
@@ -367,6 +393,7 @@ export default function App() {
     haptic();
     setMessages([]);
     setError(null);
+    setStoppedAt(null);
     lastSent.current = null;
     setCtxInfo({ tokens: 0, isEstimate: false });
     setConversationId(null);
@@ -381,6 +408,7 @@ export default function App() {
   const handleOpenConversation = useCallback(async (id) => {
     setDrawerOpen(false);
     setError(null);
+    setStoppedAt(null);
     try {
       const hist = await fetchHistory(id);
       setConversationId(hist.conversationId ?? id);
@@ -480,6 +508,7 @@ export default function App() {
       if (!conversationId || turnMapRef.current[key]) return;
       lastSent.current = { kind: "regenerate", messageId, conversationId };
       setError(null);
+      setStoppedAt(null);
       updateTurnMap((m) => ({
         ...m,
         [key]: {
@@ -540,7 +569,7 @@ export default function App() {
       return;
     }
     if (last?.text) {
-      handleSend(last.text);
+      handleSend(last.text, last.attachments ?? null);
     } else {
       setError(null);
     }
@@ -557,6 +586,17 @@ export default function App() {
   );
 
   const openTurn = turnMap[conversationId ?? "new"] ?? null;
+  // Ядро в шапке — тот же индикатор, что и в ленте: состояние видно
+  // с любого экрана, даже когда сообщения прокручены.
+  const headerState = openTurn
+    ? serverBusy
+      ? "delay"
+      : openTurn.answerText
+        ? "writing"
+        : openTurn.turnId
+          ? "thinking"
+          : "connecting"
+    : "idle";
   return (
     <div className="app" style={{ "--accent": "#7C8CF8" }}>
       <>
@@ -584,31 +624,35 @@ export default function App() {
               />
             </svg>
           </button>
-          <button
-            className="icon-btn"
-            onClick={handleNewChat}
-            aria-label="Новый диалог"
-          >
-            <IconCompose size={18} />
-          </button>
+          <div className="brand">
+            <PresenceCore state={headerState} size={20} />
+            <span className="brand-name">SAWAP</span>
+          </div>
           <div className="header-right">
             <button
+              className="icon-btn"
+              onClick={handleNewChat}
+              aria-label="Новый диалог"
+            >
+              <IconCompose size={18} />
+            </button>
+            <button
               className="avatar-btn"
-            onClick={() => {
-              haptic();
-              setProfileOpen(true);
-              // Свежие данные профиля (последний визит обновился только что).
-              fetchMe()
-                .then((r) => setMe(r?.user ?? null))
-                .catch(() => {});
-            }}
-            aria-label="Профиль"
-          >
-            {me?.photoUrl ? (
-              <img className="avatar-img" src={me.photoUrl} alt="" />
-            ) : (
-              <span className="avatar-fallback">{userInitials(me)}</span>
-            )}
+              onClick={() => {
+                haptic();
+                setProfileOpen(true);
+                // Свежие данные профиля (последний визит обновился только что).
+                fetchMe()
+                  .then((r) => setMe(r?.user ?? null))
+                  .catch(() => {});
+              }}
+              aria-label="Профиль"
+            >
+              {me?.photoUrl ? (
+                <img className="avatar-img" src={me.photoUrl} alt="" />
+              ) : (
+                <span className="avatar-fallback">{userInitials(me)}</span>
+              )}
             </button>
           </div>
         </header>
@@ -644,6 +688,7 @@ export default function App() {
             liveTurn={openTurn}
             onStopTurn={handleStopTurn}
             serverBusy={serverBusy}
+            stoppedAt={stoppedAt}
             modelOptions={modelOptions}
             modelSel={modelSel}
             onPickModel={handlePickModel}

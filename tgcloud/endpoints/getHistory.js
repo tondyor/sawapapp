@@ -56,7 +56,14 @@ export default async function (input, ctx) {
       role: m.role,
       content: m.content,
       meta: m.meta ?? null,
-      createdAt: m.createdAt,
+      // Drizzle отдаёт Date (режим timestamp_ms), а через границу изолята
+      // он приходит пустым объектом. Клиенту нужны миллисекунды.
+      createdAt:
+        m.createdAt instanceof Date
+          ? m.createdAt.getTime()
+          : typeof m.createdAt === "number"
+            ? m.createdAt
+            : Date.parse(m.createdAt) || null,
     })),
   };
 }

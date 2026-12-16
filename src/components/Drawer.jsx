@@ -4,6 +4,21 @@ import { haptic } from "../lib/tg.js";
 
 const ACCENT = "#7C8CF8";
 
+// Превью диалога — обычный текст: звёздочки разметки в списке чатов
+// выглядят как мусор, поэтому markdown-маркеры снимаем.
+function cleanPreview(text) {
+  return String(text ?? "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/(\*\*|__)(.*?)\1/g, "$2")
+    .replace(/(\*|_)(.*?)\1/g, "$2")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function formatTime(ms) {
   if (!ms) return "—";
   const d = new Date(ms);
@@ -74,7 +89,7 @@ export default function Drawer({
                 </div>
                 <div className="conv-preview">
                   {c.previewRole === "user" ? "Вы: " : ""}
-                  {c.preview ?? "—"}
+                  {cleanPreview(c.preview) || "—"}
                 </div>
               </div>
               <div className="conv-actions">

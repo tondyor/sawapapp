@@ -105,6 +105,15 @@ export function markdownToHtml(md) {
     const lines = deLatex(parts[i]).split("\n");
     let list = null;
     let idx = 0;
+    // Абзац собирается из подряд идущих строк: одиночный перенос — <br>,
+    // пустая строка — новый абзац. Раньше каждая строка была отдельным <p>,
+    // из-за чего ответы шли с двойными интервалами.
+    let para = [];
+    const flushPara = () => {
+      if (!para.length) return;
+      blocks.push(`<p>${para.map(renderInline).join("<br>")}</p>`);
+      para = [];
+    };
     while (idx < lines.length) {
       const line = lines[idx];
       const h = line.match(/^(#{1,4})\s+(.*)$/);
@@ -125,6 +134,7 @@ export function markdownToHtml(md) {
           blocks.push(list === "ul" ? "</ul>" : "</ol>");
           list = null;
         }
+        flushPara();
         const aligns = splitRow(lines[idx + 1]).map(alignOf);
         const head = splitRow(line);
         const rows = [];
@@ -141,34 +151,49 @@ export function markdownToHtml(md) {
         idx = j;
         continue;
       }
-      if (!empty && list) {
+      if (!empty && list && !li && !oli) {
+        // Список закончился: дальше идёт обычная строка, заголовок или цитата.
         blocks.push(list === "ul" ? "</ul>" : "</ol>");
         list = null;
       }
       if (h) {
+        flushPara();
         blocks.push(`<h4>${renderInline(h[2])}</h4>`);
       } else if (li) {
+        flushPara();
+        if (list === "ol") {
+          blocks.push("</ol>");
+          list = null;
+        }
         if (list !== "ul") {
           blocks.push("<ul>");
           list = "ul";
         }
         blocks.push(`<li>${renderInline(li[1])}</li>`);
       } else if (oli) {
+        flushPara();
+        if (list === "ul") {
+          blocks.push("</ul>");
+          list = null;
+        }
         if (list !== "ol") {
           blocks.push("<ol>");
           list = "ol";
         }
         blocks.push(`<li>${renderInline(oli[2])}</li>`);
       } else if (bq) {
+        flushPara();
         blocks.push(`<blockquote>${renderInline(bq[1])}</blockquote>`);
       } else if (empty) {
+        flushPara();
         idx += 1;
         continue;
       } else {
-        blocks.push(`<p>${renderInline(line)}</p>`);
+        para.push(line);
       }
       idx += 1;
     }
+    flushPara();
     if (list) blocks.push(list === "ul" ? "</ul>" : "</ol>");
   }
   return blocks.join("");

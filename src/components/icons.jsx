@@ -503,6 +503,68 @@ export function IconFile({ color = "currentColor", size = 16 }) {
     </svg>
   );
 }
+// Галочка «готово»: подтверждение копирования и завершённый шаг.
+export function IconCheck({ color = "currentColor", size = 16 }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M4.5 12.6l4.9 4.9L19.5 6.9"
+        stroke={color}
+        strokeWidth="2.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+// Стрелка вниз: «новый текст» и возврат к концу ленты.
+export function IconArrowDown({ color = "currentColor", size = 16 }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M12 4.5v15M5.8 13.4L12 19.6l6.2-6.2"
+        stroke={color}
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+// Четырёхлучевая искра: значок размышлений.
+export function IconSpark({ color = "currentColor", size = 14 }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M12 3.2c.5 4.6 1.9 6.1 6.5 6.6-4.6.5-6 2-6.5 6.6-.5-4.6-1.9-6.1-6.5-6.6 4.6-.5 6-2 6.5-6.6z"
+        fill={color}
+      />
+      <path
+        d="M18.4 15.2c.25 2.1.9 2.8 3 3-2.1.25-2.75.9-3 3-.25-2.1-.9-2.75-3-3 2.1-.2 2.75-.9 3-3z"
+        fill={color}
+        opacity="0.7"
+      />
+    </svg>
+  );
+}
 export function IconX({ color = "currentColor", size = 14 }) {
   return (
     <svg

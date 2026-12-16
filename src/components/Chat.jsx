@@ -1,15 +1,23 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import {
-  AgentIcon,
   IconSend,
-  TypingDots,
   IconCopy,
   IconPencil,
   IconRefresh,
   IconPlusGlyph,
   IconSawapS,
+  IconChevron,
+  IconCheck,
+  IconArrowDown,
 } from "./icons.jsx";
+import { PresenceCore } from "./Presence.jsx";
 import { markdownToHtml } from "../lib/format.js";
 import { haptic } from "../lib/tg.js";
 import {
@@ -29,6 +37,103 @@ const SUGGESTIONS = [
   "Помоги составить план на день",
   "Объясни квантовую запутанность просто",
 ];
+
+const TOOL_TITLE = {
+  web_search: "Поиск",
+  open_url: "Страница",
+  calculator: "Счёт",
+  datetime: "Время",
+  file_inspect: "Файл",
+};
+
+function timeHM(value) {
+  if (!value) return "";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  return (
+    String(d.getHours()).padStart(2, "0") +
+    ":" +
+    String(d.getMinutes()).padStart(2, "0")
+  );
+}
+
+function fmtSec(total) {
+  const s = Math.max(0, Math.floor(total));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+
+function plural(n, one, few, many) {
+  const a = Math.abs(n) % 100;
+  const b = a % 10;
+  if (a > 10 && a < 20) return many;
+  if (b > 1 && b < 5) return few;
+  if (b === 1) return one;
+  return many;
+}
+
+// Плавная выдача уже полученного текста: сервер присылает ответ порциями
+// (до 15 с между флашами), а лента показывает его непрерывной речью.
+// Обновляем не чаще ~15 раз в секунду, чтобы markdown не пересобирался
+// каждый кадр.
+function useReveal(text, active) {
+  const [shown, setShown] = useState(() => (active ? 0 : (text ?? "").length));
+  const st = useRef({ shown: active ? 0 : (text ?? "").length, raf: 0, last: 0 });
+  useEffect(() => {
+    const len = String(text ?? "").length;
+    const s = st.current;
+    if (!active) {
+      cancelAnimationFrame(s.raf);
+      s.shown = len;
+      setShown(len);
+      return;
+    }
+    if (len < s.shown) {
+      // Новый раунд инструмента: answerText начался заново.
+      s.shown = 0;
+      setShown(0);
+    }
+    const from = s.shown;
+    const gap = len - from;
+    if (gap <= 0) return;
+    const dur = Math.min(1500, Math.max(260, gap * 6));
+    const start = performance.now();
+    s.last = 0;
+    cancelAnimationFrame(s.raf);
+    const tick = (t) => {
+      const p = Math.min(1, (t - start) / dur);
+      const eased = 1 - Math.pow(1 - p, 3);
+      const next = Math.min(len, from + Math.floor(gap * eased));
+      if (p >= 1 || t - s.last >= 66) {
+        s.last = t;
+        if (next !== s.shown) {
+          s.shown = next;
+          setShown(next);
+        }
+      }
+      if (p < 1) {
+        s.raf = requestAnimationFrame(tick);
+      } else if (s.shown !== len) {
+        s.shown = len;
+        setShown(len);
+      }
+    };
+    s.raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(s.raf);
+  }, [text, active]);
+  return shown;
+}
+
+function useElapsed(start, active) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active || !start) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(id);
+  }, [active, start]);
+  if (!active || !start) return 0;
+  return Math.max(0, Math.floor((now - start) / 1000));
+}
 
 function Attachments({ items }) {
   if (!items?.length) return null;
@@ -145,204 +250,101 @@ function CameraCapture({ onShot, onClose }) {
 // Меню выбора модели и уровня рассуждений: обычный попап у кнопки «S»,
 // как меню «+» у плюса (absolute внутри .model-wrap, без оверлея).
 function ModelSheet({ options, model, effort, onPick }) {
-  const current =
-    options.find((m) => m.id === model) ??
-    options[0] ??
-    null;
+  const current = options.find((m) => m.id === model) ?? options[0] ?? null;
   // Пока пользователь не выбрал уровень — подсвечиваем дефолт модели
   // (сервер применит его же: resolveSelection -> defaultEffort).
   const activeEffort = effort ?? current?.defaultEffort ?? null;
-  // Две кнопки в корне шторки: «Модели» и «Агенты» — каждое открывается
-  // отдельным экраном шторки (по запросу владельца).
   const [view, setView] = useState("root");
   // Отдельное меню на каждую модель: тап по модели раскрывает её уровни.
   const [expanded, setExpanded] = useState(current?.id ?? null);
-  // Агенты — 4 пустышки (функциональность будет позже).
   const AGENTS = ["Помощник", "Дизайнер", "Маркетолог", "Программист"];
   return (
     <div className="model-pop" onClick={(e) => e.stopPropagation()}>
-        {view === "root" && (
-          <div className="sheet-root">
-            <button className="sheet-root-btn" onClick={() => { haptic(); setView("models"); }}>
-              <span>Модели</span>
-              <span className="sheet-root-hint">›</span>
-            </button>
-            <button className="sheet-root-btn" onClick={() => { haptic(); setView("agents"); }}>
-              <span>Агенты</span>
-              <span className="sheet-root-hint">›</span>
-            </button>
-          </div>
-        )}
-        {view === "models" && (
-          <div className="model-list">
-            {options.map((m) => {
-              const isExpanded = expanded === m.id;
-              return (
-                <div key={m.id} className="model-entry">
-                  <button
-                    className={"model-item" + (m.id === current?.id ? " active" : "")}
-                    aria-expanded={isExpanded}
-                    onClick={() => {
-                      haptic();
-                      setExpanded(isExpanded ? null : m.id);
-                    }}
-                  >
-                    <span className="model-item-title">{m.title}</span>
-                    <span className="model-item-check">
-                      {m.id === current?.id ? "✓" : isExpanded ? "›" : ""}
-                    </span>
-                  </button>
-                  {isExpanded && (
-                    <div className="effort-row">
-                      {(m.efforts ?? []).map((e) => (
-                        <button
-                          key={e}
-                          className={
-                            "effort-chip" +
-                            (e === activeEffort && m.id === current?.id
-                              ? " active"
-                              : "")
-                          }
-                          title={e}
-                          onClick={() => {
-                            haptic();
-                            // Уровень приводится к набору выбранной модели.
-                            const eff = m.efforts.includes(e)
-                              ? e
-                              : m.defaultEffort;
-                            onPick(m.id, eff);
-                          }}
-                        >
-                          {e}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {view === "agents" && (
-          <div className="agents-row">
-            {AGENTS.map((a) => (
-              <button key={a} className="agent-dummy" type="button">
-                {a}
-              </button>
-            ))}
-          </div>
-        )}
-    </div>
-  );
-}
-
-function Message({
-  m,
-  editing,
-  editContent,
-  onChange,
-  onSave,
-  onCancel,
-  onCopy,
-  onEdit,
-  onRegenerate,
-  modelOptions,
-}) {
-  const isUser = m.role === "user";
-  const isTmp = String(m.id).startsWith("tmp-");
-  if (editing) {
-    return (
-      <div className="row edit-row">
-        <div className="bubble editor">
-          <textarea
-            value={editContent}
-            onChange={(e) => onChange(e.target.value)}
-            rows={4}
-            autoFocus
-            placeholder="Редактируйте сообщение…"
-          />
-        </div>
-        <div className="edit-controls">
-          <button className="edit-cancel" onClick={onCancel}>
-            Отмена
+      {view === "root" && (
+        <div className="sheet-root">
+          <button
+            className="sheet-root-btn"
+            onClick={() => {
+              haptic();
+              setView("models");
+            }}
+          >
+            <span>Модели</span>
+            <span className="sheet-root-hint">›</span>
           </button>
-          <button className="edit-save" onClick={onSave}>
-            Отправить
+          <button
+            className="sheet-root-btn"
+            onClick={() => {
+              haptic();
+              setView("agents");
+            }}
+          >
+            <span>Агенты</span>
+            <span className="sheet-root-hint">›</span>
           </button>
-        </div>
-      </div>
-    );
-  }
-  const atts = Array.isArray(m.meta?.attachments) ? m.meta.attachments : null;
-  return (
-    <div className={`row ${isUser ? "user" : "bot"}`}>
-      {!isUser && (
-        <div className="avatar">
-          <AgentIcon agentId="chat" color={ACCENT} size={30} idp={"m-" + m.id} />
         </div>
       )}
-      <div className="bubble-wrap">
-        <Attachments items={atts} />
-        {!isUser && m.meta?.thinking ? (
-          <ThinkingBlock thinking={String(m.meta.thinking)} />
-        ) : null}
-        {isUser ? (
-          <div className="bubble user">{m.content}</div>
-        ) : (
-          <div
-            className="bubble bot md"
-            dangerouslySetInnerHTML={{ __html: markdownToHtml(m.content) }}
-          />
-        )}
-        {!isUser && !isTmp && (
-          <div className="model-label">
-            {[
-              shortModelName(modelOptions, m.meta?.model),
-              m.meta?.reasoningEffort ?? null,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </div>
-        )}
-        {!isTmp && (
-          <div className="actions">
-            <button
-              className="act"
-              title="Скопировать"
-              onClick={() => {
-                haptic();
-                onCopy(m.content);
-              }}
-            >
-              <IconCopy size={15} />
+      {view === "models" && (
+        <div className="model-list">
+          {options.map((m) => {
+            const isExpanded = expanded === m.id;
+            return (
+              <div key={m.id} className="model-entry">
+                <button
+                  className={
+                    "model-item" + (m.id === current?.id ? " active" : "")
+                  }
+                  aria-expanded={isExpanded}
+                  onClick={() => {
+                    haptic();
+                    setExpanded(isExpanded ? null : m.id);
+                  }}
+                >
+                  <span className="model-item-title">{m.title}</span>
+                  <span className="model-item-check">
+                    {m.id === current?.id ? "✓" : isExpanded ? "›" : ""}
+                  </span>
+                </button>
+                {isExpanded && (
+                  <div className="effort-row">
+                    {(m.efforts ?? []).map((e) => (
+                      <button
+                        key={e}
+                        className={
+                          "effort-chip" +
+                          (e === activeEffort && m.id === current?.id
+                            ? " active"
+                            : "")
+                        }
+                        title={e}
+                        onClick={() => {
+                          haptic();
+                          // Уровень приводится к набору выбранной модели.
+                          const eff = m.efforts.includes(e)
+                            ? e
+                            : m.defaultEffort;
+                          onPick(m.id, eff);
+                        }}
+                      >
+                        {e}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {view === "agents" && (
+        <div className="agents-row">
+          {AGENTS.map((a) => (
+            <button key={a} className="agent-dummy" type="button">
+              {a}
             </button>
-            {isUser && (
-              <button
-                className="act"
-                title="Редактировать"
-                onClick={() => {
-                  haptic();
-                  onEdit(m.id);
-                }}
-              >
-                <IconPencil size={15} />
-              </button>
-            )}
-            {isUser && onRegenerate && (
-              <button
-                className="act"
-                title="Сгенерировать ответ заново с этого сообщения"
-                onClick={() => {
-                  haptic();
-                  onRegenerate(m.id);
-                }}
-              >
-                <IconRefresh size={15} />
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -352,7 +354,9 @@ function Message({
 // сохранённых сообщений строка начинается временем "[09:12:01] Ищу…" —
 // время убираем, инструмент определяем по тексту статуса.
 function parseStepLine(line) {
-  const known = /^(web_search|open_url|calculator|datetime|file_inspect):\s?/.exec(line);
+  const known = /^(web_search|open_url|calculator|datetime|file_inspect):\s?/.exec(
+    line,
+  );
   if (known) return { tool: known[1], rest: line.slice(known[1].length) };
   const old = /^\[\d{2}:\d{2}:\d{2}\]\s?(.*)$/.exec(line);
   if (!old) return null;
@@ -367,44 +371,434 @@ function parseStepLine(line) {
   return tool ? { tool, rest: ": " + t } : null;
 }
 
-// Управляемый (живой ход: open/onToggle снаружи) или самодостаточный
-// (сохранённые размышления в сообщении: своё состояние, свёрнуто).
-function ThinkingBlock({ thinking, open: openProp, onToggle }) {
-  // Сохранённые размышления в сообщении свёрнуты: раскрыты они были только
-  // пока шло размышление (живой блок хода), раскрыть можно тапом.
+function collectSteps(thinking) {
+  const out = [];
+  for (const raw of String(thinking ?? "").split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    const step = parseStepLine(line);
+    if (step) {
+      out.push({
+        kind: "tool",
+        tool: step.tool,
+        text: step.rest.replace(/^:\s*/, ""),
+      });
+    } else {
+      out.push({ kind: "text", text: line });
+    }
+  }
+  return out;
+}
+
+// Размышления — раскрывающийся след хода. Живой след показывает реальные
+// шаги инструментов (что именно ищет и какие страницы читает модель),
+// у сохранённого ответа он свёрнут в одну строку и не мешает чтению.
+function ThinkingBlock({ thinking, open: openProp, onToggle, live = false }) {
   const [openLocal, setOpenLocal] = useState(false);
-  if (!thinking) return null;
+  const steps = useMemo(() => collectSteps(thinking), [thinking]);
+  if (!steps.length) return null;
   const open = openProp ?? openLocal;
   const toggle = onToggle ?? (() => setOpenLocal((v) => !v));
+  const shownSteps = live ? steps.slice(-8) : steps;
   return (
-    <div className="thinking">
-      <button className="thinking-toggle" onClick={toggle}>
-        <span className="thinking-caret">{open ? "▾" : "▸"}</span>
-        Размышления
+    <div
+      className={
+        "trail" + (open ? " open" : "") + (live ? " trail--live" : "")
+      }
+    >
+      <button
+        type="button"
+        className="trail-toggle"
+        aria-expanded={open}
+        onClick={() => {
+          haptic();
+          toggle();
+        }}
+      >
+        <span className="trail-chev">
+          <IconChevron size={13} />
+        </span>
+        <span>{live ? "Ход размышлений" : "Размышления"}</span>
+        <span className="trail-count">
+          {steps.length}{" "}
+          {plural(steps.length, "шаг", "шага", "шагов")}
+        </span>
       </button>
       {open && (
-        <div className="thinking-body">
-          {/* Шаг инструмента приходит строкой "имя: статус" (пишет телефон)
-              — имя подписываем зелёным, остальной текст обычный. */}
-          {String(thinking)
-            .split("\n")
-            .map((line, i) => {
-              const step = parseStepLine(line);
-              return (
-                <div key={i}>
-                  {step ? (
-                    <>
-                      <span className="tool-step-name">{step.tool}</span>
-                      {step.rest}
-                    </>
-                  ) : (
-                    line || "\u00a0"
-                  )}
-                </div>
-              );
-            })}
-        </div>
+        <ol className="trail-list">
+          {shownSteps.map((s, i) => (
+            <li
+              className={
+                "trail-step" + (s.kind === "tool" ? " trail-step--tool" : "")
+              }
+              key={i}
+            >
+              {s.kind === "tool" && (
+                <span className="trail-badge">
+                  {TOOL_TITLE[s.tool] ?? s.tool}
+                </span>
+              )}
+              <span className="trail-text">{s.text}</span>
+            </li>
+          ))}
+        </ol>
       )}
+    </div>
+  );
+}
+
+// Один ответ = один пост: шапка с ядром, документный текст, строка действий.
+export function Message({
+  m,
+  editing,
+  editContent,
+  onChange,
+  onSave,
+  onCancel,
+  onCopy,
+  onEdit,
+  onRegenerate,
+  regenId,
+  modelOptions,
+  onRetry,
+  fresh,
+}) {
+  const isUser = m.role === "user";
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 1400);
+    return () => clearTimeout(t);
+  }, [copied]);
+  const html = useMemo(
+    () => (isUser ? "" : markdownToHtml(m.content ?? "")),
+    [isUser, m.content],
+  );
+  if (editing) {
+    return (
+      <div className="edit-wrap">
+        <div className="edit-card">
+          <textarea
+            value={editContent}
+            onChange={(e) => onChange(e.target.value)}
+            rows={4}
+            autoFocus
+            placeholder="Редактируйте сообщение…"
+          />
+          <div className="edit-actions">
+            <button className="edit-cancel" onClick={onCancel}>
+              Отмена
+            </button>
+            <button className="edit-save" onClick={onSave}>
+              Отправить
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  const atts = Array.isArray(m.meta?.attachments) ? m.meta.attachments : null;
+  const failed = Boolean(m.meta?.failed);
+  const copy = () => {
+    haptic();
+    onCopy(m.content);
+    setCopied(true);
+  };
+  if (isUser) {
+    return (
+      <div className={"msg-user" + (fresh ? " enter" : "")}>
+        <div className="msg-user-col">
+          <Attachments items={atts} />
+          <div className="bubble user">{m.content}</div>
+          <div className="msg-user-meta">
+            {failed ? (
+              <span className="msg-fail" title={m.meta?.failReason ?? ""}>
+                Не отправлено
+                {m.meta?.failReason ? " · " + m.meta.failReason : ""}
+              </span>
+            ) : (
+              <span>{timeHM(m.createdAt)}</span>
+            )}
+            <div className="msg-user-actions">
+              {failed ? (
+                <button
+                  className="mini-act mini-act--warn"
+                  onClick={() => {
+                    haptic();
+                    onRetry?.();
+                  }}
+                >
+                  <IconRefresh size={13} /> Повторить
+                </button>
+              ) : (
+                <>
+                  <button
+                    className="mini-act"
+                    title="Скопировать"
+                    aria-label="Скопировать сообщение"
+                    onClick={copy}
+                  >
+                    {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                  </button>
+                  <button
+                    className="mini-act"
+                    title="Редактировать"
+                    aria-label="Редактировать сообщение"
+                    onClick={() => {
+                      haptic();
+                      onEdit(m.id);
+                    }}
+                  >
+                    <IconPencil size={14} />
+                  </button>
+                  {onRegenerate && (
+                    <button
+                      className="mini-act"
+                      title="Сгенерировать ответ заново с этого сообщения"
+                      aria-label="Сгенерировать ответ заново"
+                      onClick={() => {
+                        haptic();
+                        onRegenerate(m.id);
+                      }}
+                    >
+                      <IconRefresh size={14} />
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  const metaBits = [
+    shortModelName(modelOptions, m.meta?.model),
+    m.meta?.reasoningEffort ?? null,
+    timeHM(m.createdAt),
+  ].filter(Boolean);
+  return (
+    <article className={"post" + (fresh ? " post--enter" : "")}>
+      <header className="post-head">
+        <PresenceCore state={fresh ? "done" : "idle"} size={36} />
+        <div className="post-id">
+          <div className="post-name">SAWAP</div>
+          <div className="post-sub">
+            {metaBits.length ? metaBits.join(" · ") : "Ассистент"}
+          </div>
+        </div>
+      </header>
+      <Attachments items={atts} />
+      {m.meta?.thinking ? (
+        <ThinkingBlock thinking={String(m.meta.thinking)} />
+      ) : null}
+      <div
+        className="post-body md"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+      <footer className="post-foot">
+        <button
+          className={"post-act" + (copied ? " done" : "")}
+          onClick={copy}
+        >
+          {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+          {copied ? "Скопировано" : "Копировать"}
+        </button>
+        {onRegenerate && regenId ? (
+          <button
+            className="post-act"
+            onClick={() => {
+              haptic();
+              onRegenerate(regenId);
+            }}
+          >
+            <IconRefresh size={14} />
+            Ещё раз
+          </button>
+        ) : null}
+      </footer>
+    </article>
+  );
+}
+
+// Состояние хода по фактическим данным: подключаюсь, думаю, работаю
+// с инструментом, пишу, задерживается. Никаких выдуманных процентов.
+function stageOf(turn, busy, hasText, lastTool) {
+  if (hasText)
+    return {
+      state: "writing",
+      label: busy ? "Пишу ответ · связь нестабильна" : "Пишу ответ",
+      hint: "",
+    };
+  if (busy)
+    return {
+      state: "delay",
+      label: "Ответ задерживается",
+      hint: "Связь с сервером восстанавливается. Ответ придёт сюда, как только будет готов.",
+    };
+  if (!turn?.turnId)
+    return {
+      state: "connecting",
+      label: "Подключаюсь",
+      hint: "Сообщение уходит на сервер — обычно это мгновение.",
+    };
+  if (lastTool)
+    return {
+      state: "tool",
+      label: lastTool.text || "Работаю с инструментом",
+      hint: "Модель выполняет шаги — их видно ниже.",
+    };
+  if (turn.thinking)
+    return {
+      state: "thinking",
+      label: "Размышляю",
+      hint: "Модель обдумывает запрос. Размышления можно раскрыть.",
+    };
+  return {
+    state: "thinking",
+    label: "Думаю",
+    hint: "Запрос получен — модель готовит ответ.",
+  };
+}
+
+// Живой ход: то же ядро, но в состоянии работы. Текст растёт непрерывно,
+// след шагов сворачивается сам, когда начинается ответ.
+export function TurnStage({ turn, stage, shown, elapsed, busy, onStop }) {
+  const text = turn?.answerText ?? "";
+  const thinking = turn?.thinking ?? "";
+  const stepsLen = useMemo(() => collectSteps(thinking).length, [thinking]);
+  const [open, setOpen] = useState(true);
+  const started = shown > 0;
+  useEffect(() => {
+    if (started) setOpen(false);
+  }, [started]);
+  const html = useMemo(
+    () => markdownToHtml(text.slice(0, shown)),
+    [text, shown],
+  );
+  return (
+    <article className={"post post--live" + (busy ? " is-busy" : "")}>
+      <header className="post-head">
+        <PresenceCore state={stage.state} size={40} />
+        <div className="post-id">
+          <div className="post-name">SAWAP</div>
+          <div className="post-sub post-stage" role="status" aria-live="polite">
+            <span className="stage-label">{stage.label}</span>
+            {elapsed >= 2 && <span className="stage-time">{fmtSec(elapsed)}</span>}
+          </div>
+        </div>
+        {turn?.turnId ? (
+          <button
+            className="stop-pill"
+            onClick={() => {
+              haptic();
+              onStop?.();
+            }}
+          >
+            <span className="stop-square" />
+            Стоп
+          </button>
+        ) : null}
+      </header>
+      <div className="stage-rail" aria-hidden="true">
+        <span />
+      </div>
+      {stepsLen > 0 && (
+        <ThinkingBlock
+          thinking={thinking}
+          open={open}
+          onToggle={() => setOpen((v) => !v)}
+          live
+        />
+      )}
+      {started ? (
+        <div className="post-body md live-md" aria-busy="true">
+          <div dangerouslySetInnerHTML={{ __html: html }} />
+        </div>
+      ) : (
+        <p className="wait-hint">{stage.hint}</p>
+      )}
+      {busy && stage.state !== "delay" && (
+        <p className="post-note">
+          Можно переключиться на другой чат — ход не остановится.
+        </p>
+      )}
+    </article>
+  );
+}
+
+// Остановка хода не должна исчезать бесследно: пользователь видит,
+// что генерация прекращена, и что делать дальше.
+function StoppedPost() {
+  return (
+    <article className="post post--stopped">
+      <header className="post-head">
+        <PresenceCore state="stopped" size={32} />
+        <div className="post-id">
+          <div className="post-name">SAWAP</div>
+          <div className="post-sub">Остановлено</div>
+        </div>
+      </header>
+      <p className="wait-hint">
+        Генерация остановлена. Можно задать уточняющий вопрос или повторить
+        запрос.
+      </p>
+    </article>
+  );
+}
+
+export function ErrorPost({ error, onRetry }) {
+  if (!error) return null;
+  return (
+    <article className="post post--error" role="alert">
+      <header className="post-head">
+        <PresenceCore state="error" size={36} />
+        <div className="post-id">
+          <div className="post-name">SAWAP</div>
+          <div className="post-sub">Ответ не получен</div>
+        </div>
+      </header>
+      <div className="post-body post-error-text">{error}</div>
+      <footer className="post-foot">
+        <button
+          className="post-act post-act--accent"
+          onClick={() => {
+            haptic();
+            onRetry?.();
+          }}
+        >
+          <IconRefresh size={14} />
+          Повторить
+        </button>
+      </footer>
+    </article>
+  );
+}
+
+function Welcome({ onSend }) {
+  return (
+    <div className="welcome">
+      <PresenceCore state="idle" size={92} className="welcome-core" />
+      <h2 className="welcome-title">Чем помочь?</h2>
+      <p className="welcome-sub">
+        Спросите словами, приложите фото или файл — SAWAP разберётся и ответит
+        здесь.
+      </p>
+      <div className="sugg">
+        {SUGGESTIONS.map((s) => (
+          <button
+            key={s}
+            className="sugg-card"
+            onClick={() => {
+              haptic();
+              onSend(s);
+            }}
+          >
+            <span className="sugg-text">{s}</span>
+            <span className="sugg-arrow">›</span>
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -426,6 +820,7 @@ export default function Chat({
   liveTurn,
   onStopTurn,
   serverBusy,
+  stoppedAt,
   modelOptions,
   modelSel,
   onPickModel,
@@ -462,11 +857,32 @@ export default function Chat({
   const [cameraOpen, setCameraOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const taRef = useRef(null);
-  const endRef = useRef(null);
+  const scrollRef = useRef(null);
   const cameraInputRef = useRef(null);
   const fileInputRef = useRef(null);
   const attachWrapRef = useRef(null);
   const modelWrapRef = useRef(null);
+
+  // Лента не выдёргивает пользователя из истории: автопрокрутка работает,
+  // только пока он у нижнего края. Иначе появляется чип «вниз».
+  const pinnedRef = useRef(true);
+  const [showJump, setShowJump] = useState(false);
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const pinned = gap < 96;
+    pinnedRef.current = pinned;
+    setShowJump(!pinned);
+  };
+  const jumpToBottom = () => {
+    haptic();
+    const el = scrollRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    pinnedRef.current = true;
+    setShowJump(false);
+  };
+
   // Клик/тап вне меню плюсика закрывает его. Слушатель на document, потому
   // что fixed-подложка внутри композера не работает: backdrop-filter
   // композера делает его содержащим блоком для position:fixed.
@@ -496,9 +912,37 @@ export default function Chat({
       setSkillsOpen(false);
     }
   }, [menuOpen, userTools]);
+
+  const liveText = liveTurn?.answerText ?? "";
+  const liveThinking = liveTurn?.thinking ?? "";
+  const liveSteps = useMemo(() => collectSteps(liveThinking), [liveThinking]);
+  const liveLastTool = useMemo(
+    () => [...liveSteps].reverse().find((s) => s.kind === "tool") ?? null,
+    [liveSteps],
+  );
+  const stage = useMemo(
+    () =>
+      sending
+        ? stageOf(liveTurn, serverBusy, liveText.length > 0, liveLastTool)
+        : null,
+    [sending, liveTurn, serverBusy, liveText.length, liveLastTool],
+  );
+  const shown = useReveal(liveText, Boolean(sending));
+  const elapsed = useElapsed(liveTurn?.startedAt, Boolean(sending));
+
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages.length, sending, liveTurn?.answerText, liveTurn?.thinking]);
+    if (sending) {
+      pinnedRef.current = true;
+      setShowJump(false);
+    }
+  }, [sending]);
+
+  useLayoutEffect(() => {
+    if (!pinnedRef.current) return;
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages.length, sending, shown, liveThinking.length, error]);
+
   const autosize = () => {
     const ta = taRef.current;
     if (!ta) return;
@@ -521,6 +965,8 @@ export default function Chat({
     setPending([]);
     setMenuOpen(false);
     requestAnimationFrame(autosize);
+    pinnedRef.current = true;
+    setShowJump(false);
     onSend(t, atts.length ? atts : null);
   };
   const addFiles = async (fileList) => {
@@ -570,106 +1016,87 @@ export default function Chat({
     fmtTokens(ctxTokens) +
     " · " +
     (ctxPct > 0 && ctxPct < 1 ? "<1%" : Math.round(ctxPct) + "%");
-  const liveText = liveTurn?.answerText ?? "";
-  const liveThinking = liveTurn?.thinking ?? "";
-  // Живой блок раскрыт только пока идёт размышление; как только пошёл
-  // финальный ответ — автоматически сворачивается (тап раскрывает снова).
-  const [thinkOpen, setThinkOpen] = useState(true);
-  const answerStarted = liveText.length > 0;
+
+  // Свежие сообщения: анимируются только они, история появляется сразу.
+  const seenRef = useRef(null);
+  if (seenRef.current === null) {
+    seenRef.current = new Set(messages.map((m) => String(m.id)));
+  }
+  const isFresh = (id) => !seenRef.current.has(String(id));
   useEffect(() => {
-    if (answerStarted) setThinkOpen(false);
-  }, [answerStarted]);
+    for (const m of messages) seenRef.current.add(String(m.id));
+  }, [messages]);
+  // Для «Ещё раз» у ответа нужен ближайший предшествующий вопрос.
+  const regenFor = useMemo(() => {
+    const map = new Map();
+    let lastUser = null;
+    for (const m of messages) {
+      if (m.role === "user") lastUser = m.id;
+      else map.set(String(m.id), lastUser);
+    }
+    return map;
+  }, [messages]);
+
   return (
     <>
-      <div className="chat-scroll">
-        {sending && !liveText && (
-          <div className="thinking-fx" aria-hidden="true">
-            <span className="fx-blob fx-a" />
-            <span className="fx-blob fx-b" />
-            <span className="fx-blob fx-c" />
-            <span className="fx-blob fx-d" />
-          </div>
-        )}
-        {isEmpty && (
-          <div className="empty">
-            <div className="chips">
-              {SUGGESTIONS.map((s) => (
-                <button
-                  key={s}
-                  className="chip"
-                  onClick={() => {
-                    haptic();
-                    onSend(s);
-                  }}
-                >
-                  {s}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-        {messages.map((m) => (
-          <Message
-            key={m.id}
-            m={m}
-            editing={m.id === editingId}
-            editContent={editContent}
-            onChange={onEditChange}
-            onSave={() => onEditSave(m.id, editContent)}
-            onCancel={onEditCancel}
-            onCopy={onCopy}
-            onEdit={onEditMessage}
-            onRegenerate={onRegenerate}
-            modelOptions={modelOptions}
-          />
-        ))}
-        {sending && (
-          <div className="row bot">
-            <div className="avatar">
-              <AgentIcon agentId="chat" color={ACCENT} size={30} idp="typing" />
-            </div>
-            <div className="bubble-wrap">
-              <ThinkingBlock
-                thinking={liveThinking}
-                open={thinkOpen}
-                onToggle={() => setThinkOpen((v) => !v)}
-              />
-              {liveText ? (
-                <div
-                  className="bubble bot md"
-                  dangerouslySetInnerHTML={{ __html: markdownToHtml(liveText) }}
-                />
-              ) : serverBusy ? (
-                <div className="bubble bot server-busy">
-                  Ответ задерживается. Попробуйте ещё раз немного позже.
-                </div>
-              ) : (
-                <div className="bubble bot typing-bubble">
-                  <TypingDots color={ACCENT} />
-                </div>
-              )}
-              {serverBusy && liveText ? (
-                <div className="server-busy-line">
-                  Ответ задерживается. Попробуйте ещё раз немного позже.
-                </div>
-              ) : null}
-            </div>
-          </div>
-        )}
-        {error && (
-          <div className="row bot">
-            <div className="bubble error">
-              {error}
-              <button className="retry" onClick={onRetry}>
-                Повторить
-              </button>
-            </div>
-          </div>
-        )}
-        <div ref={endRef} />
+      <div
+        className={"aurora aurora--" + (stage?.state ?? "idle")}
+        aria-hidden="true"
+      >
+        <span className="a1" />
+        <span className="a2" />
+      </div>
+      <div
+        className="chat-scroll"
+        ref={scrollRef}
+        onScroll={onScroll}
+        role="log"
+        aria-label="Диалог"
+      >
+        <div className="chat-inner">
+          {isEmpty && <Welcome onSend={onSend} />}
+          {messages.map((m) => (
+            <Message
+              key={m.id}
+              m={m}
+              editing={m.id === editingId}
+              editContent={editContent}
+              onChange={onEditChange}
+              onSave={() => onEditSave(m.id, editContent)}
+              onCancel={onEditCancel}
+              onCopy={onCopy}
+              onEdit={onEditMessage}
+              onRegenerate={onRegenerate}
+              regenId={regenFor.get(String(m.id)) ?? null}
+              modelOptions={modelOptions}
+              onRetry={onRetry}
+              fresh={isFresh(m.id)}
+            />
+          ))}
+          {sending && stage && (
+            <TurnStage
+              turn={liveTurn}
+              stage={stage}
+              shown={shown}
+              elapsed={elapsed}
+              busy={Boolean(serverBusy)}
+              onStop={onStopTurn}
+            />
+          )}
+          {!sending && stoppedAt ? <StoppedPost /> : null}
+          <ErrorPost error={error} onRetry={onRetry} />
+        </div>
       </div>
 
       <div className="composer-stack" style={{ "--accent": ACCENT }}>
+        <button
+          className={"jump-chip" + (showJump ? " show" : "")}
+          onClick={jumpToBottom}
+          aria-label="К последнему сообщению"
+        >
+          <IconArrowDown size={14} />
+          {sending ? "Новый текст" : "Вниз"}
+        </button>
         {ctxInfo && (
           <div className="ctx-row" aria-label="Контекст диалога">
             <span className="ctx-row-bar">
@@ -678,9 +1105,7 @@ export default function Chat({
                 style={{ width: `${ctxPct}%` }}
               />
             </span>
-            <span className="ctx-row-label">
-              Контекст: {ctxLabel}
-            </span>
+            <span className="ctx-row-label">Контекст: {ctxLabel}</span>
           </div>
         )}
         {attachError && <div className="attach-error">{attachError}</div>}
@@ -732,6 +1157,7 @@ export default function Chat({
               onClick={() => setMenuOpen((v) => !v)}
               disabled={sending || attachBusy}
               aria-label="Прикрепить"
+              title={sending ? "Дождитесь ответа" : "Прикрепить"}
             >
               <IconPlusGlyph size={20} />
             </button>
@@ -836,6 +1262,7 @@ export default function Chat({
             value={text}
             rows={1}
             placeholder="Спросить Sawap"
+            aria-label="Сообщение"
             onChange={(e) => {
               setText(e.target.value);
               autosize();
@@ -860,6 +1287,11 @@ export default function Chat({
               }}
               disabled={!liveTurn?.turnId}
               aria-label="Остановить"
+              title={
+                liveTurn?.turnId
+                  ? "Остановить ответ"
+                  : "Дождитесь подключения"
+              }
             >
               <span className="stop-square" />
             </button>
