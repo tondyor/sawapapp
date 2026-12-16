@@ -61,7 +61,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v28";
+export const AGENT_VERSION = "sawap-agent-v29";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -544,8 +544,10 @@ let activeTunnel = null;
 let lastLocaltunnelOutput = "";
 
 // --- снимок состояния телефона для репозитория ---
-// Агент раз в 10 минут отправляет его в settings (PHONE_STATE): я всегда вижу
-// файлы и окружение телефона, не подключаясь к нему по отладке.
+// Агент отправляет его в settings в каждом heartbeat (раз в минуту): я всегда
+// вижу файлы, туннель и логи телефона, не подключаясь к нему по отладке.
+const pmCache = new Map();
+
 function readTextLimited(filePath, maxChars = 6000) {
   try {
     return readFileSync(filePath, "utf8").slice(0, maxChars);
@@ -564,15 +566,20 @@ function tailText(filePath, lines = 80, maxChars = 12000) {
 }
 
 function pmHasPackage(name) {
+  const hit = pmCache.get(name);
+  if (hit && Date.now() - hit.at < 600000) return hit.value;
+  let value = null;
   try {
     const r = spawnSync("pm", ["list", "packages", name], {
       encoding: "utf8",
       timeout: 5000,
     });
-    return String(r.stdout ?? "").includes(`package:${name}`);
+    value = String(r.stdout ?? "").includes(`package:${name}`);
   } catch (_) {
-    return null;
+    value = null;
   }
+  pmCache.set(name, { at: Date.now(), value });
+  return value;
 }
 
 export function collectPhoneState() {
@@ -601,6 +608,8 @@ export function collectPhoneState() {
     lastCloudflaredOutput,
     tunnelBackoffSec: Math.round(tunnelBackoffMs / 1000),
     activeTunnel,
+    localtunnelInstalled: existsSync(LT_CLI),
+    localtunnelPid: ltProc?.pid ?? null,
     lastLocaltunnelOutput,
     files: {
       "run.sh": runSh,
@@ -2934,9 +2943,9 @@ function main() {
   const checkRelease = () => {
     heartbeatCount += 1;
     const payload = { heartbeat: true, tunnel: state.tunnelUrl ? 1 : 0 };
-    if (heartbeatCount === 1 || heartbeatCount % 10 === 0) {
-      payload.state = collectPhoneState();
-    }
+    // Снимок — в каждом heartbeat: туннель может меняться поминутно, а
+    // диагностика не должна ждать десять минут.
+    payload.state = collectPhoneState();
     manageRun("endpoints/phoneRegister", REGISTER_MODULE, payload)
       .then(async (r) => {
         const applied = await maybeApplyRelease(

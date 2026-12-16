@@ -77,6 +77,8 @@ assert.match(src, /startLocaltunnel/, "резервный туннель localtu
 assert.match(src, /localtunnel\/bin\/client/, "путь к клиенту localtunnel");
 assert.match(src, /activeTunnel/, "агент знает, какой туннель сейчас основной");
 assert.match(src, /localtunnel restart:/, "перезапуск резервного туннеля логируется");
+assert.match(src, /localtunnelInstalled/, "снимок показывает, установлен ли резервный клиент");
+assert.match(src, /pmCache/, "проверка пакетов кэшируется");
 
 // Модуль heartbeat (исполняется в изоляте платформы) обязан быть валидным JS.
 const modDir = mkdtempSync(path.join(tmpdir(), "sawap-mod-"));

@@ -58,10 +58,11 @@
 
 ## Состояние телефона без USB-отладки
 
-Агент при старте и раз в 10 минут отправляет снимок в `settings.PHONE_STATE`
-(см. `collectPhoneState()`): версия, pid, старт, режим супервизора, наличие
-Termux:Boot/Termux:API, node/cloudflared, содержимое `run.sh`, boot-скрипта,
-`~/.bashrc`, `~/.bash_profile`, хвосты логов и `agent.crash`.
+Агент в каждом heartbeat (раз в минуту) отправляет снимок в
+`settings.PHONE_STATE` (см. `collectPhoneState()`): версия, pid, старт, режим
+супервизора, активный туннель (cloudflared/localtunnel) и его последний вывод,
+наличие Termux:Boot/Termux:API, node/cloudflared, содержимое `run.sh`,
+boot-скрипта, `~/.bashrc`, `~/.bash_profile`, хвосты логов и `agent.crash`.
 
 ```bash
 npm run phone:state             # сводка
