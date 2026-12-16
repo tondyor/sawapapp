@@ -61,7 +61,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v30";
+export const AGENT_VERSION = "sawap-agent-v31";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -608,7 +608,7 @@ export function collectPhoneState() {
     lastCloudflaredOutput,
     tunnelBackoffSec: Math.round(tunnelBackoffMs / 1000),
     activeTunnel,
-    localtunnelInstalled: Boolean(ltCliPath()),
+    localtunnelInstalled: ltPkgReady(),
     localtunnelPid: ltProc?.pid ?? null,
     lastLocaltunnelOutput,
     files: {
@@ -706,21 +706,45 @@ async function register(url) {
 }
 
 // --- резервный туннель localtunnel ---
-const LT_CLI = `${HOME}/.sawap/node_modules/localtunnel/bin/lt.js`;
-const LT_CLI_LEGACY = `${HOME}/.sawap/node_modules/localtunnel/bin/client`;
+const LT_PKG = `${HOME}/.sawap/node_modules/localtunnel`;
+const LT_SCRIPT = `${HOME}/.sawap/lt.cjs`;
+// CLI localtunnel на Android падает: он тянет openurl, а тот
+// бросает «Unsupported platform: android» ещё при загрузке модуля. Поэтому
+// запускаем библиотеку напрямую — этот путь openurl не использует.
+const LT_WRAPPER = `const localtunnel = require(process.argv[3]);
+(async () => {
+  const tunnel = await localtunnel({ port: Number(process.argv[2]) });
+  process.stdout.write("your url is: " + tunnel.url + "\\n");
+  tunnel.on("close", () => process.exit(0));
+  process.on("SIGTERM", () => process.exit(0));
+})().catch((e) => {
+  console.error("localtunnel: " + String((e && e.message) || e));
+  process.exit(1);
+});
+`;
 
-function ltCliPath() {
-  if (existsSync(LT_CLI)) return LT_CLI;
-  if (existsSync(LT_CLI_LEGACY)) return LT_CLI_LEGACY;
-  return null;
+function ltPkgReady() {
+  return existsSync(`${LT_PKG}/localtunnel.js`);
 }
 
 // Клиент ставится один раз в ~/.sawap и переиспользуется. npm запускается
 // асинхронно: установка не должна блокировать heartbeat и ингест.
 function ensureLocaltunnel() {
   return new Promise((resolve) => {
-    const ready = ltCliPath();
-    if (ready) return resolve(ready);
+    const finish = () => {
+      if (!ltPkgReady()) {
+        log("localtunnel: пакет не найден после npm install");
+        return resolve(null);
+      }
+      try {
+        writeFileSync(LT_SCRIPT, LT_WRAPPER);
+      } catch (e) {
+        log("localtunnel: не удалось записать обёртку:", String(e?.message ?? e).slice(0, 160));
+        return resolve(null);
+      }
+      resolve(LT_SCRIPT);
+    };
+    if (ltPkgReady()) return finish();
     log("localtunnel: установка клиента...");
     const p = spawn(
       "npm",
@@ -732,16 +756,13 @@ function ensureLocaltunnel() {
     p.stderr.on("data", (d) => {
       err = (err + String(d)).slice(-1200);
     });
-    const done = (ok) => {
-      if (!ok) log("localtunnel install error:", err.replace(/\s+/g, " ").slice(0, 300));
-      const cli = ltCliPath();
-      if (!cli) log("localtunnel: клиент не найден после npm install");
-      resolve(cli);
-    };
-    p.on("exit", (code) => done(code === 0));
+    p.on("exit", (code) => {
+      if (code !== 0) log("localtunnel install error:", err.replace(/\s+/g, " ").slice(0, 300));
+      finish();
+    });
     p.on("error", (e) => {
       log("localtunnel install error:", String(e?.message ?? e));
-      done(false);
+      finish();
     });
   });
 }
@@ -768,7 +789,7 @@ async function startLocaltunnel() {
     return;
   }
   if (ltProc) return;
-  const p = spawn(process.execPath, [cli, "--port", String(port())], {
+  const p = spawn(process.execPath, [cli, String(port()), LT_PKG], {
     stdio: ["ignore", "pipe", "pipe"],
   });
   ltProc = p;

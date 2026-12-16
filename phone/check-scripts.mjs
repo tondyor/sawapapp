@@ -74,7 +74,9 @@ assert.match(src, /tunnelBackoffMs = 5000/, "после успешного ту�
 assert.match(src, /PHONE_TUNNEL_OK/, "heartbeat сообщает серверу, жив ли туннель");
 assert.match(src, /tunnel: state\.tunnelUrl \? 1 : 0/, "флаг туннеля в каждом heartbeat");
 assert.match(src, /startLocaltunnel/, "резервный туннель localtunnel в коде");
-assert.match(src, /localtunnel\/bin\/lt\.js/, "путь к клиенту localtunnel");
+assert.match(src, /localtunnel\/localtunnel\.js|localtunnel\.js/, "путь к библиотеке localtunnel");
+assert.doesNotMatch(src, /bin\/lt\.js/, "CLI localtunnel не используется (openurl падает на Android)");
+assert.match(src, /LT_WRAPPER/, "библиотека запускается через обёртку без openurl");
 assert.match(src, /activeTunnel/, "агент знает, какой туннель сейчас основной");
 assert.match(src, /localtunnel restart:/, "перезапуск резервного туннеля логируется");
 assert.match(src, /localtunnelInstalled/, "снимок показывает, установлен ли резервный клиент");
