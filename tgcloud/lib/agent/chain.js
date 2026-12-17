@@ -12,6 +12,7 @@ import {
   buildMeta,
   getHistory,
   getConversationById,
+  saveTurnTrace,
 } from "../chat.js";
 import { sendFinal } from "../chatDraft.js";
 import { resolveSelection } from "../nvidia.js";
@@ -202,6 +203,9 @@ export async function advanceTurn({ turnId, tgId, nonce, kind, result, error }) 
     usage: result?.usage ?? null,
     reasoningEffort: turn.llmCtx?.effort ?? null,
     thinking,
+    // Вопросы, которые модель задала в этом ходу (если были): их увидит
+    // пользователь в ленте вместе с ответом и размышлениями.
+    ask: turn.llmCtx?.askUser ?? null,
     ...(error ? { error } : {}),
   });
   const message = await finishTurn(conv, acc.trim(), meta);
@@ -220,10 +224,14 @@ export async function advanceTurn({ turnId, tgId, nonce, kind, result, error }) 
   return { done: true, messageId: message.id };
 }
 
-// Ошибка хода: сообщение-заглушку в чат НЕ пишем (история остаётся чистой),
-// ход закрывается честной ошибкой — её показывает Mini App.
+// Ошибка хода: сообщение-заглушку в чат НЕ пишем, но трассу (размышления,
+// вопросы модели, частичный текст) сохраняем — иначе пользователь теряет
+// всё, что ход успел сделать. Пустую трассу не создаём.
 async function finalizeError(ctx, startedAt, errMsg) {
-  const { turn } = ctx;
+  const { turn, conv } = ctx;
+  try {
+    await saveTurnTrace(conv, turn, { status: "error", error: errMsg });
+  } catch (_) {}
   await touch(turn.turnId, {
     status: "error",
     error: errMsg,

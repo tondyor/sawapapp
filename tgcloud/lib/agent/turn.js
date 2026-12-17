@@ -15,6 +15,7 @@ import {
   finishTurn,
   buildMeta,
   describeCompaction,
+  saveTurnTrace,
 } from "../chat.js";
 import { sendThinkingDraft, sendFinal } from "../chatDraft.js";
 import {
@@ -196,8 +197,14 @@ export async function startTurn({
 
 // Один короткий шаг хода. Выполняется сервером по вызову sweeper'а:
 // клиент не является обязательным условием продвижения.
+// Закрытие хода с ошибкой: трасса (размышления, вопросы, частичный текст)
+// сохраняется в ленту, если есть что показать; иначе ход исчезает тихо.
 async function closeError(turn, reason) {
   await touch(turn.turnId, { status: "error", error: reason, llmPending: null });
+  try {
+    const conv = await getConversationById(turn.conversationId, turn.tgId);
+    await saveTurnTrace(conv, turn, { status: "error", error: reason });
+  } catch (_) {}
 }
 
 // Размышления хода для клиента: заметка о компактизации — первой строкой,
@@ -312,6 +319,21 @@ async function stepTurn(turn) {
         llmPending: null,
         llmCtx: { ...ctx, askUser: nextAsk },
       });
+      // Трасса с вопросами сохраняется в ленту: пользователь увидит, что
+      // модель спрашивала, даже после остановки хода по таймауту.
+      try {
+        const convT = await getConversationById(turn.conversationId, tgId);
+        await saveTurnTrace(
+          convT,
+          { ...turn, llmCtx: { ...ctx, askUser: nextAsk } },
+          {
+            status: "expired",
+            error: expired
+              ? "Время ожидания ответа на вопросы вышло."
+              : "Сервер был недоступен — ожидание ответа прервано.",
+          },
+        );
+      } catch (_) {}
       return { ...base, askUser: nextAsk, status: "stopped" };
     }
     return { ...base, status: turn.status, waiting: true };
@@ -505,6 +527,14 @@ export async function answerQuestion({ turnId, tgId, answers }) {
       llmPending: null,
       llmCtx: { ...ctx, askUser: nextAsk },
     });
+    try {
+      const convA = await getConversationById(turn.conversationId, tgId);
+      await saveTurnTrace(
+        convA,
+        { ...turn, llmCtx: { ...ctx, askUser: nextAsk } },
+        { status: "expired" },
+      );
+    } catch (_) {}
     return { ok: false, status: "stopped", stale: true };
   }
   const clean = normalizeAskAnswers(ask.questions, answers);
@@ -519,11 +549,20 @@ export async function answerQuestion({ turnId, tgId, answers }) {
     throw e;
   }
   if (r && r.ok === false) {
+    const nextAsk = { ...ask, state: "expired" };
     await touch(tid, {
       status: "stopped",
       llmPending: null,
-      llmCtx: { ...ctx, askUser: { ...ask, state: "expired" } },
+      llmCtx: { ...ctx, askUser: nextAsk },
     });
+    try {
+      const convA = await getConversationById(turn.conversationId, tgId);
+      await saveTurnTrace(
+        convA,
+        { ...turn, llmCtx: { ...ctx, askUser: nextAsk } },
+        { status: "expired", error: "Ответ не был доставлен." },
+      );
+    } catch (_) {}
     return { ok: false, status: "stopped", stale: true };
   }
   return { ok: true, status: "answered" };
@@ -554,8 +593,12 @@ export async function stopTurn({ turnId, tgId }) {
           partial,
           buildMeta({
             started: turn.llmCtx?.startedAt ?? Date.now(),
-            thinking: String(turn.llmCtx?.thinking ?? ""),
+            model: turn.llmCtx?.model ?? null,
+            reasoningEffort: turn.llmCtx?.effort ?? null,
+            thinking: turnThinking(turn.llmCtx ?? {}),
             error: "stopped by user",
+            ask: turn.llmCtx?.askUser ?? null,
+            trace: "stopped",
           }),
         );
         await touch(tid, {
@@ -569,6 +612,10 @@ export async function stopTurn({ turnId, tgId }) {
       } catch (_) {}
     }
   }
+  try {
+    const conv = await getConversationById(turn.conversationId, tgId);
+    await saveTurnTrace(conv, turn, { status: "stopped" });
+  } catch (_) {}
   await touch(tid, { status: "stopped", llmPending: null });
   await sendCancel(tid);
   return { status: "stopped", saved: false };

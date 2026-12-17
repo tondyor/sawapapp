@@ -2149,3 +2149,86 @@ button {
 .chat-opening-dot:nth-child(3) {
   animation-delay: 0.3s;
 }
+
+/* Трасса хода: вопросы модели в ленте (read-only) */
+.ask-trace {
+  margin: 10px 0;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.04);
+}
+.ask-trace-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.ask-trace-title {
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.ask-trace-chip {
+  font-size: 11px;
+  line-height: 1;
+  padding: 5px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.ask-trace-chip--ok {
+  color: #7dffb0;
+  border-color: rgba(125, 255, 176, 0.4);
+}
+.ask-trace-chip--warn {
+  color: #ffd58a;
+  border-color: rgba(255, 213, 138, 0.4);
+}
+.ask-trace-chip--bad {
+  color: #ffafaf;
+  border-color: rgba(255, 175, 175, 0.4);
+}
+.ask-trace-item + .ask-trace-item {
+  margin-top: 12px;
+}
+.ask-trace-q {
+  display: flex;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text);
+}
+.ask-trace-num {
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+.ask-trace-opts {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0 0 0 23px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ask-trace-opts li {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.ask-trace-opts li.on {
+  color: var(--text);
+}
+.ask-trace-opts li.on::before {
+  content: "✓ ";
+  color: #7dffb0;
+}
+.trace-note {
+  margin: 8px 0 2px;
+  font-size: 12.5px;
+  font-style: italic;
+  color: var(--muted);
+}

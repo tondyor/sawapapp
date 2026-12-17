@@ -387,6 +387,8 @@ function attachmentSummary(a, i) {
 
 // Ответы на карточку ask_user, пришедшие вместе с обычным сообщением после
 // остановки хода: модель видит вопрос и выбранный ответ прямо в истории.
+// Применяется ТОЛЬКО к user-сообщениям: assistant-сообщение с meta.ask —
+// визуальная трасса вопросов для карточки, в историю для модели не уходит.
 function askContextBlock(ask) {
   const qs = Array.isArray(ask?.questions) ? ask.questions : [];
   const ans = Array.isArray(ask?.answers) ? ask.answers : [];
@@ -408,13 +410,19 @@ export function buildLlmMessages(history, { checkpoint = null, attachments = nul
     });
   for (const m of history) {
     if (m.role !== "user" && m.role !== "assistant") continue;
+    // Трасса оборвавшегося хода — визуальный след для Mini App, модель её
+    // не видит (контекст вопросов у неё уже есть в user-сообщении с ответами).
+    if (m.meta?.trace) continue;
     const list = Array.isArray(m.meta?.attachments) ? m.meta.attachments : null;
     const marker = list?.length
       ? `\n\n[Вложения сообщения #${m.id}: ${list.map(attachmentSummary).join(", ")}]`
       : "";
     out.push({
       role: m.role,
-      content: String(m.content ?? "") + marker + askContextBlock(m.meta?.ask),
+      content:
+        String(m.content ?? "") +
+        marker +
+        (m.role === "user" ? askContextBlock(m.meta?.ask) : ""),
     });
   }
   // Вложения текущего вопроса идут последнему user-сообщению: картинки —
@@ -527,6 +535,52 @@ export async function finishTurn(conv, replyText, meta = null) {
   return appendMessage(conv, "assistant", replyText, meta);
 }
 
+// Трасса оборвавшегося хода: размышления, вопросы и частичный текст
+// сохраняются сообщением в ленте, даже если ответа не было. Ровно один раз
+// на ход (идемпотентно через answerMessageId, свежее чтение хода).
+// Пишется только если есть что показать: размышления, вопросы или частичный
+// текст — пустышки ленту не засоряют.
+export async function saveTurnTrace(conv, turn, { status = "error", error = null } = {}) {
+  if (!conv) return null;
+  const fresh = await db
+    .select({ answerMessageId: turns.answerMessageId })
+    .from(turns)
+    .where(eq(turns.turnId, turn.turnId))
+    .get();
+  if (fresh?.answerMessageId) return null;
+  const ctx = turn.llmCtx ?? {};
+  const note = String(ctx.compaction ?? "");
+  const raw = String(ctx.thinking ?? "");
+  const thinking = note && raw ? `${note}\n${raw}` : note || raw;
+  const partial = String(turn.answerText ?? "").trim();
+  const ask = ctx.askUser;
+  const hasAsk = Boolean(ask && Array.isArray(ask.questions) && ask.questions.length);
+  if (!thinking && !hasAsk && !partial) return null;
+  const errText =
+    error != null
+      ? String(error)
+      : status === "expired"
+        ? "Время ожидания ответа на вопросы вышло."
+        : status === "stopped"
+          ? "Ход остановлен."
+          : "Ответ не получен.";
+  const meta = buildMeta({
+    started: ctx.startedAt ?? Date.now(),
+    model: ctx.model ?? null,
+    reasoningEffort: ctx.effort ?? null,
+    thinking,
+    error: errText,
+    ask: hasAsk ? ask : null,
+    trace: status,
+  });
+  const msg = await appendMessage(conv, "assistant", partial, meta);
+  await db
+    .update(turns)
+    .set({ answerMessageId: msg.id, updatedAt: new Date() })
+    .where(eq(turns.turnId, turn.turnId));
+  return msg;
+}
+
 // Активная карточка ask_user последнего хода диалога: клиент показывает её
 // после остановки хода, пока пользователь не ответил и не написал новое
 // сообщение. answered или более новое user-сообщение гасят карточку.
@@ -586,6 +640,23 @@ function capThinking(text) {
   return s.slice(0, half) + "\n…\n" + s.slice(-half);
 }
 
+// Компактный срез ask_user для meta сообщения: вопросы, состояние и
+// ответы (если уже даны). Без вопросов — null, поле не пишется.
+export function buildAskMeta(ask) {
+  const qs = Array.isArray(ask?.questions) ? ask.questions : [];
+  if (!qs.length) return null;
+  const answers = Array.isArray(ask.answers) && ask.answers.length
+    ? ask.answers
+    : null;
+  return {
+    state: ask.state ?? null,
+    askedAt: ask.askedAt ?? null,
+    ...(ask.answeredAt ? { answeredAt: ask.answeredAt } : {}),
+    questions: qs,
+    ...(answers ? { answers } : {}),
+  };
+}
+
 export function buildMeta({
   started,
   model,
@@ -593,7 +664,10 @@ export function buildMeta({
   reasoningEffort,
   thinking = null,
   error = null,
+  ask = null,
+  trace = null,
 }) {
+  const askMeta = buildAskMeta(ask);
   return {
     model: model ?? null,
     // Уровень рассуждений хода — для подписи модели под ответом в Mini App.
@@ -608,6 +682,10 @@ export function buildMeta({
         }
       : null,
     error: error ? String(error).slice(0, 400) : null,
+    ...(askMeta ? { ask: askMeta } : {}),
+    // Трасса оборвавшегося хода: статус, чтобы клиент мог честно подписать
+    // остановку/ошибку/истёкшее ожидание в ленте.
+    ...(trace ? { trace: String(trace).slice(0, 40) } : {}),
   };
 }
 

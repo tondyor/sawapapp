@@ -632,6 +632,8 @@ export function Message({
       </div>
     );
   }
+  const hasAsk = Boolean(m.meta?.ask?.questions?.length);
+  const hasContent = html.replace(/<[^>]*>/g, " ").trim().length > 0;
   const metaBits = [
     shortModelName(modelOptions, m.meta?.model),
     m.meta?.reasoningEffort ?? null,
@@ -652,18 +654,27 @@ export function Message({
       {m.meta?.thinking ? (
         <ThinkingBlock thinking={String(m.meta.thinking)} />
       ) : null}
-      <div
-        className="post-body md"
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
+      {hasAsk ? (
+        <AskTrace ask={m.meta.ask} trace={m.meta?.trace ?? null} />
+      ) : null}
+      {hasContent ? (
+        <div
+          className="post-body md"
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      ) : m.meta?.trace && !hasAsk ? (
+        <div className="trace-note">{m.meta?.error || "Ход не завершён."}</div>
+      ) : null}
       <footer className="post-foot">
-        <button
-          className={"post-act" + (copied ? " done" : "")}
-          onClick={copy}
-        >
-          {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-          {copied ? "Скопировано" : "Копировать"}
-        </button>
+        {hasContent && (
+          <button
+            className={"post-act" + (copied ? " done" : "")}
+            onClick={copy}
+          >
+            {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+            {copied ? "Скопировано" : "Копировать"}
+          </button>
+        )}
         {onRegenerate && regenId ? (
           <button
             className="post-act"
@@ -1038,6 +1049,67 @@ export function AskCard({ ask, mode, busy, onSubmit }) {
         </button>
       </div>
     </section>
+  );
+}
+
+// Read-only блок вопросов в ленте: фиксирует, что модель спросила, даже
+// если ход оборвался (остановка/таймаут/ошибка). Появляется в финальном
+// ответе или в трассе хода. Отвечается через обычную карточку вопросов
+// (live) или новым сообщением (idle) — сам по себе неактивен.
+export function AskTrace({ ask, trace }) {
+  const questions = Array.isArray(ask?.questions) ? ask.questions : [];
+  if (!questions.length) return null;
+  const answers = Array.isArray(ask?.answers) ? ask.answers : [];
+  const state = trace ?? ask?.state ?? null;
+  const chip =
+    state === "answered" || (!trace && ask?.answers?.length)
+      ? "Ответ получен"
+      : state === "expired"
+        ? "Время вышло"
+        : state === "stopped"
+          ? "Остановлено"
+          : "Ответ не получен";
+  const chipCls =
+    state === "answered" || (!trace && ask?.answers?.length)
+      ? "ask-trace-chip ask-trace-chip--ok"
+      : state === "stopped"
+        ? "ask-trace-chip ask-trace-chip--warn"
+        : "ask-trace-chip ask-trace-chip--bad";
+  return (
+    <div className="ask-trace">
+      <div className="ask-trace-head">
+        <span className="ask-trace-title">Вопросы SAWAP</span>
+        <span className={chipCls}>{chip}</span>
+      </div>
+      {questions.map((q, i) => {
+        const a = answers[i] ?? null;
+        const chosen = a?.selected ?? null;
+        const own = String(a?.custom ?? "").trim();
+        const opts = Array.isArray(q?.options) ? q.options : [];
+        return (
+          <div key={i} className="ask-trace-item">
+            <div className="ask-trace-q">
+              <span className="ask-trace-num">{i + 1}</span>
+              <span>{q?.question}</span>
+            </div>
+            {opts.length || own ? (
+              <ul className="ask-trace-opts">
+                {opts.map((o, j) => {
+                  const label = String(o?.label ?? o);
+                  const on = chosen != null && String(chosen) === label;
+                  return (
+                    <li key={j} className={on ? "on" : ""}>
+                      {label}
+                    </li>
+                  );
+                })}
+                {own ? <li className="on custom">Свой ответ: {own}</li> : null}
+              </ul>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
