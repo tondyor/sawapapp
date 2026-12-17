@@ -63,6 +63,9 @@ export default function App() {
   // после остановки хода остаётся активной, пока на неё не ответят.
   const [askCard, setAskCard] = useState(null);
   const [askBusy, setAskBusy] = useState(false);
+  // Чат открывается оптимистично: каркас показывается сразу, история
+  // подгружается следом. opening — пока данные чата в пути.
+  const [opening, setOpening] = useState(false);
   // Начальная заставка: играет при каждом открытии приложения, тап — пропуск.
   const [introGone, setIntroGone] = useState(false);
   // Модель и уровень рассуждений (значок «S»): список с сервера + выбор
@@ -83,6 +86,9 @@ export default function App() {
   const [me, setMe] = useState(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const lastSent = useRef(null);
+  // Монотонный номер последнего запроса открытия чата — защита от гонки
+  // быстрых кликов по разным чатам.
+  const openRequestRef = useRef(0);
   const turnMapRef = useRef({});
   const convIdRef = useRef(null);
   // Неудачные подряд вызовы sweepTurns: 5 подряд — интерфейс честно говорит,
@@ -291,6 +297,7 @@ export default function App() {
   const handleSend = useCallback(
     async (text, attachments = null, ask = null) => {
       const key = String(conversationId ?? "new");
+      if (opening) return; // история ещё грузится — ответ не должен её затереть
       if (turnMapRef.current[key]) return; // этот чат уже считает
       lastSent.current = { kind: "send", text, attachments, conversationId, ask };
       // Повторная отправка после сбоя: прежняя «не отправлено» уходит,
@@ -378,7 +385,7 @@ export default function App() {
         );
       }
     },
-    [conversationId, updateTurnMap, modelSel],
+    [conversationId, updateTurnMap, modelSel, opening],
   );
 
   const handleStopTurn = useCallback(async () => {
@@ -419,6 +426,8 @@ export default function App() {
 
   const handleNewChat = useCallback(() => {
     haptic();
+    openRequestRef.current += 1; // отменить «загрузку» открывающегося чата
+    setOpening(false);
     setMessages([]);
     setError(null);
     setStoppedAt(null);
@@ -438,13 +447,31 @@ export default function App() {
     setDrawerOpen(false);
     setError(null);
     setStoppedAt(null);
+    setAskCard(null);
+    const req = ++openRequestRef.current;
+    // Открываем чат сразу: каркас с индикатором загрузки, лента догружается
+    // следом. Раньше весь экран ждал fetchHistory без единого признака
+    // прогресса, а при ошибке — молча оставался на прежнем экране.
+    setConversationId(id);
+    setMessages([]);
+    setCtxInfo(null);
+    setOpening(true);
     try {
       const hist = await fetchHistory(id);
+      if (openRequestRef.current !== req) return; // открыли другой чат
       setConversationId(hist.conversationId ?? id);
       setMessages(hist.messages ?? []);
       setCtxInfo(hist.context ?? null);
       setAskCard(hist.ask ?? null);
-    } catch (_) {}
+    } catch (e) {
+      if (openRequestRef.current !== req) return;
+      // История не загрузилась — честно говорим об этом в открытом чате,
+      // кнопка «Повторить» в ленте переоткроет диалог.
+      setMessages([]);
+      setError(errorText(e));
+    } finally {
+      if (openRequestRef.current === req) setOpening(false);
+    }
   }, []);
 
   const handleDeleteConversation = useCallback(
@@ -470,6 +497,8 @@ export default function App() {
         return next;
       });
       if (conversationId === id) {
+        openRequestRef.current += 1; // отменить «загрузку» удалённого чата
+        setOpening(false);
         setConversationId(null);
         setMessages([]);
         setError(null);
@@ -602,10 +631,12 @@ export default function App() {
     }
     if (last?.text) {
       handleSend(last.text, last.attachments ?? null, last.ask ?? null);
-    } else {
-      setError(null);
+      return;
     }
-  }, [handleSend, handleRegenerate, conversationId]);
+    // Не было отправки (ошибка загрузки истории) — переоткрываем чат.
+    if (conversationId) handleOpenConversation(conversationId);
+    else setError(null);
+  }, [handleSend, handleRegenerate, handleOpenConversation, conversationId]);
 
   // Выбор из шторки значка «S»: приводится к набору модели и запоминается.
   const handlePickModel = useCallback(
@@ -695,6 +726,7 @@ export default function App() {
           <Chat
             conversationId={conversationId}
             messages={messages}
+            opening={opening}
             sending={Boolean(openTurn)}
             error={error}
             onSend={handleSend}
