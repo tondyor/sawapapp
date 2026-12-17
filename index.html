@@ -6,10 +6,9 @@
     <title>SAWAP</title>
     <meta name="theme-color" content="#070a12" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <!-- Первый кадр заставки: качаем сразу, параллельно с JS-бандлом, а не
-         после монтирования React — иначе старт анимации уйдет в пустой
-         слой. Остальные 59 кадров предзагружает Intro.jsx после старта. -->
-    <link rel="preload" as="image" href="/intro/frame_0001.webp" fetchpriority="high" />
+    <!-- Заставка: видео совы грузим параллельно с JS-бандлом (Intro.jsx
+         забирает его тем же fetch), чтобы анимация стартовала сразу. -->
+    <link rel="preload" as="fetch" href="/intro/owl.mp4" crossorigin="anonymous" />
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />

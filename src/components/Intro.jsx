@@ -4,94 +4,119 @@ import React, {
   useState,
   useCallback,
   useLayoutEffect,
+  useMemo,
 } from "react";
 import "../intro.css";
-// Таймлайн заставки (отсчет от готовности первого кадра, img.decode):
-//  0..FADE_IN         фон проявляется из темноты;
+// Таймлайн заставки (отсчёт от реального начала воспроизведения совы):
+//  0..FADE_IN         слой совы проявляется из темноты;
 //  0..DIVE            подсказка «нажми, чтобы пропустить» видна целиком;
-//  DIVE (1.95 с)      подсказка исчезает мгновенно, без угасания;
-//  END (2.0 с)        весь интерфейс приложения появляется: снимается черная
-//                     подложка, заставка перестает ловить нажатия;
-//  OWL_FADE_START     анимация, оставшаяся поверх интерфейса, начинает плавно
-//                     растворяться (2.3 с) и полностью исчезает через
-//                     OWL_FADE мс (3.5 с), после чего заставка снимается.
-// Сама анимация — 60 WebP-кадров (public/intro), снятые из видео 30 fps с
-// удалением каждого третьего кадра: кадр в момент t = floor(t / 1000 * 20),
-// играет 0..3 с, дальше держится последний.
+//  DIVE (1.95 с)      подсказка исчезает мгновенно, без угасания; заставка
+//                     перестаёт ловить нажатия;
+//  END (2.0 с)        чёрная подложка снимается — виден интерфейс приложения;
+//  OWL_FADE_START     сова начинает плавно растворяться (2.3 с, длится 1.2 с);
+//  TAIL_END (3.5 с)   сова растворена, заставка снимается полностью.
+// Сама анимация — 3.0 с (60 кадров 20 fps): видео /intro/owl.mp4 (H.264,
+// аппаратный декод, один файл) либо резервная анимированная WebP
+// /intro/owl.webp (играет без media-автовоспроизведения; последний кадр
+// продублирован до 3.5 с). Оба файла собраны из кадров 1440×2552.
 const T = {
   END: 2e3,
-  // Подсказка «нажми, чтобы пропустить» исчезает мгновенно (без угасания)
-  // на 1.95 с — за 50 мс до появления интерфейса. С этого же момента
-  // заставка перестает ловить нажатия (класс .intro-si--dive).
   DIVE: 1.95e3,
   SKIP: 180,
   FADE_IN: 450,
   OWL_FADE_START: 2.3e3,
   OWL_FADE: 1.2e3,
 };
-// Анимация заставки: 60 WebP-кадров (public/intro/frame_0001..0060) — каждый
-// третий кадр исходного видео 30 fps удалён для веса, поэтому кадр для момента
-// t: floor(t/1000*20) (20 fps, те же 3 с), последний держится после конца.
-const INTRO_FRAMES = 60;
-const INTRO_FPS = 20;
-const frameSrc = (n) =>
-  `/intro/frame_${String(n).padStart(4, "0")}.webp`;
+const OWL_DURATION = 3; // сек
+const TAIL_END = T.OWL_FADE_START + T.OWL_FADE; // 3.5 с
+const OWL_MP4 = "/intro/owl.mp4";
+const OWL_ANIM = "/intro/owl.webp";
+// Страховки «без зависаний»: если видео не готово за это время — уходим на
+// резервную анимированную WebP; если и она не загрузилась за отведённое
+// время — повторяем (не более 2 раз) и затем честно снимаем заставку.
+const VIDEO_TIMEOUT = 7000;
+const FALLBACK_TIMEOUT = 5000;
+const FALLBACK_RETRIES = 2;
+
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const smooth = (x) => {
   const u = clamp01(x);
   return u * u * (3 - 2 * u);
 };
-function bezier(p1x, p1y, p2x, p2y) {
-  const cx = 3 * p1x;
-  const bx = 3 * (p2x - p1x) - cx;
-  const ax = 1 - cx - bx;
-  const cy = 3 * p1y;
-  const by = 3 * (p2y - p1y) - cy;
-  const ay = 1 - cy - by;
-  const sx = (t) => ((ax * t + bx) * t + cx) * t;
-  const sy = (t) => ((ay * t + by) * t + cy) * t;
-  const dx = (t) => (3 * ax * t + 2 * bx) * t + cx;
-  return (x) => {
-    const u = clamp01(x);
-    let t = u;
-    for (let i = 0; i < 8; i++) {
-      const e = sx(t) - u;
-      if (Math.abs(e) < 1e-4) break;
-      const d = dx(t);
-      if (Math.abs(d) < 1e-6) break;
-      t -= e / d;
+
+// Ждём медиа-событие (или ошибку/отмену): таймлайн стартует только когда
+// данные действительно готовы, а не по таймеру «на удачу».
+function waitForEvent(target, type, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
     }
-    return sy(t);
-  };
+    const cleanup = () => {
+      target.removeEventListener(type, onOk);
+      if (type !== "error") target.removeEventListener("error", onError);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const onOk = (e) => {
+      cleanup();
+      resolve(e);
+    };
+    const onError = () => {
+      cleanup();
+      reject(new Error("media error"));
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    target.addEventListener(type, onOk);
+    if (type !== "error") target.addEventListener("error", onError);
+    signal?.addEventListener("abort", onAbort);
+  });
 }
-const EASE = bezier(0.25, 0.1, 0.25, 1);
+
 export default function Intro({ onGone, onExit }) {
-  const params = React.useMemo(
+  const params = useMemo(
     () => new URLSearchParams(window.location.search),
     [],
   );
-  const frozen = (() => {
+  const frozen = useMemo(() => {
     const raw = params.get("introAt");
     if (raw == null || raw === "" || Number.isNaN(+raw)) return null;
     return Math.max(0, +raw);
-  })();
+  }, [params]);
+
   const [phase, setPhase] = useState(() =>
     frozen != null && frozen >= T.DIVE ? "dive" : "idle",
   );
-  // Битмап фона готов (img.decode()): таймлайн стартует только после него,
-  // иначе проявление уйдет в пустой слой и сова «вспыхнет» по приходе файла.
-  const [bgReady, setBgReady] = useState(false);
+  const phaseRef = useRef(phase);
+  // Резервная анимированная WebP: включается, только если видео не смогло
+  // загрузиться или автовоспроизведение запрещено.
+  const [fallbackSrc, setFallbackSrc] = useState(null);
+
+  const rootRef = useRef(null);
+  const layerRef = useRef(null);
+  const hintRef = useRef(null);
+  const videoRef = useRef(null);
+  const imgRef = useRef(null);
+  const elsRef = useRef(null);
+
   const goneRef = useRef(false);
   const exitFiredRef = useRef(false);
+  const modeRef = useRef("video"); // "video" | "fallback"
+  const startedRef = useRef(false);
+  const diveRef = useRef(phase === "dive");
+  const endedAtRef = useRef(null);
+  const fallbackT0Ref = useRef(0);
+  const hiddenAtRef = useRef(null);
+  const fallbackAttemptsRef = useRef(0);
+  const fallbackArmedRef = useRef(false);
+  const fallbackKickRef = useRef(null);
+  const stallRef = useRef({ t: -1, at: 0 });
+  const rafRef = useRef(null);
   const skipTimer = useRef(null);
-  const t0Ref = useRef(0);
-  const skipAtRef = useRef(null);
-  const rootRef = useRef(null);
-  const bgImgRef = useRef(null);
-  const elsRef = useRef(null);
-  const frameIdxRef = useRef(-1);
-  // Конец всей жизни заставки: растворение совы завершено.
-  const tailEnd = T.OWL_FADE_START + T.OWL_FADE;
+  const videoUrlRef = useRef(null);
+
   const finish = useCallback(() => {
     if (goneRef.current) return;
     goneRef.current = true;
@@ -101,154 +126,453 @@ export default function Intro({ onGone, onExit }) {
   useEffect(() => {
     finishRef.current = finish;
   }, [finish]);
+
   const fireExit = useCallback(() => {
     if (exitFiredRef.current) return;
     exitFiredRef.current = true;
     if (onExit) onExit();
   }, [onExit]);
-  // Ждем decode() первого кадра анимации, чтобы таймлайн стартовал по
-  // готовому битмапу; остальные 89 кадров догружаются в фоне и подхватываются
-  // по мере готовности (если кадр не успел — держится предыдущий).
-  // Страховка 1.2 с: даже если файл не пришел, приложение не блокируем.
-  // В застывшем режиме кадра (?introAt=) ожидание не нужно.
-  useEffect(() => {
-    if (frozen != null) {
-      setBgReady(true);
-      return void 0;
-    }
-    let cancelled = false;
-    let started = false;
-    const go = () => {
-      if (!cancelled && !started) {
-        started = true;
-        setBgReady(true);
+
+  // Единая отрисовка оверлеев по времени таймлайна.
+  const applyFrame = useCallback(
+    (tMs) => {
+      const els = elsRef.current;
+      if (!els) return;
+      const layerO =
+        tMs <= T.FADE_IN
+          ? smooth(clamp01(tMs / T.FADE_IN))
+          : tMs >= T.OWL_FADE_START
+            ? 1 - smooth(clamp01((tMs - T.OWL_FADE_START) / T.OWL_FADE))
+            : 1;
+      els.layer.style.opacity = String(layerO);
+      const pastDive = tMs >= T.DIVE;
+      els.hint.style.opacity = pastDive ? "0" : "1";
+      if (tMs >= T.END) {
+        els.root.style.background = "transparent";
+        els.root.style.pointerEvents = "none";
       }
-    };
-    const fallback = setTimeout(go, 1200);
-    const frames = [];
-    for (let n = 1; n <= INTRO_FRAMES; n++) {
-      const im = new Image();
-      im.src = frameSrc(n);
-      frames.push(im);
-    }
-    const first = frames[0];
-    if (first && typeof first.decode === "function") {
-      first.decode().then(go, go);
-    } else {
-      go();
-    }
-    return () => {
-      cancelled = true;
-      clearTimeout(fallback);
-    };
-  }, [frozen]);
-  useEffect(() => {
-    if (frozen != null || !bgReady) return void 0;
-    // Снимаем заставку после растворения совы (+ кадр запаса на последний rAF).
-    const t = setTimeout(() => finishRef.current(), tailEnd + 60);
-    return () => clearTimeout(t);
-  }, [frozen, bgReady, tailEnd]);
-  useEffect(() => {
-    if (frozen != null || !bgReady) return void 0;
-    const t = setTimeout(() => {
-      if (skipAtRef.current != null) return;
-      setPhase("dive");
-      fireExit();
-    }, T.DIVE);
-    return () => clearTimeout(t);
-  }, [frozen, bgReady, fireExit]);
-  useEffect(
-    () => () => {
-      if (skipTimer.current) clearTimeout(skipTimer.current);
+      if (pastDive) {
+        els.root.style.pointerEvents = "none";
+        if (!diveRef.current) {
+          diveRef.current = true;
+          phaseRef.current = "dive";
+          setPhase("dive");
+          fireExit();
+        }
+      }
     },
-    [],
+    [fireExit],
   );
-  const applyFrame = useCallback((tMs) => {
-    const els = elsRef.current;
-    if (!els) return;
-    // Кадр анимации по времени: 30 fps, после конца держится последний.
-    // Если кадр ещё не догрузился, <img> оставляет предыдущий.
-    const frameIdx = Math.min(
-      INTRO_FRAMES - 1,
-      Math.max(0, Math.floor((tMs / 1000) * INTRO_FPS)),
-    );
-    if (frameIdx !== frameIdxRef.current) {
-      frameIdxRef.current = frameIdx;
-      els.bg.src = frameSrc(frameIdx + 1);
+
+  // Видео: позиция воспроизведения (оно само останавливается на паузе/
+  // буферизации/скрытии) + хвост растворения после конца ролика.
+  // Фолбэк: настенные часы от старта анимированной WebP.
+  const currentT = useCallback(() => {
+    if (modeRef.current === "video") {
+      const v = videoRef.current;
+      const vt = v
+        ? Math.min(Math.max(v.currentTime || 0, 0), OWL_DURATION) * 1000
+        : 0;
+      return (
+        vt +
+        (endedAtRef.current != null
+          ? performance.now() - endedAtRef.current
+          : 0)
+      );
     }
-    const skipAt = skipAtRef.current;
-    if (skipAt != null) {
-      els.root.style.opacity = String(1 - clamp01((tMs - skipAt) / T.SKIP));
-      return;
+    if (modeRef.current === "fallback") {
+      return performance.now() - fallbackT0Ref.current;
     }
-    // После END интерфейс уже показан: черная подложка снята, нажатия
-    // проходят сквозь заставку, а поверх видна только сова.
-    if (tMs >= T.END) {
-      els.root.style.background = "transparent";
-      els.root.style.pointerEvents = "none";
-    }
-    // Слой анимации: проявляется из темноты за FADE_IN мс, держится до
-    // OWL_FADE_START, затем плавно растворяется за OWL_FADE к 3.5 с.
-    const bgO =
-      tMs <= T.FADE_IN
-        ? smooth(clamp01(tMs / T.FADE_IN))
-        : tMs >= T.OWL_FADE_START
-          ? 1 - smooth(clamp01((tMs - T.OWL_FADE_START) / T.OWL_FADE))
-          : 1;
-    els.bg.style.opacity = String(bgO);
-    if (tMs >= T.END) {
-      els.hint.style.opacity = "0";
-      return;
-    }
-    if (tMs >= T.DIVE) {
-      // Подсказка исчезает мгновенно, без угасания: с DIVE до END её нет.
-      els.hint.style.opacity = "0";
-      return;
-    }
-    // Подсказка видна сразу и целиком с первого кадра.
-    els.hint.style.opacity = "1";
+    return 0;
   }, []);
+
+  const startRaf = useCallback(() => {
+    if (rafRef.current != null || goneRef.current) return;
+    const tick = () => {
+      rafRef.current = null;
+      if (goneRef.current) return;
+      // Видео «замерло» на видимом экране (ошибка декодера/пауза без
+      // возобновления) — не держим кадр вечно, переходим на резервную WebP
+      // с той же точки таймлайна.
+      if (
+        modeRef.current === "video" &&
+        startedRef.current &&
+        document.visibilityState !== "hidden"
+      ) {
+        const v = videoRef.current;
+        if (v && !v.ended) {
+          const vt = v.currentTime;
+          const now = performance.now();
+          if (stallRef.current.t !== vt || !stallRef.current.at) {
+            stallRef.current.t = vt;
+            stallRef.current.at = now;
+          } else if (now - stallRef.current.at > 2500) {
+            stallRef.current.at = 0;
+            fallbackKickRef.current?.();
+          }
+        } else if (v) {
+          stallRef.current.at = 0;
+        }
+      }
+      const t = currentT();
+      applyFrame(t);
+      if (t >= TAIL_END + 80) {
+        finishRef.current();
+        return;
+      }
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+  }, [applyFrame, currentT]);
+
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;
     elsRef.current = {
       root,
-      bg: root.querySelector(".si-bg"),
-      hint: root.querySelector(".si-hint"),
+      layer: layerRef.current,
+      hint: hintRef.current,
     };
-    applyFrame(frozen != null ? frozen : 0);
+    if (frozen != null) applyFrame(frozen);
   }, [applyFrame, frozen]);
+
+  useEffect(
+    () => () => {
+      if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
+      if (skipTimer.current) clearTimeout(skipTimer.current);
+      if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
+    },
+    [],
+  );
+
+  // Скрытие/показ WebView не должно «съедать» заставку: видео на паузе,
+  // таймлайн держится; после возврата продолжаем с того же места.
   useEffect(() => {
-    if (document.fonts && document.fonts.ready) {
-      document.fonts.ready.then(() => {
-        applyFrame(frozen != null ? frozen : 0);
-      });
+    const onVis = () => {
+      if (goneRef.current) return;
+      if (document.visibilityState === "hidden") {
+        hiddenAtRef.current = performance.now();
+        stallRef.current.at = 0;
+        if (modeRef.current === "video") {
+          const v = videoRef.current;
+          if (v && startedRef.current && !v.paused) {
+            try {
+              v.pause();
+            } catch (_) {}
+          }
+        }
+        return;
+      }
+      if (hiddenAtRef.current != null) {
+        const delta = performance.now() - hiddenAtRef.current;
+        hiddenAtRef.current = null;
+        if (modeRef.current === "fallback") fallbackT0Ref.current += delta;
+      }
+      stallRef.current.at = 0;
+      if (modeRef.current === "video" && startedRef.current) {
+        const v = videoRef.current;
+        if (v && v.paused && !v.ended) {
+          v.play().catch(() => {
+            // Возобновить видео не удалось — уходим на резервную WebP с той
+            // же точки таймлайна, чтобы заставка не замерла навсегда.
+            fallbackKickRef.current?.();
+          });
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+
+  // Загрузка видео (или застывший кадр ?introAt=).
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return void 0;
+    v.muted = true;
+    v.defaultMuted = true;
+    v.playsInline = true;
+    try {
+      v.setAttribute("playsinline", "");
+      v.setAttribute("webkit-playsinline", "");
+      v.setAttribute("muted", "");
+    } catch (_) {}
+
+    const ctrl = new AbortController();
+    const { signal } = ctrl;
+    let disposed = false;
+    let fellBack = false;
+    let watchdog = null;
+
+    const clearWatchdog = () => {
+      if (watchdog) {
+        clearTimeout(watchdog);
+        watchdog = null;
+      }
+    };
+    const goFallback = () => {
+      if (frozen != null || fellBack || disposed || goneRef.current) return;
+      // Если видео уже играло (например, не удалось возобновить после
+      // скрытия), резервная WebP продолжает с того же места таймлайна.
+      let fromMs = null;
+      if (startedRef.current) {
+        const vt = Math.min(
+          OWL_DURATION,
+          Math.max((videoRef.current?.currentTime || 0), 0),
+        );
+        fromMs = vt * 1000;
+      }
+      fellBack = true;
+      clearWatchdog();
+      modeRef.current = "fallback";
+      if (fromMs != null) {
+        fallbackT0Ref.current = performance.now() - fromMs;
+        fallbackArmedRef.current = true;
+      }
+      ctrl.abort();
+      try {
+        v.pause();
+      } catch (_) {}
+      try {
+        v.removeAttribute("src");
+        v.load();
+      } catch (_) {}
+      setFallbackSrc(OWL_ANIM);
+    };
+    fallbackKickRef.current = goFallback;
+    const armWatchdog = () => {
+      if (frozen != null || fellBack || disposed || startedRef.current) return;
+      clearWatchdog();
+      watchdog = setTimeout(() => {
+        watchdog = null;
+        if (disposed || goneRef.current || fellBack || startedRef.current)
+          return;
+        // Пока WebView скрыт, старт и так отложен — не форсируем фолбэк.
+        if (document.visibilityState === "hidden") {
+          armWatchdog();
+          return;
+        }
+        goFallback();
+      }, VIDEO_TIMEOUT);
+    };
+    const markStarted = () => {
+      if (startedRef.current) return;
+      startedRef.current = true;
+      clearWatchdog();
+      startRaf();
+    };
+
+    const onPlaying = () => {
+      if (disposed || goneRef.current || fellBack) return;
+      markStarted();
+    };
+    const onEnded = () => {
+      if (disposed || goneRef.current) return;
+      if (endedAtRef.current == null) endedAtRef.current = performance.now();
+    };
+    v.addEventListener("playing", onPlaying);
+    v.addEventListener("ended", onEnded);
+
+    const loadBlobUrl = async () => {
+      const res = await fetch(OWL_MP4, { signal });
+      if (!res.ok) throw new Error("http " + res.status);
+      const blob = await res.blob();
+      if (signal.aborted || disposed) return null;
+      const url = URL.createObjectURL(blob);
+      videoUrlRef.current = url;
+      v.src = url;
+      v.preload = "auto";
+      v.load();
+      return url;
+    };
+
+    if (frozen != null) {
+      // Застывший кадр для проверок: без воспроизведения и без автоснятия.
+      (async () => {
+        try {
+          if (!(await loadBlobUrl())) return;
+          if (v.readyState < 2) await waitForEvent(v, "loadeddata", signal);
+          if (signal.aborted || disposed) return;
+          const target = Math.min(
+            OWL_DURATION,
+            Math.max(0, frozen / 1000),
+          );
+          if (Math.abs((v.currentTime || 0) - target) > 0.001) {
+            v.currentTime = target;
+            await new Promise((res2) => {
+              let done = false;
+              const fin = () => {
+                if (done) return;
+                done = true;
+                v.removeEventListener("seeked", fin);
+                res2();
+              };
+              v.addEventListener("seeked", fin);
+              setTimeout(fin, 400);
+            });
+          }
+          if (signal.aborted || disposed) return;
+          requestAnimationFrame(() => {
+            if (!disposed) applyFrame(frozen);
+          });
+        } catch (_) {
+          // В застывшем режиме просто остаёмся на чёрном фоне.
+        }
+      })();
+    } else {
+      armWatchdog();
+      (async () => {
+        try {
+          if (!(await loadBlobUrl())) return;
+          if (v.readyState < 2) {
+            await waitForEvent(v, "loadeddata", signal);
+          }
+          if (signal.aborted || disposed || goneRef.current) return;
+          // Стартуем только при видимом WebView и реально отрисованном кадре:
+          // скрытый rAF не тикает, а таймлайн не должен уйти вперёд без совы.
+          while (
+            document.visibilityState === "hidden" &&
+            !signal.aborted &&
+            !disposed &&
+            !goneRef.current
+          ) {
+            await waitForEvent(document, "visibilitychange", signal).catch(
+              () => {},
+            );
+          }
+          await new Promise((res2) => requestAnimationFrame(() => res2()));
+          if (signal.aborted || disposed || goneRef.current || fellBack)
+            return;
+          await v.play();
+          if (
+            !startedRef.current &&
+            !signal.aborted &&
+            !disposed &&
+            !goneRef.current &&
+            !fellBack
+          ) {
+            markStarted();
+          }
+        } catch (_) {
+          if (
+            signal.aborted ||
+            disposed ||
+            goneRef.current ||
+            fellBack ||
+            startedRef.current
+          )
+            return;
+          // Автовоспроизведение запрещено или видео недоступно — резервная
+          // анимированная WebP (играет без media-автовоспроизведения).
+          goFallback();
+        }
+      })();
     }
-  }, [applyFrame, frozen]);
-  useEffect(() => {
-    if (frozen != null || !bgReady) return void 0;
-    let raf;
-    t0Ref.current = performance.now();
-    const tick = () => {
-      const t = performance.now() - t0Ref.current;
-      applyFrame(t);
-      if (t < tailEnd + 150) raf = requestAnimationFrame(tick);
+
+    return () => {
+      disposed = true;
+      clearWatchdog();
+      if (fallbackKickRef.current === goFallback)
+        fallbackKickRef.current = null;
+      ctrl.abort();
+      v.removeEventListener("playing", onPlaying);
+      v.removeEventListener("ended", onEnded);
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [frozen, bgReady, applyFrame]);
+  }, [frozen, startRaf, applyFrame]);
+
+  // Резервный путь: анимированная WebP в <img>. Ждём загрузку и декод первого
+  // кадра, затем запускаем общий таймлайн. При сбое — до двух повторов, чтобы
+  // не держать приложение под чёрным экраном.
+  useEffect(() => {
+    if (!fallbackSrc || frozen != null) return void 0;
+    const img = imgRef.current;
+    if (!img) return void 0;
+    let cancelled = false;
+    let retryTimer = null;
+    let loadTimer = null;
+
+    const cleanup = () => {
+      img.removeEventListener("load", onLoad);
+      img.removeEventListener("error", onFail);
+      if (loadTimer) {
+        clearTimeout(loadTimer);
+        loadTimer = null;
+      }
+    };
+    const begin = () => {
+      if (cancelled || goneRef.current) return;
+      if (fallbackArmedRef.current) {
+        // Продолжаем таймлайн, уже переданный из видео.
+        fallbackArmedRef.current = false;
+      } else {
+        fallbackT0Ref.current = performance.now();
+      }
+      startedRef.current = true;
+      startRaf();
+    };
+    const onLoad = () => {
+      cleanup();
+      if (cancelled || goneRef.current) return;
+      let done = false;
+      const fin = () => {
+        if (done) return;
+        done = true;
+        if (!cancelled) begin();
+      };
+      if (typeof img.decode === "function") {
+        const race = new Promise((res2) => setTimeout(res2, 1500));
+        Promise.race([img.decode().catch(() => {}), race]).then(fin, fin);
+      } else {
+        fin();
+      }
+    };
+    const onFail = () => {
+      cleanup();
+      if (cancelled || goneRef.current) return;
+      fallbackAttemptsRef.current += 1;
+      if (fallbackAttemptsRef.current <= FALLBACK_RETRIES) {
+        retryTimer = setTimeout(() => {
+          if (!cancelled) {
+            setFallbackSrc(
+              `${OWL_ANIM}?r=${fallbackAttemptsRef.current}_${Date.now()}`,
+            );
+          }
+        }, 600);
+      } else {
+        finishRef.current();
+      }
+    };
+    if (img.complete && img.naturalWidth > 0) {
+      onLoad();
+    } else {
+      img.addEventListener("load", onLoad);
+      img.addEventListener("error", onFail);
+      loadTimer = setTimeout(onFail, FALLBACK_TIMEOUT);
+    }
+    return () => {
+      cancelled = true;
+      cleanup();
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [fallbackSrc, frozen, startRaf]);
+
   const handleSkip = useCallback(() => {
-    if (goneRef.current || phase !== "idle") return;
-    setPhase("skip");
+    if (goneRef.current || phaseRef.current !== "idle") return;
     fireExit();
+    phaseRef.current = "skip";
+    setPhase("skip");
     if (frozen != null) {
       finish();
       return;
     }
-    skipAtRef.current = performance.now() - t0Ref.current;
-    if (skipTimer.current) return;
+    const root = rootRef.current;
+    if (root) {
+      root.style.transition = `opacity ${T.SKIP}ms linear`;
+      root.style.opacity = "0";
+    }
+    if (skipTimer.current) clearTimeout(skipTimer.current);
     skipTimer.current = setTimeout(() => finish(), T.SKIP);
-  }, [phase, finish, frozen, fireExit]);
+  }, [finish, fireExit, frozen]);
+
   const rootClass = [
     "intro-si",
     phase === "dive" ? "intro-si--dive" : "",
@@ -257,16 +581,37 @@ export default function Intro({ onGone, onExit }) {
   ]
     .filter(Boolean)
     .join(" ");
+
   return (
     <div ref={rootRef} className={rootClass} onPointerDown={handleSkip}>
-      <img
-        ref={bgImgRef}
-        className="si-bg"
-        alt=""
-        aria-hidden="true"
-        draggable={false}
-      />
-      <div className="si-hint">нажми, чтобы пропустить</div>
+      <div ref={layerRef} className="si-layer">
+        <video
+          ref={videoRef}
+          className={
+            "si-media si-video" + (fallbackSrc ? " si-video--off" : "")
+          }
+          muted
+          playsInline
+          preload="auto"
+          controls={false}
+          disablePictureInPicture
+          aria-hidden="true"
+          tabIndex={-1}
+        />
+        {fallbackSrc ? (
+          <img
+            ref={imgRef}
+            className="si-media si-fallback"
+            src={fallbackSrc}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+          />
+        ) : null}
+      </div>
+      <div ref={hintRef} className="si-hint">
+        нажми, чтобы пропустить
+      </div>
     </div>
   );
 }

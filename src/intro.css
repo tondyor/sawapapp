@@ -20,20 +20,30 @@
 .intro-si--dive {
   pointer-events: none;
 }
-/* Слой анимации заставки — <img>, в который Intro.jsx подставляет кадры
-   public/intro (30 fps): стартует по decode первого кадра, проявляется из
-   черного за первые 0.45 с, держится основную часть и уже поверх показанного
-   интерфейса плавно растворяется; до первого кадра и до готовности — чистый
-   черный экран. */
-.si-bg {
+/* Слой анимации заставки: <video> с /intro/owl.mp4 (или резервный <img> с
+   анимированной WebP). Проявляется из черноты за FADE_IN, держится основную
+   часть и поверх показанного интерфейса плавно растворяется (управляет
+   Intro.jsx через opacity). До готовности кадра — чистый чёрный экран. */
+.si-layer {
   position: absolute;
   inset: 0;
   z-index: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.si-media {
+  position: absolute;
+  inset: 0;
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
-  opacity: 0;
+  object-position: center;
   pointer-events: none;
+  background: transparent;
+}
+.si-video--off {
+  display: none;
 }
 .intro-si--skip {
   pointer-events: none;
