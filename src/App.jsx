@@ -838,14 +838,7 @@ export default function App() {
             askCard={askCard}
             askBusy={askBusy}
             onAnswerAsk={handleAnswerAsk}
-            onDismissAsk={() => {
-              // Отмена карточки ask_user локально: живой ход с вопросом
-              // останавливаем, чтобы он не висел в ожидании ответа.
-              const tid = openTurn?.turnId ?? askCard?.turnId;
-              if (openTurn) handleStopTurn();
-              else setAskCard(null);
-              if (tid && !openTurn) setAskCard(null);
-            }}
+            onDismissAsk={handleDismissAsk}
             serverBusy={serverBusy}
             stoppedAt={stoppedAt}
             modelOptions={modelOptions}
