@@ -1360,7 +1360,6 @@ button {
   justify-content: space-between;
   gap: 10px;
   padding: 4px 5px;
-  cursor: pointer;
 }
 .mcp-row-text {
   display: flex;

@@ -27,7 +27,6 @@ import {
   toAttachment,
   totalAttachmentChars,
 } from "../lib/attach.js";
-import { saveUserTools } from "../lib/api.js";
 import { shortModelName, fmtTokens, contextWindowOf } from "../lib/models.js";
 
 const ACCENT = "#7C8CF8";
@@ -996,8 +995,6 @@ export default function Chat({
   modelSel,
   onPickModel,
   ctxInfo,
-  userTools,
-  onUserTools,
 }) {
   const [text, setText] = useState("");
   const [pending, setPending] = useState([]);
@@ -1005,25 +1002,11 @@ export default function Chat({
   // Попап настроек MCP-инструментов (меню «+»): открывается и закрывается
   // ТОЛЬКО явным кликом/тапом по пункту — hover-логика на мобильных
   // схлопывала попап сразу после тапа (pointerleave после pointerup).
-  // Тумблеры сохраняются автоматически; при сбое — тихий откат.
   const [mcpOpen, setMcpOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
-  // Локальный снимок тумблеров инструментов (меню «+» → tools).
-  const [localTools, setLocalTools] = useState(null);
   const [skillsOpen, setSkillsOpen] = useState(false);
-
-  const toggleTool = async (key, checked) => {
-    haptic();
-    const next = { ...(localTools ?? {}), [key]: checked };
-    setLocalTools(next); // оптимистично
-    try {
-      const r = await saveUserTools(next);
-      onUserTools?.(r?.tools ?? next);
-    } catch (_) {
-      setLocalTools((p) => ({ ...(p ?? {}), [key]: !checked })); // откат
-    }
-  };
   const [attachBusy, setAttachBusy] = useState(false);
+
   const [attachError, setAttachError] = useState("");
   const [cameraOpen, setCameraOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -1074,15 +1057,14 @@ export default function Chat({
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
   }, [sheetOpen]);
-  // При открытии меню «+» — снимок настроек инструментов; при закрытии — попапы тоже.
+  // При закрытии меню «+» — закрываем и вложенные попапы.
   useEffect(() => {
-    if (menuOpen) setLocalTools(userTools ?? {});
-    else {
+    if (!menuOpen) {
       setMcpOpen(false);
       setToolsOpen(false);
       setSkillsOpen(false);
     }
-  }, [menuOpen, userTools]);
+  }, [menuOpen]);
 
   const liveText = liveTurn?.answerText ?? "";
   const liveThinking = liveTurn?.thinking ?? "";
@@ -1412,24 +1394,18 @@ export default function Chat({
                   {toolsOpen && (
                     <div className="mcp-pop" onClick={(e) => e.stopPropagation()}>
                       {[
-                        ["web_search", "Веб-поиск"],
-                        ["open_url", "Чтение страниц"],
-                        ["calculator", "Калькулятор"],
-                        ["datetime", "Дата и время"],
-                        ["file_inspect", "Файлы"],
-                        ["ask_user", "Вопросы"],
-                      ].map(([key, title]) => (
-                        <label className="mcp-row" key={key}>
+                        "Веб-поиск",
+                        "Чтение страниц",
+                        "Калькулятор",
+                        "Дата и время",
+                        "Файлы",
+                        "Вопросы",
+                      ].map((title) => (
+                        <div className="mcp-row" key={title}>
                           <span className="mcp-row-text">
                             <span className="mcp-row-title">{title}</span>
                           </span>
-                          <input
-                            type="checkbox"
-                            className="mcp-switch"
-                            checked={localTools?.[key] !== false}
-                            onChange={(e) => toggleTool(key, e.target.checked)}
-                          />
-                        </label>
+                        </div>
                       ))}
                     </div>
                   )}
