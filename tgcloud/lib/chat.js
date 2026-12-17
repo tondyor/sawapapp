@@ -4,7 +4,7 @@
 // выполняется телефоном в фоне, ход оно не блокирует.
 import { db } from "sdk";
 import { eq, and, desc, gt, inArray } from "sdk/db";
-import { users, conversations, messages, messageFiles } from "../schema.js";
+import { users, conversations, messages, messageFiles, turns } from "../schema.js";
 import {
   MAX_HISTORY_MESSAGES,
   MAX_MESSAGE_CHARS,
@@ -234,6 +234,20 @@ function attachmentSummary(a, i) {
   return `${i + 1}) ${a?.name ?? "файл"} (${kind})`;
 }
 
+// Ответы на карточку ask_user, пришедшие вместе с обычным сообщением после
+// остановки хода: модель видит вопрос и выбранный ответ прямо в истории.
+function askContextBlock(ask) {
+  const qs = Array.isArray(ask?.questions) ? ask.questions : [];
+  const ans = Array.isArray(ask?.answers) ? ask.answers : [];
+  if (!qs.length) return "";
+  const lines = qs.map((q, i) => {
+    const a = ans[i] ?? {};
+    const v = a.selected ?? a.custom ?? "—";
+    return `${i + 1}. ${String(q?.question ?? "")} → ${v}`;
+  });
+  return `\n\n[Ответы пользователя на вопросы]\n${lines.join("\n")}`;
+}
+
 export function buildLlmMessages(history, { checkpoint = null, attachments = null } = {}) {
   const out = [{ role: "system", content: SYSTEM_PROMPT }];
   if (checkpoint)
@@ -247,7 +261,10 @@ export function buildLlmMessages(history, { checkpoint = null, attachments = nul
     const marker = list?.length
       ? `\n\n[Вложения сообщения #${m.id}: ${list.map(attachmentSummary).join(", ")}]`
       : "";
-    out.push({ role: m.role, content: String(m.content ?? "") + marker });
+    out.push({
+      role: m.role,
+      content: String(m.content ?? "") + marker + askContextBlock(m.meta?.ask),
+    });
   }
   // Вложения текущего вопроса идут последнему user-сообщению: картинки —
   // как vision-части (data URL webp), текстовые файлы — текстом, остальные —
@@ -283,6 +300,7 @@ export async function prepareTurn({
   attachments = null,
   reuseLastUser = false,
   forceNewConversation = false,
+  ask = null,
 }) {
   const clean = String(text ?? "").trim();
   if (!clean && !(Array.isArray(attachments) && attachments.length))
@@ -323,6 +341,7 @@ export async function prepareTurn({
     // разбивки контекста; у ответов ассистента — реальный usage от API.
     const meta = {
       tokensEstimate: Math.max(1, Math.round(contentForDb.length / CHARS_PER_TOKEN)),
+      ...(ask ? { ask } : {}),
     };
     const msg = await appendMessage(conv, "user", contentForDb, meta);
     userMessageId = msg?.id ?? null;
@@ -346,6 +365,45 @@ export async function prepareTurn({
 
 export async function finishTurn(conv, replyText, meta = null) {
   return appendMessage(conv, "assistant", replyText, meta);
+}
+
+// Активная карточка ask_user последнего хода диалога: клиент показывает её
+// после остановки хода, пока пользователь не ответил и не написал новое
+// сообщение. answered или более новое user-сообщение гасят карточку.
+export async function getActiveAsk(convId, tgId) {
+  const rows = await db
+    .select()
+    .from(turns)
+    .where(and(eq(turns.conversationId, convId), eq(turns.tgId, tgId)))
+    .orderBy(desc(turns.createdAt))
+    .limit(8)
+    .all();
+  for (const r of rows) {
+    const a = r.llmCtx?.askUser;
+    if (!a || !Array.isArray(a.questions) || !a.questions.length) continue;
+    if (a.state === "answered") return null;
+    const askedAt = Number(a.askedAt) || 0;
+    if (!askedAt) continue;
+    const newer = await db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.conversationId, convId),
+          eq(messages.tgId, tgId),
+          eq(messages.role, "user"),
+          gt(messages.createdAt, new Date(askedAt)),
+        ),
+      )
+      .get();
+    if (newer) return null;
+    return {
+      state: a.state === "expired" ? "expired" : "asked",
+      askedAt,
+      questions: a.questions,
+    };
+  }
+  return null;
 }
 
 // Размышления и шаги инструментов хранятся в meta ответа, чтобы блок не

@@ -44,6 +44,7 @@ const TOOL_TITLE = {
   calculator: "Счёт",
   datetime: "Время",
   file_inspect: "Файл",
+  ask_user: "Вопрос",
 };
 
 function timeHM(value) {
@@ -624,6 +625,12 @@ export function Message({
 // Состояние хода по фактическим данным: подключаюсь, думаю, работаю
 // с инструментом, пишу, задерживается. Никаких выдуманных процентов.
 function stageOf(turn, busy, hasText, lastTool) {
+  if (turn?.askUser?.state === "asked")
+    return {
+      state: "tool",
+      label: "Жду вашего ответа",
+      hint: "Ответьте на вопросы над полем ввода.",
+    };
   if (hasText)
     return {
       state: "writing",
@@ -798,6 +805,172 @@ function Welcome({ onSend }) {
   );
 }
 
+// Текст, который уходит в чат, когда карточка вопросов отвечается после
+// остановки хода: обычное сообщение пользователя + структура в meta.ask.
+function askAnswerText(questions, answers) {
+  const lines = (questions ?? []).map((q, i) => {
+    const a = answers?.[i] ?? {};
+    const v = a.selected ?? a.custom ?? "—";
+    return `• ${String(q?.question ?? "")} → ${v}`;
+  });
+  return ["Ответы на вопросы:", ...lines].join("\n");
+}
+
+// Карточка вопросов ask_user: по одному вопросу, готовые варианты с описаниями
+// и всегда последним «Свой ответ» с полем ввода.
+// mode "live" — ход ждёт ответа, ответ уходит на сервер (onSubmit → answerQuestion);
+// mode "idle" — ход остановлен, ответ станет обычным сообщением в новом ходе.
+export function AskCard({ ask, mode, busy, onSubmit }) {
+  const questions = Array.isArray(ask?.questions) ? ask.questions : [];
+  const [idx, setIdx] = useState(0);
+  const [answers, setAnswers] = useState(() =>
+    questions.map(() => ({ selected: null, custom: "" })),
+  );
+  // Номер вопроса, где открыт «Свой ответ» (−1 — нигде).
+  const [customAt, setCustomAt] = useState(-1);
+  if (!questions.length) return null;
+  const q = questions[idx] ?? {};
+  const cur = answers[idx] ?? { selected: null, custom: "" };
+  const answered = (a) => Boolean(a?.selected || String(a?.custom ?? "").trim());
+  const canNext = answered(cur);
+  const last = idx === questions.length - 1;
+  const allDone = answers.every(answered);
+  const showCustom = customAt === idx || Boolean(String(cur.custom).trim());
+  const pick = (label) =>
+    setAnswers((prev) =>
+      prev.map((a, i) => (i === idx ? { selected: label, custom: "" } : a)),
+    );
+  const setCustom = (v) =>
+    setAnswers((prev) =>
+      prev.map((a, i) => (i === idx ? { selected: null, custom: v } : a)),
+    );
+  const build = () =>
+    questions.map((qq, i) => {
+      const a = answers[i] ?? {};
+      return {
+        header: qq?.header ?? null,
+        question: String(qq?.question ?? ""),
+        ...(a.selected
+          ? { selected: a.selected }
+          : { custom: String(a.custom ?? "").trim() }),
+      };
+    });
+  const submit = () => {
+    if (!last || !allDone || busy) return;
+    haptic();
+    onSubmit?.(build());
+  };
+  return (
+    <section
+      className={"ask-card" + (mode === "idle" ? " ask-card--idle" : "")}
+      aria-label="Вопросы SAWAP"
+    >
+      <div className="ask-head">
+        <span className="ask-kicker">
+          {mode === "live" ? "SAWAP спрашивает" : "Вопрос без ответа"}
+        </span>
+        <span className="ask-count">
+          {idx + 1} из {questions.length}
+        </span>
+      </div>
+      {questions.length > 1 && (
+        <div className="ask-dots" aria-hidden="true">
+          {questions.map((_, i) => (
+            <span
+              key={i}
+              className={
+                "ask-dot" +
+                (i === idx ? " on" : "") +
+                (answered(answers[i]) ? " done" : "")
+              }
+            />
+          ))}
+        </div>
+      )}
+      {q.header ? <div className="ask-topic">{q.header}</div> : null}
+      <div className="ask-q">{q.question}</div>
+      <div className="ask-options" role="radiogroup" aria-label={q.question}>
+        {(Array.isArray(q.options) ? q.options : []).map((o, i) => (
+          <button
+            key={i}
+            type="button"
+            className={"ask-opt" + (cur.selected === o.label ? " on" : "")}
+            disabled={busy}
+            onClick={() => {
+              haptic();
+              setCustomAt(-1);
+              pick(o.label);
+            }}
+          >
+            <span className="ask-radio" aria-hidden="true" />
+            <span className="ask-opt-text">
+              <span className="ask-opt-label">{o.label}</span>
+              {o.description ? (
+                <span className="ask-opt-desc">{o.description}</span>
+              ) : null}
+            </span>
+          </button>
+        ))}
+        <div className={"ask-opt ask-opt--custom" + (showCustom ? " on" : "")}>
+          <button
+            type="button"
+            className="ask-custom-row"
+            disabled={busy}
+            onClick={() => {
+              haptic();
+              setCustomAt(idx);
+            }}
+          >
+            <span className="ask-radio" aria-hidden="true" />
+            <span className="ask-opt-label">Свой ответ</span>
+          </button>
+          {showCustom && (
+            <textarea
+              className="ask-custom-input"
+              rows={2}
+              autoFocus
+              value={cur.custom}
+              disabled={busy}
+              placeholder="Напишите свой вариант…"
+              onChange={(e) => setCustom(e.target.value)}
+            />
+          )}
+        </div>
+      </div>
+      <div className="ask-foot">
+        {idx > 0 ? (
+          <button
+            type="button"
+            className="ask-back"
+            onClick={() => {
+              haptic();
+              setIdx(idx - 1);
+            }}
+          >
+            Назад
+          </button>
+        ) : (
+          <span />
+        )}
+        <button
+          type="button"
+          className="ask-next"
+          disabled={busy || (last ? !allDone : !canNext)}
+          onClick={() => {
+            if (last) submit();
+            else {
+              haptic();
+              setIdx(idx + 1);
+            }
+          }}
+        >
+          {busy ? "Отправляю…" : last ? "Отправить" : "Далее"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
 export default function Chat({
   messages,
   sending,
@@ -814,6 +987,9 @@ export default function Chat({
   onRegenerate,
   liveTurn,
   onStopTurn,
+  askCard,
+  askBusy,
+  onAnswerAsk,
   serverBusy,
   stoppedAt,
   modelOptions,
@@ -924,6 +1100,17 @@ export default function Chat({
   );
   const shown = useReveal(liveText, Boolean(sending));
   const elapsed = useElapsed(liveTurn?.startedAt, Boolean(sending));
+
+  // Карточка ask_user над композером: пока ход ждёт ответа — живая
+  // (ответ уходит на сервер); после остановки хода — из истории, и ответ на
+  // неё становится обычным сообщением нового хода.
+  const liveAsk = sending ? liveTurn?.askUser : null;
+  const liveAskActive = liveAsk?.state === "asked";
+  const askForCard = liveAskActive ? liveAsk : !sending ? askCard : null;
+  const askMode = liveAskActive ? "live" : "idle";
+  const askKey = askForCard
+    ? `${askMode}:${askForCard.askedAt}:${askForCard.questions?.length}`
+    : null;
 
   useEffect(() => {
     if (sending) {
@@ -1124,6 +1311,22 @@ export default function Chat({
             ))}
           </div>
         )}
+        {askForCard ? (
+          <AskCard
+            key={askKey}
+            ask={askForCard}
+            mode={askMode}
+            busy={askMode === "live" ? Boolean(askBusy) : false}
+            onSubmit={(answers) => {
+              if (askMode === "live") onAnswerAsk?.(liveTurn?.turnId, answers);
+              else
+                onSend(askAnswerText(askForCard.questions, answers), null, {
+                  questions: askForCard.questions,
+                  answers,
+                });
+            }}
+          />
+        ) : null}
         <div className={"composer" + (expanded ? " open" : "")}>
           <div className="model-wrap" ref={modelWrapRef}>
             <button

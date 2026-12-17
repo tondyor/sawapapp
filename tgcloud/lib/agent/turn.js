@@ -21,12 +21,15 @@ import {
   resendStalled,
   advanceTurn,
 } from "./chain.js";
-import { sendTaskAsync, sendCancel } from "../relay.js";
+import { sendTaskAsync, sendCancel, sendAskAnswer } from "../relay.js";
 import { resolveSelection } from "../nvidia.js";
 import { MAX_MESSAGE_CHARS } from "../config.js";
 
 const TERMINAL = ["done", "error", "stopped"];
 const STALE_MS = 120e3;
+// Сколько ход ждёт ответа на ask_user: после этого он останавливается, а
+// карточка вопросов остаётся в чате и отвечается обычным сообщением.
+export const ASK_TIMEOUT_MS = 10 * 60 * 1000;
 // Человеческий статус, когда исполнитель недоступен по факту.
 const UNAVAILABLE = "Сервер сейчас недоступен. Продолжим диалог немного позже.";
 const RELAY_STALE_MS = 150e3;
@@ -98,6 +101,9 @@ export async function startTurn({
   // Валидируется по MODEL_OPTIONS; пусто/неверно — глобальные настройки.
   model,
   effort,
+  // Ответы на карточку вопросов после остановки хода: хранятся в meta
+  // user-сообщения и разворачиваются модели как контекст.
+  ask = null,
 }) {
   let conv, history, question;
   // Реальный id user-сообщения хода: regenerate/edit приходят уже с ним,
@@ -151,6 +157,7 @@ export async function startTurn({
       attachments,
       reuseLastUser: true,
       forceNewConversation: !conversationId,
+      ask,
     });
     conv = prepared.conv;
     history = prepared.history;
@@ -205,6 +212,8 @@ async function stepTurn(turn) {
     answerText: turn.answerText ?? "",
     // Размышления модели стримятся в llmCtx.thinking (пишет phoneIngest).
     thinking: String(ctx.thinking ?? ""),
+    // Вопросы ask_user: живая карточка в Mini App (null, если их не было).
+    askUser: ctx.askUser ?? null,
   };
   // Готовый результат генерации продвигается при любом статусе.
   if (turn.llmPending && ctx.stage === "result_ready") {
@@ -281,6 +290,25 @@ async function stepTurn(turn) {
       }
     }
     return { ...base, status: "generating", pending: true };
+  }
+  // Ожидание ответа ask_user: задание живо на телефоне, ход не продвигается и
+  // НЕ перевыдаётся (перевыдача потеряла бы ожидание в памяти задания).
+  // 10 минут без ответа или недоступный релей закрывают ход остановкой;
+  // карточка вопросов остаётся в чате для ответа следующим сообщением.
+  const ask = ctx.askUser;
+  if (turn.llmPending && ctx.stage !== "result_ready" && ask?.state === "asked") {
+    const askedAt = Number(ask.askedAt) || 0;
+    const expired = askedAt > 0 && Date.now() - askedAt > ASK_TIMEOUT_MS;
+    if (expired || (await relayUnavailable())) {
+      const nextAsk = { ...ask, state: "expired" };
+      await touch(tid, {
+        status: "stopped",
+        llmPending: null,
+        llmCtx: { ...ctx, askUser: nextAsk },
+      });
+      return { ...base, askUser: nextAsk, status: "stopped" };
+    }
+    return { ...base, status: turn.status, waiting: true };
   }
   if (turn.llmPending) {
     const sentAt = turn.llmSentAt ? new Date(turn.llmSentAt).getTime() : 0;
@@ -373,6 +401,7 @@ export async function sweepTurns({ tgId }) {
       status: r.status,
       answerText: r.answerText ?? "",
       thinking: String(r.llmCtx?.thinking ?? ""),
+      askUser: r.llmCtx?.askUser ?? null,
     };
     if (r.status === "done" && r.answerMessageId) {
       const m = await db
@@ -387,6 +416,87 @@ export async function sweepTurns({ tgId }) {
     out.push(payload);
   }
   return { turns: out };
+}
+
+function badAnswers(message) {
+  const e = new Error(message);
+  e.code = "BAD_ANSWERS";
+  return e;
+}
+
+// Ответы пользователя: ровно по одному на каждый вопрос, выбранный готовый
+// вариант либо собственный текст.
+function normalizeAskAnswers(questions, answers) {
+  const qs = Array.isArray(questions) ? questions : [];
+  const list = Array.isArray(answers) ? answers : [];
+  if (!qs.length || list.length !== qs.length)
+    throw badAnswers("Ответьте на все вопросы");
+  return qs.map((q, i) => {
+    const a = list[i] ?? {};
+    const selected = String(a?.selected ?? "").trim();
+    const custom = String(a?.custom ?? "").trim();
+    const labels = (Array.isArray(q?.options) ? q.options : []).map((o) =>
+      String(o?.label ?? ""),
+    );
+    const header = q?.header ? String(q.header) : null;
+    const question = String(q?.question ?? "");
+    if (selected && labels.includes(selected))
+      return { header, question, selected };
+    if (custom) return { header, question, custom: custom.slice(0, 2000) };
+    throw badAnswers("Ответьте на все вопросы");
+  });
+}
+
+// Ответ на живой ask_user: сохраняет ответы в ход и доставляет их телефону
+// вебхуком. Если телефон уже не ждёт (перезапуск) или время истекло, ход
+// закрывается остановкой, а карточка остаётся в чате.
+export async function answerQuestion({ turnId, tgId, answers }) {
+  const tid = sanitizeTurnId(turnId);
+  if (!tid) {
+    const e = new Error("Не удалось отправить ответ. Попробуйте ещё раз.");
+    e.code = "BAD_TURN";
+    throw e;
+  }
+  const turn = await loadOwnedTurn(tid, tgId);
+  if (!turn) {
+    const e = new Error("Вопрос больше не актуален.");
+    e.code = "TURN_NOT_FOUND";
+    throw e;
+  }
+  const ctx = turn.llmCtx ?? {};
+  const ask = ctx.askUser;
+  if (TERMINAL.includes(turn.status) || !ask || ask.state !== "asked")
+    return { ok: false, status: turn.status, stale: true };
+  const askedAt = Number(ask.askedAt) || 0;
+  if (!askedAt || Date.now() - askedAt > ASK_TIMEOUT_MS) {
+    const nextAsk = { ...ask, state: "expired" };
+    await touch(tid, {
+      status: "stopped",
+      llmPending: null,
+      llmCtx: { ...ctx, askUser: nextAsk },
+    });
+    return { ok: false, status: "stopped", stale: true };
+  }
+  const clean = normalizeAskAnswers(ask.questions, answers);
+  const answered = { ...ask, state: "answered", answers: clean, answeredAt: Date.now() };
+  await touch(tid, { llmCtx: { ...ctx, askUser: answered } });
+  let r = null;
+  try {
+    r = await sendAskAnswer({ turnId: tid, nonce: ask.nonce, answers: clean });
+  } catch (e) {
+    // Релей не принял ответ: вопрос возвращается в ожидание, можно повторить.
+    await touch(tid, { llmCtx: { ...ctx, askUser: ask } });
+    throw e;
+  }
+  if (r && r.ok === false) {
+    await touch(tid, {
+      status: "stopped",
+      llmPending: null,
+      llmCtx: { ...ctx, askUser: { ...ask, state: "expired" } },
+    });
+    return { ok: false, status: "stopped", stale: true };
+  }
+  return { ok: true, status: "answered" };
 }
 
 export async function stopTurn({ turnId, tgId }) {

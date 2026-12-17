@@ -11,6 +11,42 @@ const BINARY_DOC_EXT = /\.(pdf|docx|xlsx)$/i;
 const BAD_ATTACHMENT = (msg) =>
   new EndpointError(msg, { code: "BAD_ATTACHMENT" });
 
+// Ответ на карточку вопросов, когда ход уже остановлен: приходит вместе с
+// обычным сообщением и уходит модели как контекст (meta.ask), не отдельным ходом.
+const MAX_ASK_QUESTIONS = 5;
+function cleanAsk(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const questions = (Array.isArray(raw.questions) ? raw.questions : [])
+    .slice(0, MAX_ASK_QUESTIONS)
+    .map((q) => ({
+      header: String(q?.header ?? "").trim().slice(0, 60) || null,
+      question: String(q?.question ?? "").trim().slice(0, 200),
+      options: (Array.isArray(q?.options) ? q.options : [])
+        .slice(0, 6)
+        .map((o) => ({
+          label: String(o?.label ?? "").trim().slice(0, 60),
+          ...(String(o?.description ?? "").trim()
+            ? { description: String(o.description).trim().slice(0, 200) }
+            : {}),
+        }))
+        .filter((o) => o.label),
+    }))
+    .filter((q) => q.question);
+  const answers = (Array.isArray(raw.answers) ? raw.answers : [])
+    .slice(0, questions.length)
+    .map((a) => ({
+      ...(String(a?.selected ?? "").trim()
+        ? { selected: String(a.selected).trim().slice(0, 60) }
+        : {}),
+      ...(String(a?.custom ?? "").trim()
+        ? { custom: String(a.custom).trim().slice(0, 2000) }
+        : {}),
+    }));
+  if (!questions.length || answers.length !== questions.length) return null;
+  if (answers.some((a) => !a.selected && !a.custom)) return null;
+  return { questions, answers };
+}
+
 export default async function (input, ctx) {
   const tgUser = ctx.initData.user;
   const text = String(input?.text ?? "").trim();
@@ -74,6 +110,7 @@ export default async function (input, ctx) {
       // Выбор из значка «S»: валидацию делает resolveSelection (turn.js).
       model: typeof input?.model === "string" ? input.model.slice(0, 120) : undefined,
       effort: typeof input?.effort === "string" ? input.effort.slice(0, 20) : undefined,
+      ask: cleanAsk(input?.ask),
     });
   } catch (e) {
     const m = String(e?.message ?? e);

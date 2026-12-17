@@ -4,6 +4,7 @@ import { conversations } from "../schema.js";
 import {
   getConversationById,
   getHistory,
+  getActiveAsk,
   ensureUser,
   latestConversation,
   estimateHistoryTokens,
@@ -25,6 +26,7 @@ export default async function (input, ctx) {
     return {
       conversationId: null,
       title: null,
+      ask: null,
       messages: [],
     };
   }
@@ -51,6 +53,9 @@ export default async function (input, ctx) {
     conversationId: conv.id,
     title: conv.title,
     context: { tokens, isEstimate },
+    // Активная карточка вопросов (ask_user): ответ на неё после остановки
+    // хода уходит обычным сообщением с этим контекстом.
+    ask: await getActiveAsk(conv.id, tgUser.id),
     messages: history.map((m) => ({
       id: m.id,
       role: m.role,

@@ -106,6 +106,41 @@ export async function sendTaskAsync(payload) {
   return res;
 }
 
+// Доставка ответа пользователя на ask_user: вебхук /task type=ask_answer
+// будит ожидающее задание на телефоне. Телефон отвечает коротким JSON.
+export async function sendAskAnswer({ turnId, nonce, answers }) {
+  const url = await getRelayUrl();
+  if (!url) {
+    const e = new Error("Ответ задерживается. Попробуйте ещё раз немного позже.");
+    e.code = "RELAY_NOT_CONFIGURED";
+    throw e;
+  }
+  const res = await fetch(`${url}/task`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-SAWAP-KEY": BOT_TOKEN || "",
+      "X-Swap-Key": BOT_TOKEN || "",
+    },
+    body: JSON.stringify({
+      type: "ask_answer",
+      turnId,
+      nonce,
+      answers: Array.isArray(answers) ? answers : [],
+    }),
+  });
+  const text = await res.text().catch(() => "");
+  if (!res.ok) {
+    console.log("relay ask_answer error", res.status, String(text).slice(0, 200));
+    throw new Error("Ответ задерживается. Попробуйте ещё раз немного позже.");
+  }
+  try {
+    return JSON.parse(text);
+  } catch (_) {
+    return { ok: true };
+  }
+}
+
 // Отмена текущей генерации на телефоне (пользователь остановил ход).
 export async function sendCancel(turnId) {
   try {

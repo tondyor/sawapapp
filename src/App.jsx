@@ -27,6 +27,7 @@ import {
   regenerateFrom as apiRegenerateFrom,
   sweepTurns as apiSweepTurns,
   stopTurn as apiStopTurn,
+  answerQuestion as apiAnswerQuestion,
 } from "./lib/api.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -58,6 +59,10 @@ export default function App() {
   // Пользователь остановил ход: показываем след остановки, пока он не
   // отправит следующее сообщение или не сменит чат.
   const [stoppedAt, setStoppedAt] = useState(null);
+  // Карточка вопросов ask_user: пока ход ждёт ответа живёт над композером;
+  // после остановки хода остаётся активной, пока на неё не ответят.
+  const [askCard, setAskCard] = useState(null);
+  const [askBusy, setAskBusy] = useState(false);
   // Начальная заставка: играет при каждом открытии приложения, тап — пропуск.
   const [introGone, setIntroGone] = useState(false);
   // Модель и уровень рассуждений (значок «S»): список с сервера + выбор
@@ -201,6 +206,10 @@ export default function App() {
                 return next;
               });
               if (String(convIdRef.current) === cidKey) {
+                // Вопрос ask_user переживает остановку хода: карточка
+                // остаётся в чате, пока на неё не ответят.
+                if (t.askUser && t.askUser.state !== "answered")
+                  setAskCard(t.askUser);
                 if (t.status === "done" && t.message?.id) {
                   setMessages((prev) =>
                     prev.some((x) => String(x.id) === String(t.message.id))
@@ -246,6 +255,7 @@ export default function App() {
                   status: t.status,
                   answerText: t.answerText ?? "",
                   thinking: t.thinking ?? "",
+                  askUser: t.askUser ?? null,
                   relayError: Boolean(t.relayError),
                   startedAt: Date.now(),
                 },
@@ -258,6 +268,7 @@ export default function App() {
                   status: t.status,
                   answerText: t.answerText ?? current.answerText ?? "",
                   thinking: t.thinking ?? current.thinking ?? "",
+                  askUser: t.askUser ?? current.askUser ?? null,
                   relayError: Boolean(t.relayError),
                 },
               }));
@@ -278,10 +289,10 @@ export default function App() {
   }, [updateTurnMap, refreshConversations]);
 
   const handleSend = useCallback(
-    async (text, attachments = null) => {
+    async (text, attachments = null, ask = null) => {
       const key = String(conversationId ?? "new");
       if (turnMapRef.current[key]) return; // этот чат уже считает
-      lastSent.current = { kind: "send", text, attachments, conversationId };
+      lastSent.current = { kind: "send", text, attachments, conversationId, ask };
       // Повторная отправка после сбоя: прежняя «не отправлено» уходит,
       // чтобы в ленте не осталось двух одинаковых сообщений.
       setMessages((prev) => [
@@ -296,6 +307,7 @@ export default function App() {
       ]);
       setError(null);
       setStoppedAt(null);
+      setAskCard(null);
       updateTurnMap((m) => ({
         ...m,
         [key]: {
@@ -313,6 +325,7 @@ export default function App() {
           attachments,
           model: modelSel?.model,
           effort: modelSel?.effort,
+          ask,
         });
         updateTurnMap((m) => {
           const e = m[key] ?? {
@@ -385,15 +398,31 @@ export default function App() {
         const hist = await fetchHistory(cid);
         setMessages(hist.messages ?? []);
         setCtxInfo(hist.context ?? null);
+        setAskCard(hist.ask ?? null);
       }
     } catch (_) {}
   }, [updateTurnMap]);
+
+  // Ответ на живую карточку ask_user: сервер доставит его телефону вебхуком,
+  // ход продолжится сам. Карточка показывает busy, пока ответ не принят.
+  const handleAnswerAsk = useCallback(async (turnId, answers) => {
+    if (!turnId) return;
+    setAskBusy(true);
+    try {
+      await apiAnswerQuestion({ turnId, answers });
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setAskBusy(false);
+    }
+  }, []);
 
   const handleNewChat = useCallback(() => {
     haptic();
     setMessages([]);
     setError(null);
     setStoppedAt(null);
+    setAskCard(null);
     lastSent.current = null;
     setCtxInfo({ tokens: 0, isEstimate: false });
     setConversationId(null);
@@ -414,6 +443,7 @@ export default function App() {
       setConversationId(hist.conversationId ?? id);
       setMessages(hist.messages ?? []);
       setCtxInfo(hist.context ?? null);
+      setAskCard(hist.ask ?? null);
     } catch (_) {}
   }, []);
 
@@ -453,6 +483,7 @@ export default function App() {
       const key = String(conversationId ?? "new");
       if (turnMapRef.current[key]) return;
       setError(null);
+      setAskCard(null);
       updateTurnMap((m) => ({
         ...m,
         [key]: {
@@ -509,6 +540,7 @@ export default function App() {
       lastSent.current = { kind: "regenerate", messageId, conversationId };
       setError(null);
       setStoppedAt(null);
+      setAskCard(null);
       updateTurnMap((m) => ({
         ...m,
         [key]: {
@@ -569,7 +601,7 @@ export default function App() {
       return;
     }
     if (last?.text) {
-      handleSend(last.text, last.attachments ?? null);
+      handleSend(last.text, last.attachments ?? null, last.ask ?? null);
     } else {
       setError(null);
     }
@@ -687,6 +719,9 @@ export default function App() {
             onRegenerate={handleRegenerate}
             liveTurn={openTurn}
             onStopTurn={handleStopTurn}
+            askCard={askCard}
+            askBusy={askBusy}
+            onAnswerAsk={handleAnswerAsk}
             serverBusy={serverBusy}
             stoppedAt={stoppedAt}
             modelOptions={modelOptions}

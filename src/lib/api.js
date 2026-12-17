@@ -15,12 +15,18 @@ export async function startTurn({
   attachments = null,
   model,
   effort,
+  ask = null,
 }) {
   return callEndpoint(
     "startTurn",
-    { text, conversationId, attachments, model, effort },
+    { text, conversationId, attachments, model, effort, ...(ask ? { ask } : {}) },
     { timeoutMs: 6e4 },
   );
+}
+
+// Ответ на живую карточку ask_user: сервер доставляет его телефону вебхуком.
+export async function answerQuestion({ turnId, answers }) {
+  return callEndpoint("answerQuestion", { turnId, answers }, { timeoutMs: 3e4 });
 }
 
 export async function regenerateFrom({ conversationId, messageId, model, effort }) {

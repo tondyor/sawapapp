@@ -1049,3 +1049,199 @@ input:focus-visible {
     scroll-behavior: auto !important;
   }
 }
+
+/* Карточка вопросов ask_user над композером: по одному вопросу, готовые
+   варианты с описаниями, последним всегда «Свой ответ» с полем ввода. */
+.ask-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: #101625;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.45);
+}
+.ask-card--idle {
+  border-color: var(--border);
+}
+.ask-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ask-kicker {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.ask-card--idle .ask-kicker {
+  color: var(--muted);
+}
+.ask-count {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.ask-dots {
+  display: flex;
+  gap: 5px;
+}
+.ask-dot {
+  width: 16px;
+  height: 3px;
+  border-radius: 99px;
+  background: var(--border);
+  transition: background 0.2s;
+}
+.ask-dot.done {
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.ask-dot.on {
+  background: var(--accent);
+}
+.ask-topic {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.ask-q {
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+}
+.ask-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ask-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 11px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  color: var(--text);
+  text-align: left;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+.ask-opt:active {
+  background: var(--panel-strong);
+}
+.ask-opt.on {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.ask-radio {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border-radius: 50%;
+  border: 1.5px solid var(--muted);
+  position: relative;
+}
+.ask-opt.on .ask-radio {
+  border-color: var(--accent);
+}
+.ask-opt.on .ask-radio::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.ask-opt-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ask-opt-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.ask-opt-desc {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+.ask-opt--custom {
+  display: block;
+  padding: 0;
+  background: transparent;
+  border: 1px solid transparent;
+}
+.ask-opt--custom.on {
+  background: var(--panel);
+  border-color: var(--border);
+}
+.ask-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 9px 10px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+.ask-custom-input {
+  display: block;
+  width: calc(100% - 20px);
+  margin: 0 10px 9px;
+  padding: 8px 9px;
+  border-radius: 9px;
+  resize: none;
+  background: #0b111d;
+  border: 1px solid var(--border);
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.35;
+}
+.ask-custom-input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+}
+.ask-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ask-back {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.ask-next {
+  padding: 9px 18px;
+  border-radius: 11px;
+  background: var(--accent);
+  color: #0a0d16;
+  font-size: 13.5px;
+  font-weight: 800;
+}
+.ask-next:disabled {
+  opacity: 0.45;
+}
+.ask-opt:disabled,
+.ask-custom-row:disabled,
+.ask-custom-input:disabled {
+  opacity: 0.6;
+}
