@@ -65,6 +65,15 @@ export async function deleteConversation(conversationId) {
   return callEndpoint("deleteConversation", { conversationId });
 }
 
+// Плагин «Сжать диалог» (меню «+» → Плагины): ручная компактизация истории.
+export async function compactConversation(conversationId) {
+  return callEndpoint(
+    "compactConversation",
+    { conversationId },
+    { timeoutMs: 3e4 },
+  );
+}
+
 // Настройки инструментов интернета (меню «+» → MCP). Без аргумента —
 // вернуть текущие; с { tools } — сохранить и вернуть актуальные.
 export async function fetchUserTools() {

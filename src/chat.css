@@ -640,6 +640,41 @@ input:focus-visible {
   border-radius: 999px;
   transform: translateY(-1px);
 }
+/* Компактизация — служебное действие сжатия истории (авто на пороге
+   или плагин «Сжать диалог»): тот же бейдж, но фиолетовый. */
+.trail-step--compact .trail-badge {
+  color: #a78bfa;
+  background: rgba(167, 139, 250, 0.12);
+  border-color: rgba(167, 139, 250, 0.28);
+}
+.trail--live .trail-step--compact:last-child .trail-badge {
+  animation: badge-pulse-violet 1.6s ease-in-out infinite;
+}
+@keyframes badge-pulse-violet {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(167, 139, 250, 0.3);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(167, 139, 250, 0);
+  }
+}
+/* Пункт плагина в меню «+»: кнопка в стиле строк списка. */
+.mcp-row-btn {
+  appearance: none;
+  width: 100%;
+  background: none;
+  border: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+  border-radius: 8px;
+}
+.mcp-row-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
 .trail--live .trail-step:last-child {
   color: var(--text);
 }

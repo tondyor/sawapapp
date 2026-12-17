@@ -61,7 +61,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v34";
+export const AGENT_VERSION = "sawap-agent-v35";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -438,6 +438,7 @@ export const INGEST_MODULE = [
   'const conversations = table("conversations", {',
   '  id: integer("id").primaryKey(),',
   '  checkpoint: text("checkpoint"),',
+  '  checkpointUpto: integer("checkpoint_upto"),',
   '  summary: text("summary"),',
   "});",
   'const users = table("users", {',
@@ -453,7 +454,7 @@ export const INGEST_MODULE = [
   "export default async function (input) {",
   "  if (!input.turnId && input.kind === \"checkpoint\" && input.done) {",
   "    const content = String(input.result?.content ?? \"\").trim();",
-  "    if (content && input.convId) await db.update(conversations).set({ checkpoint: content }).where(eq(conversations.id, Number(input.convId))).run();",
+  "    if (content && input.convId) await db.update(conversations).set({ checkpoint: content, ...(input.upto ? { checkpointUpto: Number(input.upto) } : {}) }).where(eq(conversations.id, Number(input.convId))).run();",
   "    return { ok: true, checkpoint: true };",
   "  }",
   "  if (!input.turnId && input.kind === \"summary\" && input.done) {",
@@ -2555,9 +2556,11 @@ async function ingest(task, { content, thinking, done, result, error, ask }) {
         ingest: task.ingest,
         kind: task.kind,
         // Адресаты служебных задач (checkpoint/summary/portrait): куда
-        // телефонному модулю писать результат.
+        // телефонному модулю писать результат. upto — курсор компактизации
+        // (checkpoint_upto), пишется вместе с чекпоинтом.
         ...(task.convId ? { convId: task.convId } : {}),
         ...(task.tgId ? { tgId: task.tgId } : {}),
+        ...(task.upto ? { upto: task.upto } : {}),
         content: content || "",
         thinking: thinking || "",
         ...(ask ? { ask } : {}),

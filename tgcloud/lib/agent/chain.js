@@ -39,6 +39,8 @@ async function dispatch(turn, task, extra = {}) {
     startedAt: extra.startedAt ?? Date.now(),
     model: task.model,
     effort: task.effort,
+    // Заметка о компактизации переносится: её показывают размышления хода.
+    ...(turn.llmCtx?.compaction ? { compaction: turn.llmCtx.compaction } : {}),
     ...(extra.resent != null ? { resent: extra.resent } : {}),
   };
   await touch(turn.turnId, {
@@ -183,13 +185,17 @@ export async function advanceTurn({ turnId, tgId, nonce, kind, result, error }) 
     if (next) return { next };
   }
   // Размышления: стрим писал их в llmCtx.thinking, финальный результат
-  // приносит полный текст. Берём более полный из двух.
+  // приносит полный текст. Берём более полный из двух; заметка о
+  // компактизации этого хода идёт первой строкой.
   const streamedThinking = String(turn.llmCtx?.thinking ?? "");
   const resultThinking = String(result?.thinking ?? "");
-  const thinking =
+  const streamedOnly =
     resultThinking.length >= streamedThinking.length
       ? resultThinking
       : streamedThinking;
+  const note = String(turn.llmCtx?.compaction ?? "");
+  const thinking =
+    note && streamedOnly ? `${note}\n${streamedOnly}` : note || streamedOnly;
   const meta = buildMeta({
     started: startedAt,
     model: result?.model ?? null,

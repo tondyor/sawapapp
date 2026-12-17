@@ -93,6 +93,9 @@ export async function startTurn({
   ask = null,
 }) {
   let conv, history, question;
+  // Заметка о запущенной при подготовке хода компактизации: первая строка
+  // размышлений этого хода (живой след и сохранённые размышления ответа).
+  let compactionNote = null;
   // Реальный id user-сообщения хода: regenerate/edit приходят уже с ним,
   // обычный ход получает его из prepareTurn. Клиент подставляет его в UI
   // вместо временного u-<turnId>, чтобы кнопки на сообщении работали.
@@ -150,6 +153,7 @@ export async function startTurn({
     history = prepared.history;
     question = String(text).trim() || "(вложение)";
     userMessageId = prepared.userMessageId ?? null;
+    compactionNote = prepared.compactionNote ?? null;
   }
   const turnId = sanitizeTurnId(requestedTurnId) ?? genTurnId();
   // Выбор хода пишется в llmCtx сразу при создании: chain.chatTask соберёт
@@ -166,7 +170,13 @@ export async function startTurn({
       question,
       answerText: "",
       answerDone: false,
-      llmCtx: { model: selection.model, effort: selection.effort },
+      llmCtx: {
+        model: selection.model,
+        effort: selection.effort,
+        // Переживает перезаписи llmCtx в chain.dispatch: заметку о
+        // компактизации читают stepTurn и advanceTurn.
+        ...(compactionNote ? { compaction: compactionNote } : {}),
+      },
       llmPending: null,
     })
     .returning();
@@ -189,6 +199,14 @@ async function closeError(turn, reason) {
   await touch(turn.turnId, { status: "error", error: reason, llmPending: null });
 }
 
+// Размышления хода для клиента: заметка о компактизации — первой строкой,
+// дальше стрим модели (llmCtx.thinking пишет phoneIngest).
+function turnThinking(ctx) {
+  const note = String(ctx.compaction ?? "");
+  const thinking = String(ctx.thinking ?? "");
+  return note && thinking ? `${note}\n${thinking}` : note || thinking;
+}
+
 async function stepTurn(turn) {
   const tid = turn.turnId;
   const tgId = turn.tgId;
@@ -198,7 +216,7 @@ async function stepTurn(turn) {
     conversationId: turn.conversationId,
     answerText: turn.answerText ?? "",
     // Размышления модели стримятся в llmCtx.thinking (пишет phoneIngest).
-    thinking: String(ctx.thinking ?? ""),
+    thinking: turnThinking(ctx),
     // Вопросы ask_user: живая карточка в Mini App (null, если их не было).
     askUser: ctx.askUser ?? null,
   };

@@ -28,6 +28,7 @@ import {
   totalAttachmentChars,
 } from "../lib/attach.js";
 import { shortModelName, fmtTokens, contextWindowOf } from "../lib/models.js";
+import { compactConversation, errorText } from "../lib/api.js";
 
 const ACCENT = "#7C8CF8";
 
@@ -349,12 +350,12 @@ function ModelSheet({ options, model, effort, onPick }) {
   );
 }
 
-// Шаг инструмента в рассуждениях → { tool, rest } или null.
+// Шаг инструмента (или компактизации) в рассуждениях → { tool, rest } или null.
 // Новый формат пишет имя инструмента сам ("web_search: …"); у старых
 // сохранённых сообщений строка начинается временем "[09:12:01] Ищу…" —
 // время убираем, инструмент определяем по тексту статуса.
 function parseStepLine(line) {
-  const known = /^(web_search|open_url|calculator|datetime|file_inspect|ask_user):\s?/.exec(
+  const known = /^(web_search|open_url|calculator|datetime|file_inspect|ask_user|compact):\s?/.exec(
     line,
   );
   if (known) return { tool: known[1], rest: line.slice(known[1].length) };
@@ -379,7 +380,7 @@ function collectSteps(thinking) {
     const step = parseStepLine(line);
     if (step) {
       out.push({
-        kind: "tool",
+        kind: step.tool === "compact" ? "compact" : "tool",
         tool: step.tool,
         text: step.rest.replace(/^:\s*/, ""),
       });
@@ -429,13 +430,17 @@ function ThinkingBlock({ thinking, open: openProp, onToggle, live = false }) {
           {shownSteps.map((s, i) => (
             <li
               className={
-                "trail-step" + (s.kind === "tool" ? " trail-step--tool" : "")
+                "trail-step" +
+                (s.kind === "tool" ? " trail-step--tool" : "") +
+                (s.kind === "compact" ? " trail-step--compact" : "")
               }
               key={i}
             >
-              {s.kind === "tool" && (
+              {s.kind !== "text" && (
                 <span className="trail-badge">
-                  {TOOL_TITLE[s.tool] ?? s.tool}
+                  {s.kind === "compact"
+                    ? "Компактизация"
+                    : (TOOL_TITLE[s.tool] ?? s.tool)}
                 </span>
               )}
               <span className="trail-text">{s.text}</span>
@@ -815,6 +820,17 @@ function askAnswerText(questions, answers) {
   return ["Ответы на вопросы:", ...lines].join("\n");
 }
 
+// Индикатор загрузки истории при открытии чата из истории.
+function ChatOpening() {
+  return (
+    <div className="chat-opening" role="status" aria-label="Загрузка диалога">
+      <span className="chat-opening-dot" />
+      <span className="chat-opening-dot" />
+      <span className="chat-opening-dot" />
+    </div>
+  );
+}
+
 // Карточка вопросов ask_user: по одному вопросу, готовые варианты с описаниями
 // и всегда последним «Свой ответ» с полем ввода.
 // mode "live" — ход ждёт ответа, ответ уходит на сервер (onSubmit → answerQuestion);
@@ -972,6 +988,8 @@ export function AskCard({ ask, mode, busy, onSubmit }) {
 
 export default function Chat({
   messages,
+  conversationId,
+  opening = false,
   sending,
   error,
   onSend,
@@ -999,17 +1017,27 @@ export default function Chat({
   const [text, setText] = useState("");
   const [pending, setPending] = useState([]);
   const [menuOpen, setMenuOpen] = useState(false);
+  // Плагины: заметка о результате (транзиентная) и флаг запроса сжатия.
+  const [pluginNote, setPluginNote] = useState("");
+  const [compactBusy, setCompactBusy] = useState(false);
   // Попап настроек MCP-инструментов (меню «+»): открывается и закрывается
   // ТОЛЬКО явным кликом/тапом по пункту — hover-логика на мобильных
   // схлопывала попап сразу после тапа (pointerleave после pointerup).
   const [mcpOpen, setMcpOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
+  const [pluginsOpen, setPluginsOpen] = useState(false);
   const [attachBusy, setAttachBusy] = useState(false);
 
   const [attachError, setAttachError] = useState("");
   const [cameraOpen, setCameraOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
+  // Заметка плагина гаснет сама — это не ошибка, а статус.
+  useEffect(() => {
+    if (!pluginNote) return;
+    const t = setTimeout(() => setPluginNote(""), 3000);
+    return () => clearTimeout(t);
+  }, [pluginNote]);
   const taRef = useRef(null);
   const scrollRef = useRef(null);
   const cameraInputRef = useRef(null);
@@ -1119,9 +1147,36 @@ export default function Chat({
   useEffect(() => {
     autosize();
   }, [expanded]);
+  // Плагин «Сжать диалог»: ручная компактизация истории текущего чата.
+  const runCompact = async () => {
+    if (compactBusy) return;
+    haptic();
+    if (!conversationId) {
+      setPluginNote("Сначала отправьте сообщение");
+      return;
+    }
+    setCompactBusy(true);
+    try {
+      const r = await compactConversation(conversationId);
+      setPluginNote(
+        r?.queued
+          ? "Сжатие диалога запущено"
+          : r?.reason === "running"
+            ? "Сжатие уже выполняется"
+            : "Нечего сжимать",
+      );
+    } catch (e) {
+      setPluginNote(errorText(e));
+    } finally {
+      setCompactBusy(false);
+      setMenuOpen(false);
+      setPluginsOpen(false);
+    }
+  };
+
   const submit = () => {
     const t = text.trim();
-    if ((!t && !pending.length) || sending) return;
+    if ((!t && !pending.length) || sending || opening) return;
     haptic();
     setAttachError("");
     setText("");
@@ -1169,7 +1224,7 @@ export default function Chat({
       setAttachBusy(false);
     }
   };
-  const isEmpty = messages.length === 0 && !sending;
+  const isEmpty = messages.length === 0 && !sending && !opening;
   // Строка контекста над композером: полоска + подпись (тап — шторка модели).
   const ctxWindow = contextWindowOf(modelOptions, modelSel?.model);
   const ctxTokens = ctxInfo?.tokens ?? 0;
@@ -1218,6 +1273,7 @@ export default function Chat({
         aria-label="Диалог"
       >
         <div className="chat-inner">
+          {opening && <ChatOpening />}
           {isEmpty && <Welcome onSend={onSend} />}
           {messages.map((m) => (
             <Message
@@ -1272,7 +1328,9 @@ export default function Chat({
             <span className="ctx-row-label">Контекст: {ctxLabel}</span>
           </div>
         )}
-        {attachError && <div className="attach-error">{attachError}</div>}
+        {(attachError || pluginNote) && (
+          <div className="attach-error">{attachError || pluginNote}</div>
+        )}
         {pending.length > 0 && (
           <div className="pending-row">
             {pending.map((a, i) => (
@@ -1429,6 +1487,34 @@ export default function Chat({
                     </div>
                   )}
                 </div>
+                <div className={"mcp-item" + (pluginsOpen ? " open" : "")}>
+                  <button
+                    className="mcp-item-btn"
+                    aria-expanded={pluginsOpen}
+                    onClick={() => {
+                      setMcpOpen(false);
+                      setToolsOpen(false);
+                      setSkillsOpen(false);
+                      setPluginsOpen((v) => !v);
+                    }}
+                  >
+                    Плагины
+                    <span className="mcp-item-hint">›</span>
+                  </button>
+                  {pluginsOpen && (
+                    <div className="mcp-pop" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        className="mcp-row mcp-row-btn"
+                        disabled={compactBusy}
+                        onClick={runCompact}
+                      >
+                        <span className="mcp-row-text">
+                          <span className="mcp-row-title">Сжать диалог</span>
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -1474,7 +1560,7 @@ export default function Chat({
             <button
               className="send"
               onClick={submit}
-              disabled={!text.trim() && !pending.length}
+              disabled={opening || (!text.trim() && !pending.length)}
               aria-label="Отправить"
             >
               <IconSend size={20} />

@@ -50,6 +50,9 @@ export const conversations = table(
     tgId: integer("tg_id").notNull(),
     title: text("title"),
     checkpoint: text("checkpoint"),
+    // Курсор компактизации: id последнего сообщения, покрытого checkpoint.
+    // Сжатие инкрементальное — следующий проход берёт сообщения после него.
+    checkpointUpto: integer("checkpoint_upto"),
     // Короткое резюме всего чата (память о переписке). Пишет фоновый таск
     // digestChats один раз для чатов без резюме; вход для портрета.
     summary: text("summary"),

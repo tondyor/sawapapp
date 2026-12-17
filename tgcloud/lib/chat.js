@@ -2,7 +2,7 @@
 // Все чтения сообщений фильтруются по tg_id из initData — доступ к чужим
 // перепискам запрещён на уровне запросов. Сжатие длинной истории (чекпоинт)
 // выполняется телефоном в фоне, ход оно не блокирует.
-import { db } from "sdk";
+import { db, cache } from "sdk";
 import { eq, and, desc, gt, inArray } from "sdk/db";
 import { users, conversations, messages, messageFiles, turns } from "../schema.js";
 import {
@@ -13,10 +13,19 @@ import {
 import { getChatModel } from "./nvidia.js";
 import { sendTaskAsync } from "./relay.js";
 
-// Сжатие истории — только у самого окна моделей (1M): отдельный лимит 250k
-// убран, индикатор контекста в Mini App считается от полного окна.
-const COMPACT_TOKEN_LIMIT = 1e6;
+// Сжатие истории инкрементальное: курсор conversations.checkpoint_upto —
+// id последнего сообщения, покрытого чекпоинтом. Порог считается по НЕсжатой
+// части истории. Сводка пишется только двумя путями: автосжатие харнеса на
+// пороге (compactIfNeeded при подготовке хода) и прямая команда пользователя
+// (эндпоинт compactConversation → requestCheckpoint). Никакой предзаписи
+// сводки в фоне не существует.
+const COMPACT_TOKEN_LIMIT = 600_000;
 const CHARS_PER_TOKEN = 4;
+// Порция сообщений в одном задании сжатия: курсор уходит до последнего
+// включённого сообщения, остальное доожмут следующие проходы.
+const COMPACT_MAX_MESSAGES = 800;
+// Лок «сжатие уже выполняется» в платформенном кэше (10 минут).
+const COMPACT_LOCK_TTL = 600;
 
 export function estimateHistoryTokens(rows) {
   let chars = 0;
@@ -25,17 +34,103 @@ export function estimateHistoryTokens(rows) {
 }
 
 const CHECKPOINT_PROMPT = [
-  "Ты — модуль сжатия контекста чата. Сожми историю диалога в чекпоинт по шаблону ниже.",
+  "Ты — модуль памяти чата. Обнови чекпоинт диалога с учётом новых сообщений.",
+  "",
+  "Правила:",
+  "- Новые сообщения важнее текущего чекпоинта: противоречащее, дополняющее и исполненное приводит чекпоинт к актуальному состоянию.",
+  "- Сохраняй всё значимое для продолжения диалога: факты, имена, числа, решения, договорённости, предпочтения, незакрытые вопросы и обещанные шаги.",
+  "- Устаревшее убирай, повторяющееся объединяй. Ничего не додумывай.",
+  "- Пиши по-русски, сжато, без вступлений и пояснений.",
   "Формат ответа — строго:",
   "<conversation-checkpoint>",
-  "... краткое резюме: факты, имена, числа, решения, договорённости, незакрытые вопросы ...",
+  "...обновлённое резюме диалога...",
   "</conversation-checkpoint>",
-  "Сохрани всё значимое для продолжения диалога. Без вступлений и пояснений.",
 ].join("\n");
 
-// Сжатие истории выполняет телефон (модель не вызывается из изолята):
-// задание уходит вебхуком, результат телефон вернёт колбэком, чекпоинт
-// сохранится к следующему ходу.
+// Несжатые сообщения диалога: всё после курсора checkpoint_upto.
+async function uncompactedRows(conv, cols = { content: messages.content }) {
+  return db
+    .select(cols)
+    .from(messages)
+    .where(
+      conv.checkpointUpto
+        ? and(
+            eq(messages.conversationId, conv.id),
+            eq(messages.tgId, conv.tgId),
+            gt(messages.id, conv.checkpointUpto),
+          )
+        : and(
+            eq(messages.conversationId, conv.id),
+            eq(messages.tgId, conv.tgId),
+          ),
+    )
+    .all();
+}
+
+// Сжатие выполняет телефон (модель не вызывается из изолята): задание уходит
+// вебхуком, результат телефон вернёт колбэком — чекпоинт и курсор сохранятся
+// к следующему ходу. Ручной вызов (плагин «Сжать диалог») идёт без порога.
+export async function requestCheckpoint(conv) {
+  const rows = await uncompactedRows(conv, {
+    id: messages.id,
+    role: messages.role,
+    content: messages.content,
+  });
+  const usable = rows
+    .filter((m) => m.role === "user" || m.role === "assistant")
+    .slice(0, COMPACT_MAX_MESSAGES);
+  if (!usable.length) return { skipped: "empty", estimate: 0 };
+  const key = `ckpt:${conv.id}`;
+  let locked = true;
+  try {
+    locked = await cache.add(key, 1, { ttl: COMPACT_LOCK_TTL });
+  } catch (_) {
+    locked = true; // кэш недоступен — не блокируем, риск дубля мал
+  }
+  if (!locked) return { skipped: "running", estimate: 0 };
+  try {
+    const model = await getChatModel();
+    const body = [
+      conv.checkpoint ? `[Текущий чекпоинт]\n${conv.checkpoint}` : null,
+      usable
+        .map(
+          (m) =>
+            `${m.role === "user" ? "Пользователь" : "SAWAP"}: ${String(m.content ?? "").slice(0, 1500)}`,
+        )
+        .join("\n"),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    await sendTaskAsync({
+      type: "llm",
+      turnId: null,
+      kind: "checkpoint",
+      ingest: "none",
+      convId: conv.id,
+      // Курсор уходит телефону: колбэк запишет его вместе с чекпоинтом.
+      upto: usable[usable.length - 1].id,
+      model,
+      messages: [
+        { role: "system", content: CHECKPOINT_PROMPT },
+        { role: "user", content: body },
+      ],
+      opts: { temperature: 0.2, maxTokens: 3e3, reasoningEffort: "low" },
+    });
+    const estimate = estimateHistoryTokens(usable);
+    return {
+      queued: true,
+      estimate,
+      note: `compact: Сжимаю историю диалога (~${Math.max(1, Math.round(estimate / 1000))}k токенов)`,
+    };
+  } catch (e) {
+    try {
+      await cache.delete(key);
+    } catch (_) {}
+    throw e;
+  }
+}
+
+// Автосжатие харнеса: только когда несжатая часть истории достигла порога.
 export async function compactIfNeeded(conv) {
   const base = {
     checkpoint: conv?.checkpoint ?? null,
@@ -43,39 +138,17 @@ export async function compactIfNeeded(conv) {
     estimate: 0,
   };
   if (!conv?.id) return base;
-  const rows = await db
-    .select({ content: messages.content })
-    .from(messages)
-    .where(eq(messages.conversationId, conv.id))
-    .all();
+  const rows = await uncompactedRows(conv);
   const estimate = estimateHistoryTokens(rows);
   base.estimate = estimate;
   if (estimate <= COMPACT_TOKEN_LIMIT) return base;
   try {
-    const model = await getChatModel();
-    const body = rows
-      .map(
-        (m) =>
-          `${m.role === "user" ? "Пользователь" : "Ассистент"}: ${String(m.content ?? "").slice(0, 1500)}`,
-      )
-      .join("\n");
-    await sendTaskAsync({
-      type: "llm",
-      turnId: null,
-      kind: "checkpoint",
-      ingest: "none",
-      convId: conv.id,
-      model,
-      messages: [
-        { role: "system", content: CHECKPOINT_PROMPT },
-        { role: "user", content: body.slice(0, 120e3) },
-      ],
-      opts: { temperature: 0.2, maxTokens: 3e3, reasoningEffort: "low" },
-    });
-    return { ...base, compacted: "queued" };
+    const r = await requestCheckpoint(conv);
+    if (r.queued) return { ...base, compacted: "queued", note: r.note };
   } catch (_) {
-    return base;
+    // Телефон недоступен — сжатие повторится на следующем ходе, ход не мешаем.
   }
+  return base;
 }
 
 // Пользователь: строка создаётся/обновляется при открытии Mini App —
@@ -360,7 +433,16 @@ export async function prepareTurn({
   const compacted = await compactIfNeeded(conv);
   conv = { ...conv, checkpoint: compacted.checkpoint };
   const model = await getChatModel();
-  return { user: userRow, conv, history, model, userMessageId };
+  return {
+    user: userRow,
+    conv,
+    history,
+    model,
+    userMessageId,
+    // Заметка о запущенном автосжатии: попадает первой строкой в размышления
+    // этого хода (llmCtx.compaction → stepTurn/advanceTurn).
+    ...(compacted.note ? { compactionNote: compacted.note } : {}),
+  };
 }
 
 export async function finishTurn(conv, replyText, meta = null) {
@@ -384,19 +466,27 @@ export async function getActiveAsk(convId, tgId) {
     if (a.state === "answered") return null;
     const askedAt = Number(a.askedAt) || 0;
     if (!askedAt) continue;
-    const newer = await db
-      .select()
+    // db-рантайм изолята не биндит Date-объекты (unsupported value type),
+    // поэтому берём последнее сообщение пользователя и сравниваем время в JS.
+    const newerRows = await db
+      .select({ createdAt: messages.createdAt })
       .from(messages)
       .where(
         and(
           eq(messages.conversationId, convId),
           eq(messages.tgId, tgId),
           eq(messages.role, "user"),
-          gt(messages.createdAt, new Date(askedAt)),
         ),
       )
-      .get();
-    if (newer) return null;
+      .orderBy(desc(messages.id))
+      .limit(1)
+      .all();
+    const newerAt = newerRows[0]
+      ? newerRows[0].createdAt instanceof Date
+        ? newerRows[0].createdAt.getTime()
+        : Number(newerRows[0].createdAt) || 0
+      : 0;
+    if (newerAt > askedAt) return null;
     return {
       state: a.state === "expired" ? "expired" : "asked",
       askedAt,
