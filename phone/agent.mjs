@@ -61,7 +61,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v36";
+export const AGENT_VERSION = "sawap-agent-v37";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -1025,8 +1025,13 @@ function stopLocaltunnel() {
   }
 }
 
-async function startLocaltunnel() {
-  if (ltProc || ltStarting) return;
+// refresh=true — поднять замену параллельно с работающим туннелем
+// (make-before-break): старый процесс гасится только после того, как адрес
+// нового зарегистрирован в settings. loca.lt умирает каждые ~5 минут; старый
+// код убивал туннель, ждал 30 с и оставлял сервис без публичного адреса.
+async function startLocaltunnel({ refresh = false } = {}) {
+  if (ltStarting) return;
+  if (ltProc && !refresh) return;
   ltStarting = true;
   let cli = null;
   try {
@@ -1038,43 +1043,59 @@ async function startLocaltunnel() {
     log("localtunnel недоступен — остаёмся на cloudflared");
     return;
   }
-  if (ltProc) return;
   const p = spawn(process.execPath, [cli, String(port()), LT_PKG], {
     stdio: ["ignore", "pipe", "pipe"],
   });
-  ltProc = p;
   let tail = "";
   let got = false;
+  let dead = false;
   const onData = (d) => {
     const s = String(d);
     tail = (tail + s).slice(-4000);
     const m = s.match(/https:\/\/[a-z0-9-]+\.(?:loca\.lt|localtunnel\.me)/i);
     if (m && !got) {
       got = true;
+      const old = ltProc;
+      ltProc = p;
       activeTunnel = "localtunnel";
       state.tunnelUrl = m[0];
       log("TUNNEL (localtunnel):", m[0]);
-      register(m[0]).catch(() => {});
+      register(m[0])
+        .then(() => {
+          if (old && old !== p) {
+            try { old.kill("SIGKILL"); } catch (_) {}
+          }
+        })
+        .catch(() => {});
     }
   };
   p.stdout.on("data", onData);
   p.stderr.on("data", onData);
-  const restartLt = (why) => {
-    if (ltProc !== p) return;
-    ltProc = null;
-    lastLocaltunnelOutput = tail.replace(/\s+/g, " ").trim().slice(-1500);
-    if (activeTunnel === "localtunnel") {
-      activeTunnel = null;
-      state.tunnelUrl = null;
+  const onDead = (why) => {
+    if (dead) return;
+    dead = true;
+    if (ltProc === p) {
+      // Умер обслуживающий туннель: зарегистрированного адреса больше нет.
+      ltProc = null;
+      lastLocaltunnelOutput = tail.replace(/\s+/g, " ").trim().slice(-1500);
+      if (activeTunnel === "localtunnel") {
+        activeTunnel = null;
+        state.tunnelUrl = null;
+      }
+      log("localtunnel restart:", why, "— через 5 с");
+      if (lastLocaltunnelOutput) log("localtunnel output:", lastLocaltunnelOutput);
+      setTimeout(() => startLocaltunnel().catch(() => {}), 5000);
+    } else if (!got) {
+      // Умер кандидат, не давший адреса. Обслуживающий туннель (если был)
+      // продолжает работать — пробуем снова без паузы на «нечего терять».
+      if (ltProc) return;
+      setTimeout(() => startLocaltunnel().catch(() => {}), 5000);
     }
-    log("localtunnel restart:", why, "— через 30 с");
-    if (lastLocaltunnelOutput) log("localtunnel output:", lastLocaltunnelOutput);
-    setTimeout(() => startLocaltunnel().catch(() => {}), 30000);
   };
-  p.on("exit", (code) => restartLt("exit " + code));
-  p.on("error", (e) => restartLt("spawn error " + String(e?.message ?? e)));
+  p.on("exit", (code) => onDead("exit " + code));
+  p.on("error", (e) => onDead("spawn error " + String(e?.message ?? e)));
   setTimeout(() => {
-    if (!got && ltProc === p) {
+    if (!got) {
       log("localtunnel: адрес не появился за 90 с — перезапуск");
       try { p.kill("SIGKILL"); } catch (_) {}
     }
@@ -1139,12 +1160,15 @@ function startTunnel() {
       cfGotUrl = true;
       tunnelAttempt = 0;
       tunnelBackoffMs = 5000;
-      // cloudflared с TLS — основной; резервный localtunnel больше не нужен.
+      // cloudflared с TLS — основной. Резервный localtunnel гасим только после
+      // регистрации нового адреса: пока регистрация не прошла, резервный
+      // продолжает обслуживать трафик по старому адресу.
       activeTunnel = "cloudflare";
-      stopLocaltunnel();
       state.tunnelUrl = m[0];
       log("TUNNEL:", m[0]);
-      register(m[0]).catch(() => {});
+      register(m[0])
+        .then(() => { stopLocaltunnel(); })
+        .catch(() => {});
     }
   }
   cf.stdout.on("data", capture);
@@ -1187,7 +1211,9 @@ function startTunnelHealthWatch() {
       if (fails < 2) return;
       fails = 0;
       if (activeTunnel === "localtunnel") {
-        try { ltProc?.kill("SIGKILL"); } catch (_) {}
+        // Make-before-break: замена поднимается параллельно, обслуживающий
+        // туннель гасится только после регистрации нового адреса.
+        startLocaltunnel({ refresh: true }).catch(() => {});
       } else {
         try { cfProc?.kill("SIGKILL"); } catch (_) {}
       }

@@ -146,6 +146,13 @@ assert.match(src, /spawnSupervisor\(\{ adopt: false, why: "update" \}\)/, "об�
 assert.match(src, /requestRestart\(\);/, "отложенный перезапуск идёт через requestRestart");
 assert.match(src, /if \(fails < 2\) return;/, "туннель гасится только после двух подряд сбоев");
 assert.match(src, /termux-wake-lock/, "агент берёт собственный wake-lock");
+// Туннель без «мёртвых окон»: замена поднимается параллельно, старый гасится
+// после регистрации нового адреса.
+assert.match(src, /startLocaltunnel\(\{ refresh: true \}\)/, "health-watch поднимает замену, а не убивает туннель");
+assert.match(src, /if \(ltProc && !refresh\) return/, "без refresh живой туннель не пересоздаётся");
+assert.match(src, /old\.kill\("SIGKILL"\)/, "старый туннель гасится после регистрации нового");
+assert.doesNotMatch(src, /— через 30 с/, "30-секундная пауза без туннеля удалена");
+assert.match(src, /startLocaltunnel\(\)\.catch\(\(\) => \{\}\), 5000\)/, "рестарт умершего туннеля через 5 с");
 
 // Модуль heartbeat (исполняется в изоляте платформы) обязан быть валидным JS.
 const modDir = mkdtempSync(path.join(tmpdir(), "sawap-mod-"));
