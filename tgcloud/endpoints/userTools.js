@@ -5,13 +5,21 @@ import { ensureUser } from "../lib/chat.js";
 
 // Имена совпадают со схемами OPENAI_TOOLS телефон-агента (v13): сервер
 // кладёт включённые в задание, телефон фильтрует по списку.
-const ALLOWED = ["web_search", "open_url", "calculator", "datetime", "file_inspect"];
+const ALLOWED = [
+  "web_search",
+  "open_url",
+  "calculator",
+  "datetime",
+  "file_inspect",
+  "ask_user",
+];
 const DEFAULTS = {
   web_search: true,
   open_url: true,
   calculator: true,
   datetime: true,
   file_inspect: true,
+  ask_user: true,
 };
 
 function normalizeTools(raw) {

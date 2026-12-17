@@ -355,7 +355,7 @@ function ModelSheet({ options, model, effort, onPick }) {
 // сохранённых сообщений строка начинается временем "[09:12:01] Ищу…" —
 // время убираем, инструмент определяем по тексту статуса.
 function parseStepLine(line) {
-  const known = /^(web_search|open_url|calculator|datetime|file_inspect):\s?/.exec(
+  const known = /^(web_search|open_url|calculator|datetime|file_inspect|ask_user):\s?/.exec(
     line,
   );
   if (known) return { tool: known[1], rest: line.slice(known[1].length) };
@@ -1417,6 +1417,7 @@ export default function Chat({
                         ["calculator", "Калькулятор"],
                         ["datetime", "Дата и время"],
                         ["file_inspect", "Файлы"],
+                        ["ask_user", "Вопросы"],
                       ].map(([key, title]) => (
                         <label className="mcp-row" key={key}>
                           <span className="mcp-row-text">
