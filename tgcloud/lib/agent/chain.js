@@ -12,6 +12,7 @@ import {
   buildMeta,
   getHistory,
   getConversationById,
+  resolveCheckpoint,
   saveTurnTrace,
 } from "../chat.js";
 import { sendFinal } from "../chatDraft.js";
@@ -93,8 +94,11 @@ async function chatTask(ctx) {
     Array.isArray(lastUser?.meta?.attachments) && lastUser.meta.attachments.length
       ? lastUser.meta.attachments
       : null;
+  // Чекпоинт уходит в контекст только пока он соответствует истории:
+  // после отката к более раннему сообщению его якорь удалён.
+  const ck = await resolveCheckpoint(conv);
   const messages = await buildLlmMessages(history, {
-    checkpoint: conv?.checkpoint ?? null,
+    checkpoint: ck.checkpoint,
     attachments,
   });
   // Файлы текущего сообщения: разбирает file_inspect на телефоне. Картинки

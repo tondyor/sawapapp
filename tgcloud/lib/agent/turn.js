@@ -11,7 +11,7 @@ import {
   prepareTurn,
   getHistory,
   getConversationById,
-  deleteMessagesAfter,
+  rewindHistory,
   finishTurn,
   buildMeta,
   describeCompaction,
@@ -102,6 +102,9 @@ export async function startTurn({
   // обычный ход получает его из prepareTurn. Клиент подставляет его в UI
   // вместо временного u-<turnId>, чтобы кнопки на сообщении работали.
   let userMessageId = null;
+  // Сжатие сброшено (откат пересёк точку сжатия): клиент по флагу гасит блок
+  // «Сжатие сессии».
+  let compactionInvalidated = false;
   if (fromMessageId) {
     conv = await getConversationById(Number(conversationId) || 0, tgUser.id);
     if (!conv) {
@@ -126,7 +129,8 @@ export async function startTurn({
       throw e;
     }
     userMessageId = msg.id;
-    await deleteMessagesAfter(conv.id, tgUser.id, msg.id);
+    const rewound = await rewindHistory(conv, msg.id);
+    compactionInvalidated = rewound.compactionInvalidated;
     history = await getHistory(conv.id, tgUser.id);
     question = String(msg.content ?? "").trim();
   } else {
@@ -192,6 +196,7 @@ export async function startTurn({
     conversationId: conv.id,
     status: row.status,
     userMessageId,
+    compactionInvalidated,
   };
 }
 

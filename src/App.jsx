@@ -599,6 +599,9 @@ export default function App() {
           model: modelSel?.model,
           effort: modelSel?.effort,
         });
+        // Откат пересёк точку сжатия — сжатой версии больше нет, блок
+        // «Сжатие сессии» исчезает (его якорь удалён вместе с хвостом).
+        if (res?.compactionInvalidated) setCompaction(null);
         const cid = String(res.conversationId ?? conversationId);
         updateTurnMap((m) => {
           const e = m[key] ?? {
@@ -655,6 +658,9 @@ export default function App() {
           model: modelSel?.model,
           effort: modelSel?.effort,
         });
+        // Откат пересёк точку сжатия — сжатой версии больше нет, блок
+        // «Сжатие сессии» исчезает (его якорь удалён вместе с хвостом).
+        if (st?.compactionInvalidated) setCompaction(null);
         const cid = String(st.conversationId ?? conversationId);
         updateTurnMap((m) => {
           const e = m[key] ?? {

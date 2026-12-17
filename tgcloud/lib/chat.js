@@ -12,6 +12,7 @@ import {
 } from "./config.js";
 import { getChatModel } from "./nvidia.js";
 import { sendTaskAsync } from "./relay.js";
+import { shouldInvalidateCompaction } from "./compaction.js";
 
 // Сжатие истории инкрементальное: курсор conversations.checkpoint_upto —
 // id последнего сообщения, покрытого чекпоинтом. Порог считается по НЕсжатой
@@ -76,7 +77,11 @@ async function uncompactedRows(conv, cols = { content: messages.content }) {
 // и записывает событие compaction: клиент по нему показывает блок
 // «Сжатие сессии» (before — размер сессии по формуле панели на момент нажатия).
 export async function requestCheckpoint(conv, { manual = false, before = 0 } = {}) {
-  const rows = await uncompactedRows(conv, {
+  // Вход сжатия — разрешённое состояние: сводка, описывающая уже удалённые
+  // сообщения (был откат), не база для «новое важнее старого», а мусор.
+  const ck = await resolveCheckpoint(conv);
+  const base = { ...conv, checkpoint: ck.checkpoint, checkpointUpto: ck.checkpointUpto };
+  const rows = await uncompactedRows(base, {
     id: messages.id,
     role: messages.role,
     content: messages.content,
@@ -103,7 +108,7 @@ export async function requestCheckpoint(conv, { manual = false, before = 0 } = {
   try {
     const model = await getChatModel();
     const body = [
-      conv.checkpoint ? `[Текущий чекпоинт]\n${conv.checkpoint}` : null,
+      base.checkpoint ? `[Текущий чекпоинт]\n${base.checkpoint}` : null,
       usable
         .map(
           (m) =>
@@ -173,10 +178,14 @@ export async function estimateSessionTokens(convId, tgId) {
 export async function describeCompaction(conv) {
   const meta = conv?.compaction;
   if (!meta || !Number(meta.upto)) return null;
+  // Сводка, описывающая уже удалённые сообщения (был откат), события
+  // сжатия не представляет — блока «Сжатие сессии» нет.
+  const ck = await resolveCheckpoint(conv);
+  if (ck.stale) return null;
   const upto = Number(meta.upto);
   const before = Number(meta.before) || 0;
   const at = Number(meta.at) || 0;
-  const done = (Number(conv.checkpointUpto) || 0) >= upto;
+  const done = (Number(ck.checkpointUpto) || 0) >= upto;
   if (!done) {
     const failed = Date.now() - at > COMPACT_STALE_MS;
     return { status: failed ? "failed" : "pending", before, upto, at, after: null, text: null };
@@ -195,7 +204,7 @@ export async function describeCompaction(conv) {
     .limit(MAX_HISTORY_MESSAGES)
     .all();
   const after =
-    Math.round(String(conv.checkpoint ?? "").length / 4) +
+    Math.round(String(ck.checkpoint ?? "").length / 4) +
     estimateHistoryTokens(tail) +
     Math.round(String(SYSTEM_PROMPT).length / 4);
   return {
@@ -204,24 +213,69 @@ export async function describeCompaction(conv) {
     upto,
     at,
     after,
-    text: String(conv.checkpoint ?? ""),
+    text: String(ck.checkpoint ?? ""),
   };
+}
+
+// Сжатая версия диалога валидна, только если сообщение-якорь
+// (checkpoint_upto) ещё существует: после отката к более раннему сообщению
+// якорь удаляется, и сводка перестаёт соответствовать истории. Проверка
+// закрывает и гонку с телефоном: результат уже запущенного сжатия может
+// прийти после отката, а запись телефона безусловна (phone/agent.mjs) —
+// сводку с удалённым якорем гасим при первом же чтении.
+export async function resolveCheckpoint(conv) {
+  if (!conv?.checkpoint)
+    return { checkpoint: null, checkpointUpto: null, stale: false };
+  const upto = Number(conv.checkpointUpto) || 0;
+  const anchor = upto
+    ? await db
+        .select({ id: messages.id })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.conversationId, conv.id),
+            eq(messages.tgId, conv.tgId),
+            eq(messages.id, upto),
+          ),
+        )
+        .get()
+    : null;
+  if (anchor)
+    return { checkpoint: conv.checkpoint, checkpointUpto: upto, stale: false };
+  // Якоря нет: сводка описывает удалённые сообщения — сбрасываем её вместе
+  // с курсором и событием ручного сжатия.
+  await db
+    .update(conversations)
+    .set({ checkpoint: null, checkpointUpto: null, compaction: null })
+    .where(eq(conversations.id, conv.id));
+  return { checkpoint: null, checkpointUpto: null, stale: true };
 }
 
 // Автосжатие харнеса: только когда несжатая часть истории достигла порога.
 export async function compactIfNeeded(conv) {
   const base = {
-    checkpoint: conv?.checkpoint ?? null,
+    checkpoint: null,
     compacted: false,
     estimate: 0,
   };
   if (!conv?.id) return base;
-  const rows = await uncompactedRows(conv);
+  // Порог считается по разрешённому курсору: висячий курсор (после отката)
+  // иначе навсегда исключил бы оставшуюся историю из пережатия.
+  const ck = await resolveCheckpoint(conv);
+  base.checkpoint = ck.checkpoint;
+  const rows = await uncompactedRows({
+    ...conv,
+    checkpointUpto: ck.checkpointUpto,
+  });
   const estimate = estimateHistoryTokens(rows);
   base.estimate = estimate;
   if (estimate <= COMPACT_TOKEN_LIMIT) return base;
   try {
-    const r = await requestCheckpoint(conv);
+    const r = await requestCheckpoint({
+      ...conv,
+      checkpoint: ck.checkpoint,
+      checkpointUpto: ck.checkpointUpto,
+    });
     if (r.queued) return { ...base, compacted: "queued", note: r.note };
   } catch (_) {
     // Телефон недоступен — сжатие повторится на следующем ходе, ход не мешаем.
@@ -720,7 +774,7 @@ export async function deleteFilesForMessages(messageIds) {
   await db.delete(messageFiles).where(inArray(messageFiles.messageId, ids));
 }
 
-export async function deleteMessagesAfter(convId, tgId, messageId) {
+async function deleteMessagesAfter(convId, tgId, messageId) {
   const doomed = await db
     .select({ id: messages.id })
     .from(messages)
@@ -742,4 +796,25 @@ export async function deleteMessagesAfter(convId, tgId, messageId) {
       ),
     );
   await deleteFilesForMessages(doomed.map((m) => m.id));
+}
+
+// Откат к сообщению (повторная генерация / правка): удаляем хвост истории.
+// Если откат пересекает точку сжатия, сводка описывает уже удалённые
+// сообщения — гасим её (чекпоинт, курсор, событие сжатия), чтобы в контекст
+// не попала информация по отброшенной ветке.
+export async function rewindHistory(conv, messageId) {
+  await deleteMessagesAfter(conv.id, conv.tgId, messageId);
+  const crossed = shouldInvalidateCompaction(
+    {
+      checkpointUpto: conv?.checkpointUpto ?? null,
+      compactionUpto: conv?.compaction?.upto ?? null,
+    },
+    messageId,
+  );
+  if (!crossed) return { compactionInvalidated: false };
+  await db
+    .update(conversations)
+    .set({ checkpoint: null, checkpointUpto: null, compaction: null })
+    .where(eq(conversations.id, conv.id));
+  return { compactionInvalidated: true };
 }

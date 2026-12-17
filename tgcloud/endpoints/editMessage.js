@@ -3,7 +3,7 @@ import { eq } from "sdk/db";
 import { conversations, messages } from "../schema.js";
 import {
   getConversationById,
-  deleteMessagesAfter,
+  rewindHistory,
 } from "../lib/chat.js";
 import { startTurn } from "../lib/agent/turn.js";
 import { MAX_MESSAGE_CHARS } from "../lib/config.js";
@@ -47,7 +47,7 @@ export default async function (input, ctx) {
       .set({ title: content.slice(0, 80) })
       .where(eq(conversations.id, conv.id));
   }
-  await deleteMessagesAfter(conv.id, tgUser.id, messageId);
+  const rewound = await rewindHistory(conv, messageId);
   // Отредактированное сообщение перегенерируется на телефоне:
   // тот же механизм, что и обычный ход.
   try {
@@ -64,6 +64,7 @@ export default async function (input, ctx) {
       conversationId: conv.id,
       turnId: st.turnId,
       status: st.status,
+      compactionInvalidated: rewound.compactionInvalidated,
     };
   } catch (e) {
     const msg = String(e?.message ?? e);
