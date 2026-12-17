@@ -568,6 +568,76 @@ export async function answerQuestion({ turnId, tgId, answers }) {
   return { ok: true, status: "answered" };
 }
 
+// Отмена карточки вопросов («Отмена» на карточке): ход останавливается
+// (если он ещё жив), вопрос помечается cancelled — карточка не возвращается,
+// пока пользователь не напишет новое сообщение. Состояние живёт в
+// llmCtx.askUser.state, поэтому переживает перезапуск приложения.
+export async function cancelAsk({ turnId, tgId }) {
+  const tid = sanitizeTurnId(turnId);
+  if (!tid) {
+    const e = new Error("Не удалось отменить вопрос. Попробуйте ещё раз.");
+    e.code = "BAD_TURN";
+    throw e;
+  }
+  const turn = await loadOwnedTurn(tid, tgId);
+  if (!turn) return { ok: true, status: "gone" }; // хода нет — карточки всё равно не должно быть
+  const ctx = turn.llmCtx ?? {};
+  const ask = ctx.askUser;
+  if (!ask || !Array.isArray(ask.questions) || !ask.questions.length) {
+    return { ok: true, status: turn.status };
+  }
+  if (ask.state === "cancelled" || ask.state === "answered") {
+    return { ok: true, status: turn.status };
+  }
+  const nextAsk = { ...ask, state: "cancelled", cancelledAt: Date.now() };
+  const nextCtx = { ...ctx, askUser: nextAsk };
+  const conv = await getConversationById(turn.conversationId, tgId);
+  if (TERMINAL.includes(turn.status)) {
+    // Ход уже завершён (таймаут/ручная остановка): просто гасим карточку.
+    await touch(tid, { llmPending: null, llmCtx: nextCtx });
+    return { ok: true, status: turn.status };
+  }
+  const partial = String(turn.answerText ?? "").trim();
+  if (partial && conv) {
+    // Частичный ответ — настоящий контент: сохраняем с вопросами в meta.
+    try {
+      const m = await finishTurn(
+        conv,
+        partial,
+        buildMeta({
+          started: ctx?.startedAt ?? Date.now(),
+          model: ctx?.model ?? null,
+          reasoningEffort: ctx?.effort ?? null,
+          thinking: turnThinking(ctx),
+          error: "stopped by user",
+          ask: nextAsk,
+          trace: "stopped",
+        }),
+      );
+      await touch(tid, {
+        status: "stopped",
+        answerDone: true,
+        answerMessageId: m.id,
+        llmPending: null,
+        llmCtx: nextCtx,
+      });
+      await sendCancel(tid);
+      return { ok: true, status: "stopped", saved: true };
+    } catch (_) {}
+  }
+  // Частичного текста нет: сохраняем трассу (размышления + вопросы).
+  try {
+    await saveTurnTrace(
+      conv,
+      { ...turn, llmCtx: nextCtx },
+      { status: "stopped", error: "Вопросы отменены пользователем." },
+    );
+  } catch (_) {}
+  await touch(tid, { status: "stopped", llmPending: null, llmCtx: nextCtx });
+  await sendCancel(tid);
+  return { ok: true, status: "stopped" };
+}
+
 export async function stopTurn({ turnId, tgId }) {
   const tid = sanitizeTurnId(turnId);
   if (!tid) {

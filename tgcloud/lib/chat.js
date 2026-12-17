@@ -583,7 +583,9 @@ export async function saveTurnTrace(conv, turn, { status = "error", error = null
 
 // Активная карточка ask_user последнего хода диалога: клиент показывает её
 // после остановки хода, пока пользователь не ответил и не написал новое
-// сообщение. answered или более новое user-сообщение гасят карточку.
+// сообщение. answered пришедших ответов или более новое user-сообщение
+// гасят карточку; cancelled (кнопка «Отмена») гасит её до следующего
+// сообщения пользователя.
 export async function getActiveAsk(convId, tgId) {
   const rows = await db
     .select()
@@ -595,7 +597,7 @@ export async function getActiveAsk(convId, tgId) {
   for (const r of rows) {
     const a = r.llmCtx?.askUser;
     if (!a || !Array.isArray(a.questions) || !a.questions.length) continue;
-    if (a.state === "answered") return null;
+    if (a.state === "answered" || a.state === "cancelled") return null;
     const askedAt = Number(a.askedAt) || 0;
     if (!askedAt) continue;
     // db-рантайм изолята не биндит Date-объекты (unsupported value type),

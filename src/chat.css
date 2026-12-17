@@ -553,26 +553,17 @@ input:focus-visible {
   margin-top: 10px;
   max-width: 100%;
 }
+/* Простая строка без «пилюли»: всегда акцентный (синий), раскрытие — в списке. */
 .trail-toggle {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   min-height: 32px;
   padding: 0 11px 0 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.03);
-  color: var(--muted);
+  color: var(--accent);
   font-size: 12px;
   font-weight: 600;
-  transition:
-    background 160ms var(--ease-out),
-    color 160ms var(--ease-out),
-    transform 120ms var(--ease-out);
-}
-.trail-toggle:hover {
-  color: var(--text);
-  background: rgba(255, 255, 255, 0.06);
+  transition: transform 120ms var(--ease-out);
 }
 .trail-toggle:active {
   transform: scale(0.97);
@@ -587,7 +578,8 @@ input:focus-visible {
   transform: rotate(180deg);
 }
 .trail-count {
-  color: rgba(152, 161, 184, 0.75);
+  color: var(--accent);
+  opacity: 0.72;
   font-weight: 500;
 }
 .trail-list {
@@ -1139,12 +1131,13 @@ input:focus-visible {
 
 /* Карточка вопросов ask_user над композером: по одному вопросу, готовые
    варианты с описаниями, последним всегда «Свой ответ» с полем ввода. */
+/* Карточка не сжимается и не скроллится внутри: вся высота отдаётся
+   контенту, чат при необходимости ужимается (flex в .app). */
 .ask-card {
   display: flex;
   flex-direction: column;
+  flex: 0 0 auto;
   gap: 10px;
-  max-height: 46vh;
-  overflow-y: auto;
   padding: 12px 14px;
   border-radius: 16px;
   background: #101625;
@@ -1307,6 +1300,26 @@ input:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+.ask-foot-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ask-cancel {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: transparent;
+  border: 1px solid rgba(255, 175, 175, 0.35);
+  color: #ffafaf;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ask-cancel:active {
+  background: rgba(255, 175, 175, 0.12);
+}
+.ask-cancel:disabled {
+  opacity: 0.6;
 }
 .ask-back {
   padding: 8px 10px;

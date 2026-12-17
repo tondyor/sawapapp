@@ -29,6 +29,12 @@ export async function answerQuestion({ turnId, answers }) {
   return callEndpoint("answerQuestion", { turnId, answers }, { timeoutMs: 3e4 });
 }
 
+// Отмена карточки вопросов («Отмена» на карточке): ход останавливается,
+// карточка не возвращается до следующего сообщения пользователя.
+export async function dismissAsk({ turnId }) {
+  return callEndpoint("dismissAsk", { turnId }, { timeoutMs: 3e4 });
+}
+
 export async function regenerateFrom({ conversationId, messageId, model, effort }) {
   return callEndpoint(
     "regenerate",

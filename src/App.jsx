@@ -1,6 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback } from "react";
 import { IconCompose } from "./components/icons.jsx";
-import { PresenceCore } from "./components/Presence.jsx";
 import Chat from "./components/Chat.jsx";
 import Intro from "./components/Intro.jsx";
 import { initTelegram, haptic } from "./lib/tg.js";
@@ -28,6 +27,7 @@ import {
   sweepTurns as apiSweepTurns,
   stopTurn as apiStopTurn,
   answerQuestion as apiAnswerQuestion,
+  dismissAsk as apiDismissAsk,
 } from "./lib/api.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -475,6 +475,21 @@ export default function App() {
     }
   }, []);
 
+  // «Отмена» на карточке вопросов: сервер останавливает ход и помечает вопрос
+  // cancelled — карточка не возвращается до следующего сообщения пользователя.
+  const handleDismissAsk = useCallback(async (turnId) => {
+    if (!turnId) return;
+    setAskBusy(true);
+    try {
+      await apiDismissAsk({ turnId });
+      setAskCard(null);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setAskBusy(false);
+    }
+  }, []);
+
   const handleNewChat = useCallback(() => {
     haptic();
     openRequestRef.current += 1; // отменить «загрузку» открывающегося чата
@@ -703,17 +718,6 @@ export default function App() {
   );
 
   const openTurn = turnMap[conversationId ?? "new"] ?? null;
-  // Ядро в шапке — тот же индикатор, что и в ленте: состояние видно
-  // с любого экрана, даже когда сообщения прокручены.
-  const headerState = openTurn
-    ? serverBusy
-      ? "delay"
-      : openTurn.answerText
-        ? "writing"
-        : openTurn.turnId
-          ? "thinking"
-          : "connecting"
-    : "idle";
   return (
     <div className="app" style={{ "--accent": "#7C8CF8" }}>
       <>
@@ -742,7 +746,6 @@ export default function App() {
             </svg>
           </button>
           <div className="brand">
-            <PresenceCore state={headerState} size={20} />
             <span className="brand-name">SAWAP</span>
           </div>
           <div className="header-right">
@@ -794,7 +797,34 @@ export default function App() {
               setEditContent("");
             }}
             onCopy={(t) => {
-              navigator.clipboard.writeText(t).then(() => haptic());
+              // Нажал — текст в буфере: Clipboard API, а если среда его режет
+              // (NotAllowedError в WebView/iframe) — textarea + execCommand.
+              const text = String(t ?? "");
+              const fallback = () => {
+                const ta = document.createElement("textarea");
+                ta.value = text;
+                ta.setAttribute("readonly", "");
+                ta.style.position = "fixed";
+                ta.style.left = "-9999px";
+                ta.style.opacity = "0";
+                document.body.appendChild(ta);
+                ta.select();
+                ta.setSelectionRange(0, ta.value.length);
+                try { document.execCommand("copy"); } catch (_) {}
+                ta.remove();
+              };
+              if (navigator.clipboard?.writeText) {
+                navigator.clipboard
+                  .writeText(text)
+                  .then(() => haptic())
+                  .catch(() => {
+                    fallback();
+                    haptic();
+                  });
+              } else {
+                fallback();
+                haptic();
+              }
             }}
             onEditMessage={(id) => {
               // Редактор открывается с ТЕКСТОМ сообщения, а не пустым.
@@ -808,6 +838,14 @@ export default function App() {
             askCard={askCard}
             askBusy={askBusy}
             onAnswerAsk={handleAnswerAsk}
+            onDismissAsk={() => {
+              // Отмена карточки ask_user локально: живой ход с вопросом
+              // останавливаем, чтобы он не висел в ожидании ответа.
+              const tid = openTurn?.turnId ?? askCard?.turnId;
+              if (openTurn) handleStopTurn();
+              else setAskCard(null);
+              if (tid && !openTurn) setAskCard(null);
+            }}
             serverBusy={serverBusy}
             stoppedAt={stoppedAt}
             modelOptions={modelOptions}

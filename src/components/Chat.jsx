@@ -14,7 +14,6 @@ import {
   IconPlusGlyph,
   IconSawapS,
   IconChevron,
-  IconCheck,
   IconArrowDown,
 } from "./icons.jsx";
 import { PresenceCore } from "./Presence.jsx";
@@ -524,12 +523,6 @@ export function Message({
   fresh,
 }) {
   const isUser = m.role === "user";
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 1400);
-    return () => clearTimeout(t);
-  }, [copied]);
   const html = useMemo(
     () => (isUser ? "" : markdownToHtml(m.content ?? "")),
     [isUser, m.content],
@@ -559,10 +552,10 @@ export function Message({
   }
   const atts = Array.isArray(m.meta?.attachments) ? m.meta.attachments : null;
   const failed = Boolean(m.meta?.failed);
+  // Одна логика: нажал — текст в буфере (само копирование в onCopy).
   const copy = () => {
     haptic();
     onCopy(m.content);
-    setCopied(true);
   };
   if (isUser) {
     return (
@@ -598,7 +591,7 @@ export function Message({
                     aria-label="Скопировать сообщение"
                     onClick={copy}
                   >
-                    {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                    <IconCopy size={14} />
                   </button>
                   <button
                     className="mini-act"
@@ -642,7 +635,6 @@ export function Message({
   return (
     <article className={"post" + (fresh ? " post--enter" : "")}>
       <header className="post-head">
-        <PresenceCore state={fresh ? "done" : "idle"} size={36} />
         <div className="post-id">
           <div className="post-name">SAWAP</div>
           <div className="post-sub">
@@ -668,11 +660,11 @@ export function Message({
       <footer className="post-foot">
         {hasContent && (
           <button
-            className={"post-act" + (copied ? " done" : "")}
+            className="post-act"
             onClick={copy}
           >
-            {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-            {copied ? "Скопировано" : "Копировать"}
+            <IconCopy size={14} />
+            Копировать
           </button>
         )}
         {onRegenerate && regenId ? (
@@ -901,7 +893,8 @@ function ChatOpening() {
 // и всегда последним «Свой ответ» с полем ввода.
 // mode "live" — ход ждёт ответа, ответ уходит на сервер (onSubmit → answerQuestion);
 // mode "idle" — ход остановлен, ответ станет обычным сообщением в новом ходе.
-export function AskCard({ ask, mode, busy, onSubmit }) {
+// onCancel — полная отмена вопросов: ход останавливается, карточку больше не показываем.
+export function AskCard({ ask, mode, busy, onSubmit, onCancel }) {
   const questions = Array.isArray(ask?.questions) ? ask.questions : [];
   const [idx, setIdx] = useState(0);
   const [answers, setAnswers] = useState(() =>
@@ -1019,20 +1012,31 @@ export function AskCard({ ask, mode, busy, onSubmit }) {
         </div>
       </div>
       <div className="ask-foot">
-        {idx > 0 ? (
+        <div className="ask-foot-left">
           <button
             type="button"
-            className="ask-back"
+            className="ask-cancel"
+            disabled={busy}
             onClick={() => {
               haptic();
-              setIdx(idx - 1);
+              onCancel?.();
             }}
           >
-            Назад
+            Отмена
           </button>
-        ) : (
-          <span />
-        )}
+          {idx > 0 && (
+            <button
+              type="button"
+              className="ask-back"
+              onClick={() => {
+                haptic();
+                setIdx(idx - 1);
+              }}
+            >
+              Назад
+            </button>
+          )}
+        </div>
         <button
           type="button"
           className="ask-next"
@@ -1134,6 +1138,7 @@ export default function Chat({
   askCard,
   askBusy,
   onAnswerAsk,
+  onDismissAsk,
   serverBusy,
   stoppedAt,
   modelOptions,
@@ -1510,6 +1515,9 @@ export default function Chat({
                   answers,
                 });
             }}
+            onCancel={() =>
+              onDismissAsk?.(askMode === "live" ? liveTurn?.turnId : askCard?.turnId)
+            }
           />
         ) : null}
         <div className={"composer" + (expanded ? " open" : "")}>
