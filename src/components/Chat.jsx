@@ -778,12 +778,7 @@ export function ErrorPost({ error, onRetry }) {
 function Welcome({ onSend }) {
   return (
     <div className="welcome">
-      <PresenceCore state="idle" size={92} className="welcome-core" />
-      <h2 className="welcome-title">Чем помочь?</h2>
-      <p className="welcome-sub">
-        Спросите словами, приложите фото или файл — SAWAP разберётся и ответит
-        здесь.
-      </p>
+      <p className="welcome-sub">Напиши и SAWAP со всем разберется</p>
       <div className="sugg">
         {SUGGESTIONS.map((s) => (
           <button

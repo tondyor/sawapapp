@@ -787,27 +787,8 @@ input:focus-visible {
   text-align: center;
   padding: 28px 18px 12px;
 }
-.welcome-core {
-  margin-bottom: 16px;
-  animation: welcome-core 6s ease-in-out infinite;
-}
-@keyframes welcome-core {
-  0%,
-  100% {
-    transform: translateY(0) scale(1);
-  }
-  50% {
-    transform: translateY(-4px) scale(1.03);
-  }
-}
-.welcome-title {
-  margin: 0;
-  font-size: 26px;
-  font-weight: 800;
-  letter-spacing: -0.015em;
-}
 .welcome-sub {
-  margin: 8px 0 20px;
+  margin: 0 0 20px;
   max-width: 300px;
   font-size: 13.5px;
   line-height: 1.5;
@@ -1048,7 +1029,6 @@ input:focus-visible {
   .core-arc,
   .core-dot,
   .core-check,
-  .welcome-core,
   .stage-rail span,
   .live-md > div > *:last-child::after,
   .trail--live .trail-step:last-child .trail-badge {
