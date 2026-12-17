@@ -5,7 +5,7 @@
 // пользователя идут параллельно, клиент ходы не двигает.
 import { db } from "sdk";
 import { eq, and, desc } from "sdk/db";
-import { turns, messages } from "../../schema.js";
+import { turns, messages, conversations } from "../../schema.js";
 import { sanitizeTurnId } from "../util.js";
 import {
   prepareTurn,
@@ -14,6 +14,7 @@ import {
   deleteMessagesAfter,
   finishTurn,
   buildMeta,
+  describeCompaction,
 } from "../chat.js";
 import { sendThinkingDraft, sendFinal } from "../chatDraft.js";
 import {
@@ -420,7 +421,31 @@ export async function sweepTurns({ tgId }) {
     if (r.status === "error") payload.error = r.error ?? null;
     out.push(payload);
   }
-  return { turns: out };
+  // Ручные компактизации («Сжать диалог»): живой статус для блока
+  // «Сжатие сессии». Только свежие события; текст чекпоинта не передаём —
+  // клиент заберёт его одним refetch истории, когда статус станет done.
+  const compactions = [];
+  const convRows = await db
+    .select()
+    .from(conversations)
+    .where(eq(conversations.tgId, tgId))
+    .all();
+  for (const conv of convRows) {
+    if (!conv.compaction) continue;
+    if (Date.now() - (Number(conv.compaction.at) || 0) > 10 * 60 * 1000)
+      continue;
+    const d = await describeCompaction(conv);
+    if (!d) continue;
+    compactions.push({
+      conversationId: conv.id,
+      status: d.status,
+      before: d.before,
+      after: d.after,
+      upto: d.upto,
+      at: d.at,
+    });
+  }
+  return { turns: out, compactions };
 }
 
 function badAnswers(message) {

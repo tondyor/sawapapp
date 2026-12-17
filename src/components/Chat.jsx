@@ -452,6 +452,61 @@ function ThinkingBlock({ thinking, open: openProp, onToggle, live = false }) {
   );
 }
 
+// Блок «Сжатие сессии» (плагин «Сжать диалог»): постоянная запись в ленте
+// в стиле размышлений. Внутри — весь скомпактизированный контекст (текст
+// чекпоинта) и размер сессии до/после; пока идёт — «Сжимаю…» и «было».
+function CompactionBlock({ compaction }) {
+  const [open, setOpen] = useState(false);
+  if (!compaction || !compaction.upto) return null;
+  // Зависшее сжатие (>15 минут без результата) — задание потерялось.
+  const effective =
+    compaction.status === "pending" &&
+    compaction.at &&
+    Date.now() - Number(compaction.at) > 15 * 60 * 1000
+      ? "failed"
+      : compaction.status;
+  if (effective === "failed") return null;
+  const fmt = (n) => `~${Math.max(1, Math.round((Number(n) || 0) / 1000))}k`;
+  return (
+    <div className={"trail trail--compact" + (open ? " open" : "")}>
+      <button
+        type="button"
+        className="trail-toggle"
+        aria-expanded={open}
+        onClick={() => {
+          haptic();
+          setOpen((v) => !v);
+        }}
+      >
+        <span className="trail-chev">
+          <IconChevron size={13} />
+        </span>
+        <span>Сжатие сессии</span>
+        {!open && effective === "pending" && (
+          <span className="trail-count">Сжимаю…</span>
+        )}
+      </button>
+      {open && (
+        <div className="compaction-body">
+          {effective === "pending" ? (
+            <span className="compaction-live">
+              <span className="compaction-live-dot" />
+              Сжимаю…
+            </span>
+          ) : (
+            <span className="compaction-text">{compaction.text}</span>
+          )}
+          <span className="compaction-size">
+            {effective === "pending"
+              ? `Было ${fmt(compaction.before)} токенов`
+              : `Было ${fmt(compaction.before)} → стало ${fmt(compaction.after)} токенов`}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // Один ответ = один пост: шапка с ядром, документный текст, строка действий.
 export function Message({
   m,
@@ -1013,6 +1068,8 @@ export default function Chat({
   modelSel,
   onPickModel,
   ctxInfo,
+  compaction,
+  onCompaction,
 }) {
   const [text, setText] = useState("");
   const [pending, setPending] = useState([]);
@@ -1148,6 +1205,7 @@ export default function Chat({
     autosize();
   }, [expanded]);
   // Плагин «Сжать диалог»: ручная компактизация истории текущего чата.
+  // Подтверждение — сам блок «Сжатие сессии», он появляется сразу.
   const runCompact = async () => {
     if (compactBusy) return;
     haptic();
@@ -1158,13 +1216,20 @@ export default function Chat({
     setCompactBusy(true);
     try {
       const r = await compactConversation(conversationId);
-      setPluginNote(
-        r?.queued
-          ? "Сжатие диалога запущено"
-          : r?.reason === "running"
+      if (r?.queued) {
+        onCompaction?.({
+          status: "pending",
+          before: ctxInfo?.tokens ?? Number(r.before) ?? 0,
+          upto: r.upto,
+          at: Date.now(),
+        });
+      } else {
+        setPluginNote(
+          r?.reason === "running"
             ? "Сжатие уже выполняется"
             : "Нечего сжимать",
-      );
+        );
+      }
     } catch (e) {
       setPluginNote(errorText(e));
     } finally {
@@ -1276,23 +1341,31 @@ export default function Chat({
           {opening && <ChatOpening />}
           {isEmpty && <Welcome onSend={onSend} />}
           {messages.map((m) => (
-            <Message
-              key={m.id}
-              m={m}
-              editing={m.id === editingId}
-              editContent={editContent}
-              onChange={onEditChange}
-              onSave={() => onEditSave(m.id, editContent)}
-              onCancel={onEditCancel}
-              onCopy={onCopy}
-              onEdit={onEditMessage}
-              onRegenerate={onRegenerate}
-              regenId={regenFor.get(String(m.id)) ?? null}
-              modelOptions={modelOptions}
-              onRetry={onRetry}
-              fresh={isFresh(m.id)}
-            />
+            <React.Fragment key={m.id}>
+              <Message
+                m={m}
+                editing={m.id === editingId}
+                editContent={editContent}
+                onChange={onEditChange}
+                onSave={() => onEditSave(m.id, editContent)}
+                onCancel={onEditCancel}
+                onCopy={onCopy}
+                onEdit={onEditMessage}
+                onRegenerate={onRegenerate}
+                regenId={regenFor.get(String(m.id)) ?? null}
+                modelOptions={modelOptions}
+                onRetry={onRetry}
+                fresh={isFresh(m.id)}
+              />
+              {compaction && String(m.id) === String(compaction.upto) && (
+                <CompactionBlock compaction={compaction} />
+              )}
+            </React.Fragment>
           ))}
+          {compaction &&
+            !messages.some((m) => String(m.id) === String(compaction.upto)) && (
+              <CompactionBlock compaction={compaction} />
+            )}
           {sending && stage && (
             <TurnStage
               turn={liveTurn}

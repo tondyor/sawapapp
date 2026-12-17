@@ -26,6 +26,9 @@ const CHARS_PER_TOKEN = 4;
 const COMPACT_MAX_MESSAGES = 800;
 // Лок «сжатие уже выполняется» в платформенном кэше (10 минут).
 const COMPACT_LOCK_TTL = 600;
+// Ручное сжатие, по которому курсор так и не дошёл до цели: задание
+// потерялось — клиент показывает честное «не удалось».
+const COMPACT_STALE_MS = 15 * 60 * 1000;
 
 export function estimateHistoryTokens(rows) {
   let chars = 0;
@@ -69,8 +72,10 @@ async function uncompactedRows(conv, cols = { content: messages.content }) {
 
 // Сжатие выполняет телефон (модель не вызывается из изолята): задание уходит
 // вебхуком, результат телефон вернёт колбэком — чекпоинт и курсор сохранятся
-// к следующему ходу. Ручной вызов (плагин «Сжать диалог») идёт без порога.
-export async function requestCheckpoint(conv) {
+// к следующему ходу. Ручной вызов (плагин «Сжать диалог») идёт без порога
+// и записывает событие compaction: клиент по нему показывает блок
+// «Сжатие сессии» (before — размер сессии по формуле панели на момент нажатия).
+export async function requestCheckpoint(conv, { manual = false, before = 0 } = {}) {
   const rows = await uncompactedRows(conv, {
     id: messages.id,
     role: messages.role,
@@ -88,6 +93,13 @@ export async function requestCheckpoint(conv) {
     locked = true; // кэш недоступен — не блокируем, риск дубля мал
   }
   if (!locked) return { skipped: "running", estimate: 0 };
+  const upto = usable[usable.length - 1].id;
+  if (manual) {
+    await db
+      .update(conversations)
+      .set({ compaction: { before, upto, at: Date.now(), manual: true } })
+      .where(eq(conversations.id, conv.id));
+  }
   try {
     const model = await getChatModel();
     const body = [
@@ -108,7 +120,7 @@ export async function requestCheckpoint(conv) {
       ingest: "none",
       convId: conv.id,
       // Курсор уходит телефону: колбэк запишет его вместе с чекпоинтом.
-      upto: usable[usable.length - 1].id,
+      upto,
       model,
       messages: [
         { role: "system", content: CHECKPOINT_PROMPT },
@@ -120,14 +132,80 @@ export async function requestCheckpoint(conv) {
     return {
       queued: true,
       estimate,
+      upto,
       note: `compact: Сжимаю историю диалога (~${Math.max(1, Math.round(estimate / 1000))}k токенов)`,
     };
   } catch (e) {
     try {
       await cache.delete(key);
     } catch (_) {}
+    // Событие без результата не оставляем: блок в интерфейсе не появится.
+    if (manual) {
+      try {
+        await db
+          .update(conversations)
+          .set({ compaction: null })
+          .where(eq(conversations.id, conv.id));
+      } catch (_) {}
+    }
     throw e;
   }
+}
+
+// Размер сессии для панели контекста: реальный prompt последнего ответа
+// модели, иначе оценка (последние 100 сообщений + системный промпт).
+// Та же формула, что в getHistory, — числа панели и блока совпадают.
+export async function estimateSessionTokens(convId, tgId) {
+  const rows = await getHistory(convId, tgId, 100);
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const p = rows[i]?.meta?.tokens?.prompt;
+    if (typeof p === "number" && p > 0) return p;
+  }
+  return (
+    estimateHistoryTokens(rows) + Math.round(String(SYSTEM_PROMPT).length / 4)
+  );
+}
+
+// Состояние ручной компактизации для клиента. done/failed вычисляются при
+// чтении: телефон не пишет ничего, кроме чекпоинта и курсора (как раньше).
+// after — оценка нового контекста модели: системный промпт + чекпоинт +
+// последние MAX_HISTORY_MESSAGES сообщений после курсора.
+export async function describeCompaction(conv) {
+  const meta = conv?.compaction;
+  if (!meta || !Number(meta.upto)) return null;
+  const upto = Number(meta.upto);
+  const before = Number(meta.before) || 0;
+  const at = Number(meta.at) || 0;
+  const done = (Number(conv.checkpointUpto) || 0) >= upto;
+  if (!done) {
+    const failed = Date.now() - at > COMPACT_STALE_MS;
+    return { status: failed ? "failed" : "pending", before, upto, at, after: null, text: null };
+  }
+  const tail = await db
+    .select({ content: messages.content })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.conversationId, conv.id),
+        eq(messages.tgId, conv.tgId),
+        gt(messages.id, upto),
+      ),
+    )
+    .orderBy(desc(messages.id))
+    .limit(MAX_HISTORY_MESSAGES)
+    .all();
+  const after =
+    Math.round(String(conv.checkpoint ?? "").length / 4) +
+    estimateHistoryTokens(tail) +
+    Math.round(String(SYSTEM_PROMPT).length / 4);
+  return {
+    status: "done",
+    before,
+    upto,
+    at,
+    after,
+    text: String(conv.checkpoint ?? ""),
+  };
 }
 
 // Автосжатие харнеса: только когда несжатая часть истории достигла порога.

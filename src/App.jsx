@@ -63,6 +63,10 @@ export default function App() {
   // после остановки хода остаётся активной, пока на неё не ответят.
   const [askCard, setAskCard] = useState(null);
   const [askBusy, setAskBusy] = useState(false);
+  // Ручная компактизация («Сжать диалог»): событие для блока «Сжатие сессии»
+  // текущего чата. Источник истины — context.compaction из getHistory;
+  // sweepTurns приносит живые смены статуса (pending → done).
+  const [compaction, setCompaction] = useState(null);
   // Чат открывается оптимистично: каркас показывается сразу, история
   // подгружается следом. opening — пока данные чата в пути.
   const [opening, setOpening] = useState(false);
@@ -94,6 +98,9 @@ export default function App() {
   // Неудачные подряд вызовы sweepTurns: 5 подряд — интерфейс честно говорит,
   // что связи с сервером нет, вместо бесконечных точек.
   const sweepFails = useRef(0);
+  // Компактизация, по которой refetch истории уже сделан (upto) — защита
+  // от повторных перезагрузок ленты на каждом sweep.
+  const compactionRefetched = useRef(null);
   // Прогресс активных ходов: turnId -> { sig, at }. Если текст/размышления
   // не меняются дольше минуты, показываем «задерживается».
   const progressRef = useRef(new Map());
@@ -246,6 +253,7 @@ export default function App() {
                     const hist = await fetchHistory(Number(cidKey));
                     setMessages(hist.messages ?? []);
                     setCtxInfo(hist.context ?? null);
+                    setCompaction(hist.context?.compaction ?? null);
                   } catch (_) {}
                 }
                 if (t.status === "error")
@@ -278,6 +286,48 @@ export default function App() {
                   relayError: Boolean(t.relayError),
                 },
               }));
+            }
+          }
+          // Ручная компактизация («Сжать диалог»): живой статус блока
+          // «Сжатие сессии» для открытого чата. sweep несёт только свежие
+          // события (10 минут); при pending → done — один refetch истории:
+          // подтягивает текст чекпоинта и новое число панели.
+          const mine = (
+            Array.isArray(res?.compactions) ? res.compactions : []
+          ).find(
+            (c) => String(c.conversationId) === String(convIdRef.current),
+          );
+          if (mine) {
+            setCompaction((prev) =>
+              prev &&
+              prev.upto === mine.upto &&
+              prev.text &&
+              mine.status === "done"
+                ? prev
+                : mine,
+            );
+            if (
+              mine.status === "done" &&
+              compactionRefetched.current !== String(mine.upto)
+            ) {
+              compactionRefetched.current = String(mine.upto);
+              try {
+                const hist = await fetchHistory(Number(convIdRef.current));
+                if (!alive) break;
+                if (String(convIdRef.current) === String(mine.conversationId)) {
+                  setMessages(hist.messages ?? []);
+                  setCtxInfo(hist.context ?? null);
+                  setCompaction(hist.context?.compaction ?? mine);
+                }
+              } catch (_) {
+                // refetch не прошёл — панель всё равно покажет новый размер.
+                if (typeof mine.after === "number")
+                  setCtxInfo((prev) => ({
+                    ...(prev ?? {}),
+                    tokens: mine.after,
+                    isEstimate: true,
+                  }));
+              }
             }
           }
         } catch (_) {
@@ -405,6 +455,7 @@ export default function App() {
         const hist = await fetchHistory(cid);
         setMessages(hist.messages ?? []);
         setCtxInfo(hist.context ?? null);
+        setCompaction(hist.context?.compaction ?? null);
         setAskCard(hist.ask ?? null);
       }
     } catch (_) {}
@@ -434,6 +485,7 @@ export default function App() {
     setAskCard(null);
     lastSent.current = null;
     setCtxInfo({ tokens: 0, isEstimate: false });
+    setCompaction(null);
     setConversationId(null);
     // Фоновые ходы других чатов НЕ трогаем: они идут параллельно.
     updateTurnMap((m) => {
@@ -455,6 +507,7 @@ export default function App() {
     setConversationId(id);
     setMessages([]);
     setCtxInfo(null);
+    setCompaction(null);
     setOpening(true);
     try {
       const hist = await fetchHistory(id);
@@ -462,6 +515,7 @@ export default function App() {
       setConversationId(hist.conversationId ?? id);
       setMessages(hist.messages ?? []);
       setCtxInfo(hist.context ?? null);
+      setCompaction(hist.context?.compaction ?? null);
       setAskCard(hist.ask ?? null);
     } catch (e) {
       if (openRequestRef.current !== req) return;
@@ -760,6 +814,8 @@ export default function App() {
             modelSel={modelSel}
             onPickModel={handlePickModel}
             ctxInfo={ctxInfo}
+            compaction={compaction}
+            onCompaction={setCompaction}
             userTools={userTools}
             onUserTools={handleUserTools}
           />

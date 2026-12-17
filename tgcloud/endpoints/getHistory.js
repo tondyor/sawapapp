@@ -8,6 +8,7 @@ import {
   ensureUser,
   latestConversation,
   estimateHistoryTokens,
+  describeCompaction,
 } from "../lib/chat.js";
 import { SYSTEM_PROMPT } from "../lib/config.js";
 
@@ -36,10 +37,12 @@ export default async function (input, ctx) {
   // Пока ответов не было — оценка по символам с пометкой isEstimate.
   let tokens = null;
   let isEstimate = false;
+  let measuredId = null;
   for (let i = history.length - 1; i >= 0; i--) {
     const p = history[i]?.meta?.tokens?.prompt;
     if (typeof p === "number" && p > 0) {
       tokens = p;
+      measuredId = history[i].id;
       break;
     }
   }
@@ -49,10 +52,20 @@ export default async function (input, ctx) {
       Math.round(String(SYSTEM_PROMPT).length / 4);
     isEstimate = true;
   }
+  // Ручная компактизация («Сжать диалог»): пока по ней не прошёл новый
+  // измеренный ход, панель показывает оценку нового размера контекста.
+  const compaction = await describeCompaction(conv);
+  if (
+    compaction?.status === "done" &&
+    !(measuredId && Number(measuredId) > Number(compaction.upto))
+  ) {
+    tokens = compaction.after;
+    isEstimate = true;
+  }
   return {
     conversationId: conv.id,
     title: conv.title,
-    context: { tokens, isEstimate },
+    context: { tokens, isEstimate, compaction },
     // Активная карточка вопросов (ask_user): ответ на неё после остановки
     // хода уходит обычным сообщением с этим контекстом.
     ask: await getActiveAsk(conv.id, tgUser.id),
