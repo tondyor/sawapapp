@@ -61,7 +61,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v35";
+export const AGENT_VERSION = "sawap-agent-v36";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -91,9 +91,13 @@ export function supervisorScript(port = 8787) {
 # Супервизор SAWAP: держит агента живым и применяет обновления.
 # Перезаписывается агентом при старте (атомарно), поэтому правь агента, а не этот файл.
 # Каталог берётся из расположения самого скрипта — без привязки к $HOME.
-# SAWAP-SUPERVISOR: 2
+# SAWAP-SUPERVISOR: 3
+# v3: единственность через lock (.run.lock), цикл «стартовать только если
+# агента нет», режим adopt (SAWAP_ADOPT=1 — принять живого агента без
+# убийства), контроль зависшего агента по /health, чужие супервизоры гасятся.
 SAWAP_DIR="$(cd "$(dirname "$0")" && pwd)"
 SAWAP_PORT="${port}"
+LOCK="$SAWAP_DIR/.run.lock"
 cd "$SAWAP_DIR" || exit 1
 
 # Wake-lock обязателен при ЛЮБОМ способе запуска (boot, .bashrc, вручную):
@@ -108,8 +112,7 @@ kill_stale() {
   for d in /proc/[0-9]*; do
     [ -r "$d/cmdline" ] || continue
     if grep -qa "sawap/agent.mjs" "$d/cmdline" 2>/dev/null; then
-      p="\${d#/proc/}"
-      [ "$p" != "$$" ] && kill -9 "$p" 2>/dev/null
+      kill -9 "\${d#/proc/}" 2>/dev/null
     fi
     # Чужие туннели cloudflared не трогаем — только наш (по порту агента).
     if grep -qa "cloudflared" "$d/cmdline" 2>/dev/null && grep -qa "127.0.0.1:$SAWAP_PORT" "$d/cmdline" 2>/dev/null; then
@@ -118,35 +121,114 @@ kill_stale() {
   done
 }
 
-fast_fails=0
-while true; do
-  kill_stale
-  start=$(date +%s)
-  node "$SAWAP_DIR/agent.mjs" >> "$SAWAP_DIR/agent.log" 2>&1
-  rc=$?
-  now=$(date +%s)
-  ran=$((now - start))
-  # Откат — только при аварийном выходе (rc != 0) на свежей версии, т.е. когда
-  # файл на диске отличается от agent.prev.mjs. Штатный выход после обновления
-  # (rc = 0) откатом не считается, рабочая версия в чёрный список не попадает.
-  if [ "$ran" -lt 20 ] && [ "$rc" -ne 0 ] && [ -f "$SAWAP_DIR/agent.prev.mjs" ] && ! cmp -s "$SAWAP_DIR/agent.mjs" "$SAWAP_DIR/agent.prev.mjs"; then
-    bad=$(version_of "$SAWAP_DIR/agent.mjs")
-    cp "$SAWAP_DIR/agent.prev.mjs" "$SAWAP_DIR/agent.mjs"
-    if [ -n "$bad" ]; then
-      printf '%s\\n' "$bad" >> "$SAWAP_DIR/agent.crash"
-    fi
-    echo "$(date -Iseconds) FAILED-FAST rc=$rc -> откат на предыдущую версию" >> "$SAWAP_DIR/agent.log"
+# Второй супервизор недопустим: два run.sh убивают агентов друг друга
+# (rc=137-война, откатывающая свежие релизы). Гасим всех, кроме себя.
+kill_other_supervisors() {
+  for d in /proc/[0-9]*; do
+    [ -r "$d/cmdline" ] || continue
+    p="\${d#/proc/}"
+    [ "$p" = "$$" ] && continue
+    grep -qa "sawap/run.sh" "$d/cmdline" 2>/dev/null && kill -9 "$p" 2>/dev/null
+  done
+}
+
+agent_running() {
+  for d in /proc/[0-9]*; do
+    [ -r "$d/cmdline" ] || continue
+    grep -qa "sawap/agent.mjs" "$d/cmdline" 2>/dev/null && return 0
+  done
+  return 1
+}
+
+# Живой агент обязан отвечать на /health: зависший процесс иначе не
+# перезапустится никогда. node гарантированно есть — агент сам на нём работает.
+health_ok() {
+  node -e "fetch('http://127.0.0.1:$SAWAP_PORT/health',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1
+}
+
+# Единственность: lock-каталог + pid живого держателя. Мёртвый/чужой pid —
+# захватываем.
+if ! mkdir "$LOCK" 2>/dev/null; then
+  oldpid="$(cat "$LOCK/pid" 2>/dev/null)"
+  if [ -n "$oldpid" ] && [ -r "/proc/$oldpid/cmdline" ] && grep -qa "sawap/run.sh" "/proc/$oldpid/cmdline" 2>/dev/null; then
+    exit 0
   fi
-  if [ "$ran" -lt 20 ] && [ "$rc" -ne 0 ]; then
+  rm -rf "$LOCK"
+  mkdir "$LOCK" 2>/dev/null || exit 1
+fi
+echo $$ > "$LOCK/pid"
+trap 'rm -rf "$LOCK"' EXIT
+
+kill_other_supervisors
+
+# Откат быстрой смерти свежей версии. Взошедшее обновление (версия на диске
+# сменилась за время работы агента) откатом не считается — так же работает
+# и принятый в режиме adopt агент, чей код выхода мы не можем прочитать.
+disk_version="$(version_of "$SAWAP_DIR/agent.mjs")"
+prev_version="$(version_of "$SAWAP_DIR/agent.prev.mjs" 2>/dev/null)"
+agent_start=0
+health_fails=0
+fast_fails=0
+
+on_agent_dead() {
+  now=$(date +%s)
+  ran=$((now - agent_start))
+  new_version="$(version_of "$SAWAP_DIR/agent.mjs")"
+  if [ "$new_version" != "$disk_version" ]; then
+    # Обновление взошло: файл сменён, стартуем как есть.
+    disk_version="$new_version"
+    fast_fails=0
+    return 0
+  fi
+  if [ "$ran" -lt 20 ]; then
+    if [ -f "$SAWAP_DIR/agent.prev.mjs" ] && [ "$prev_version" != "$disk_version" ]; then
+      bad="$disk_version"
+      cp "$SAWAP_DIR/agent.prev.mjs" "$SAWAP_DIR/agent.mjs"
+      disk_version="$(version_of "$SAWAP_DIR/agent.mjs")"
+      if [ -n "$bad" ]; then
+        printf '%s\\n' "$bad" >> "$SAWAP_DIR/agent.crash"
+      fi
+      echo "$(date -Iseconds) FAILED-FAST -> откат на предыдущую версию ($bad)" >> "$SAWAP_DIR/agent.log"
+    fi
     fast_fails=$((fast_fails + 1))
   else
     fast_fails=0
   fi
-  # Залипание в краш-лупе: после пяти быстрых падений подряд пауза минуту.
-  if [ "$fast_fails" -ge 5 ]; then
-    sleep 60
-  else
+  return 0
+}
+
+while true; do
+  # Lock ещё наш? Иначе выходим — захватчик уже погасил нас (или гасит).
+  [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] || exit 0
+  if agent_running; then
+    # Агент есть (наш или принятый в adopt): следим за здоровьем.
+    if health_ok; then
+      health_fails=0
+    else
+      health_fails=$((health_fails + 1))
+      if [ "$health_fails" -ge 3 ]; then
+        echo "$(date -Iseconds) health watch: агент не отвечает — kill и перезапуск" >> "$SAWAP_DIR/agent.log"
+        for d in /proc/[0-9]*; do
+          [ -r "$d/cmdline" ] || continue
+          grep -qa "sawap/agent.mjs" "$d/cmdline" 2>/dev/null && kill -9 "\${d#/proc/}" 2>/dev/null
+        done
+        health_fails=0
+      fi
+    fi
     sleep 3
+  else
+    [ "$agent_start" -gt 0 ] && on_agent_dead
+    # Залипание в краш-лупе: после пяти быстрых падений подряд пауза минуту.
+    if [ "$fast_fails" -ge 5 ]; then
+      sleep 60
+    else
+      sleep 3
+    fi
+    [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] || exit 0
+    kill_stale
+    node "$SAWAP_DIR/agent.mjs" >> "$SAWAP_DIR/agent.log" 2>&1 &
+    agent_start=$(date +%s)
+    health_fails=0
   fi
 done
 `;
@@ -160,22 +242,75 @@ exec "$HOME/.sawap/run.sh"
 `;
 }
 
-// Страж в ~/.bashrc и ~/.bash_profile: Termux открыли — агента нет — поднимаем.
-// Так Android, убивший Termux, перестаёт означать ручную работу: любое открытие
-// Termux оживляет сервер. Wake-lock берётся здесь же — без него Android
-// усыпляет Termux и агент умирает через несколько минут после старта.
+// Страж в ~/.bashrc и ~/.bash_profile: Termux открыли — надзора нет — чиним.
+// Проверяем живого супервизора по lock-файлу (а не только агента): осиротевший
+// агент при живом-но-мёртвом супервизоре — тупик, из которого система не
+// выходила до следующего релиза-убийцы. Здесь же глушим лишние копии run.sh
+// (война двух супервизоров откатывала свежие релизы) и запускаем ровно один
+// свежий супервизор. Wake-lock берётся здесь же.
 export function bashrcGuard() {
   return [
-    "# SAWAP: agent auto-start",
-    'if ! pgrep -f "sawap/agent.mjs" >/dev/null 2>&1; then',
-    '  termux-wake-lock >/dev/null 2>&1 || true',
-    '  if [ -x "$HOME/.sawap/run.sh" ]; then',
-    '    nohup "$HOME/.sawap/run.sh" >/dev/null 2>&1 &',
-    "  else",
-    '    nohup node "$HOME/.sawap/agent.mjs" >>"$HOME/.sawap/agent.log" 2>&1 &',
-    "  fi",
+    "# SAWAP: agent auto-start v3",
+    "termux-wake-lock >/dev/null 2>&1 || true",
+    'SAWAP_LOCK="$HOME/.sawap/.run.lock"',
+    'SUP_PID="$(cat "$SAWAP_LOCK/pid" 2>/dev/null)"',
+    "sup_alive() {",
+    '  [ -n "$SUP_PID" ] || return 1',
+    '  [ -r "/proc/$SUP_PID/cmdline" ] || return 1',
+    '  grep -qa "sawap/run.sh" "/proc/$SUP_PID/cmdline" 2>/dev/null',
+    "}",
+    "if ! sup_alive; then",
+    '  # Супервизора нет: глушим осиротевших агентов и чужие/мёртвые run.sh,',
+    "  # поднимаем ровно один свежий супервизор.",
+    "  for d in /proc/[0-9]*; do",
+    '    [ -r "$d/cmdline" ] || continue',
+    '    if grep -qa "sawap/agent.mjs\\|sawap/run.sh" "$d/cmdline" 2>/dev/null; then',
+    '      kill -9 "${d#/proc/}" 2>/dev/null',
+    "    fi",
+    "  done",
+    '  rm -rf "$SAWAP_LOCK"',
+    '  chmod +x "$HOME/.sawap/run.sh" 2>/dev/null',
+    '  nohup "$HOME/.sawap/run.sh" >/dev/null 2>&1 &',
     "fi",
   ].join("\n");
+}
+
+// Маркер блока стража в rc-файлах. Правки стража обязаны доезжать до телефона:
+// прежний код добавлял блок только при отсутствии маркера, поэтому всё, что
+// менялось после 3 декабря, на телефоне не появлялось никогда.
+export const GUARD_MARKER = "# SAWAP: agent auto-start";
+
+// Замена блока стража: от маркера до закрывающего fi с учётом вложенности
+// (у старого стража .bash_profile был двойной if). Контент после блока
+// сохраняется, до блока — тоже.
+export function upsertGuardBlock(text, guard) {
+  const idx = text.indexOf(GUARD_MARKER);
+  if (idx < 0) {
+    const base = text ? text.replace(/\s*$/, "\n") : "";
+    return (base ? base + "\n" : "") + guard + "\n";
+  }
+  const lines = text.slice(idx).split("\n");
+  let depth = 0;
+  let end = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].replace(/#.*$/, "").trim();
+    if (/^if(\s|$)/.test(t)) depth += 1;
+    if (/^fi(\s|$)/.test(t) || t === "fi") {
+      depth -= 1;
+      if (depth <= 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+  if (end < 0) end = lines.length - 1;
+  const before = text.slice(0, idx).replace(/\s*$/, "\n");
+  const after = lines
+    .slice(end + 1)
+    .join("\n")
+    .replace(/^\s*\n+/, "")
+    .replace(/\s*$/, "");
+  return (before ? before + "\n" : "") + guard + "\n" + (after ? after + "\n" : "");
 }
 
 function defaultNodeCheck(filePath) {
@@ -360,16 +495,15 @@ export function installScripts(home, port = 8787) {
   writeFileAtomic(run, supervisorScript(port), 0o700);
   writeFileAtomic(boot, bootScript(), 0o700);
   // Страж автозапуска — в оба стартовых файла bash: логин-шелл Termux читает
-  // ~/.bash_profile (и .profile), интерактивный — ~/.bashrc. Идемпотентно, по маркеру.
+  // ~/.bash_profile (и .profile), интерактивный — ~/.bashrc. Блок заменяется
+  // при любом отличии текста, чтобы правки стража доезжали до телефона.
+  const guard = bashrcGuard();
   for (const name of [".bashrc", ".bash_profile"]) {
     try {
       const rc = path.join(home, name);
-      const guard = bashrcGuard();
       const current = existsSync(rc) ? readFileSync(rc, "utf8") : "";
-      if (!current.includes("# SAWAP: agent auto-start")) {
-        const next = (current ? current.replace(/\s*$/, "\n") + "\n" : "") + guard + "\n";
-        writeFileSync(rc, next);
-      }
+      const next = upsertGuardBlock(current, guard);
+      if (next !== current) writeFileSync(rc, next);
     } catch (_) {}
   }
   return { run, boot };
@@ -634,7 +768,7 @@ export function collectPhoneState() {
     agentVersion: AGENT_VERSION,
     pid: process.pid,
     startedAt: STARTED_AT,
-    underSupervisor: isUnderSupervisor(),
+    underSupervisor: isUnderSupervisor() || supervisorLockAlive(),
     tunnelUrl: state.tunnelUrl,
     termuxBootInstalled: pmHasPackage("com.termux.boot"),
     termuxApiInstalled: pmHasPackage("com.termux.api"),
@@ -679,10 +813,29 @@ function scheduleExit(delay = 300) {
   }, delay);
 }
 
-// Замена самого супервизора: новый run.sh уже на диске, но работающий процесс —
-// старая версия скрипта. Запускаем свежую копию detached и гасим родителя,
-// иначе Android/wake-lock-правки не применятся до перезагрузки Termux.
-function restartSupervisor() {
+const LOCK_DIR = `${HOME}/.sawap/.run.lock`;
+
+// Живой супервизор по lock-файлу супервизора: pid жив и его cmdline — run.sh.
+// Возвращает true и когда супервизор — наш родитель, и когда он принял нас в
+// режиме adopt: для выживания сервиса важно лишь, что надзор существует.
+export function supervisorLockAlive() {
+  try {
+    const pid = readFileSync(path.join(LOCK_DIR, "pid"), "utf8").trim();
+    if (!pid) return false;
+    const cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+    return cmd.includes("sawap/run.sh");
+  } catch (_) {
+    return false;
+  }
+}
+
+let lastSupSpawnAt = 0;
+
+// Запуск супервизора из агента. adopt=true — новый run.sh принимает живого
+// агента без перезапуска (чинит «агент жив — надзора нет»). adopt=false —
+// рестарт-режим: kill_stale погасит нас и поднимет файл с диска (обновление).
+function spawnSupervisor({ adopt, why }) {
+  lastSupSpawnAt = Date.now();
   try {
     const child = spawn(
       "/data/data/com.termux/files/usr/bin/bash",
@@ -690,16 +843,77 @@ function restartSupervisor() {
       {
         detached: true,
         stdio: "ignore",
-        env: { ...process.env, SAWAP_SUPERVISOR_REEXEC: "1" },
+        env: {
+          ...process.env,
+          SAWAP_SUPERVISOR_REEXEC: "1",
+          ...(adopt ? { SAWAP_ADOPT: "1" } : {}),
+        },
       },
     );
     child.unref();
-    log("supervisor: запущена новая копия run.sh (скрипты изменились)");
+    log(`supervisor: запущен run.sh (${adopt ? "adopt" : "restart"}, ${why})`);
+    return true;
+  } catch (e) {
+    log("supervisor spawn error:", String(e?.message ?? e).slice(0, 120));
+    return false;
+  }
+}
+
+// Перезапуск агента без самоубийства. Под супервизором (или когда живой
+// держатель lock есть, пусть и не наш родитель) — штатный выход: надзор
+// поднимет новую версию. Супервизора нет вообще — подменяем себя: свежий
+// run.sh в рестарт-режиме гасит нас и поднимает новую версию; сами НЕ выходим,
+// пока не убедимся, что замена взошла, — иначе релиз убивал сервис навсегда
+// (случилось с v34 при мёртвом супервизоре).
+function requestRestart() {
+  if (isUnderSupervisor() || supervisorLockAlive()) {
+    scheduleExit(300);
+    return;
+  }
+  const ok = spawnSupervisor({ adopt: false, why: "update" });
+  if (!ok) {
+    pendingRestart = true;
+    return;
+  }
+  // Если через 15 с мы всё ещё живы — замена не взошла: повторит watchdog.
+  const t = setTimeout(() => {
+    pendingRestart = true;
+  }, 15000);
+  t.unref();
+}
+
+// Watchdog надзора: раз в минуту чинит состояние «агент жив — супервизора
+// нет» (Android убивает фоновый bash независимо от агента). Режим adopt
+// принимает работающего агента; pendingRestart требует рестарт-режим —
+// поднять новую версию с диска.
+function startSupervisorWatchdog() {
+  const t = setInterval(() => {
+    if (Date.now() - lastSupSpawnAt < 90_000) return;
+    if (controllers.size > 0) return;
+    if (supervisorLockAlive()) {
+      if (pendingRestart) {
+        pendingRestart = false;
+        scheduleExit(300);
+      }
+      return;
+    }
+    const adopt = !pendingRestart;
+    spawnSupervisor({ adopt, why: adopt ? "no-supervisor" : "pending-restart" });
+    if (pendingRestart) pendingRestart = false;
+  }, 60_000);
+  t.unref();
+  return t;
+}
+
+// Замена самого супервизора: новый run.sh уже на диске, но работающий процесс —
+// старая версия скрипта. Запускаем свежую копию в режиме adopt (она принимает
+// живого агента без перезапуска) и гасим родителя. Сами работу не прерываем.
+function restartSupervisor() {
+  try {
+    spawnSupervisor({ adopt: true, why: "script-changed" });
     try {
       process.kill(process.ppid, "SIGKILL");
     } catch (_) {}
-    shutdown();
-    setTimeout(() => process.exit(0), 500);
   } catch (e) {
     log("supervisor restart error:", String(e?.message ?? e).slice(0, 120));
   }
@@ -712,7 +926,7 @@ function updateDeps() {
     failedPath: FAILED_PATH,
     apply: (args) => applyAgentUpdate(args),
     isBusy: () => controllers.size > 0,
-    requestRestart: () => scheduleExit(),
+    requestRestart: () => requestRestart(),
     deferRestart: () => {
       pendingRestart = true;
     },
@@ -951,6 +1165,9 @@ function startTunnel() {
 // heartbeat. Раз в 5 минут дергаем свой /health через туннель и перезапускаем
 // cloudflared, если он не отвечает.
 function startTunnelHealthWatch() {
+  // Один сбой (например, 408 от loca.lt на сам пробник) не убивает рабочий
+  // туннель: рестарт только после двух неудачных проверок подряд.
+  let fails = 0;
   setInterval(async () => {
     const url = state.tunnelUrl;
     if (!url) return;
@@ -959,8 +1176,16 @@ function startTunnelHealthWatch() {
         signal: AbortSignal.timeout(15000),
       });
       if (!res.ok) throw new Error(`http ${res.status}`);
+      fails = 0;
     } catch (e) {
-      log("tunnel health failed:", String(e?.message ?? e).slice(0, 120));
+      fails += 1;
+      log(
+        "tunnel health failed:",
+        String(e?.message ?? e).slice(0, 120),
+        `(${fails}/2)`,
+      );
+      if (fails < 2) return;
+      fails = 0;
       if (activeTunnel === "localtunnel") {
         try { ltProc?.kill("SIGKILL"); } catch (_) {}
       } else {
@@ -2977,7 +3202,7 @@ export async function runTask(task) {
     // Обновление было отложено из-за идущей генерации — теперь можно перезапускаться.
     if (pendingRestart && controllers.size === 0) {
       pendingRestart = false;
-      scheduleExit(200);
+      requestRestart();
     }
   }
 }
@@ -3155,10 +3380,11 @@ function main() {
 
   loadConfig();
   log("СТАРТ", AGENT_VERSION);
-  if (!isUnderSupervisor()) {
+  // Свой wake-lock: не зависим от супервизора — его lock исчезает вместе с ним.
+  try { spawnSync("termux-wake-lock", { stdio: "ignore" }); } catch (_) {}
+  if (!isUnderSupervisor() && !supervisorLockAlive()) {
     log(
-      "ВНИМАНИЕ: агент запущен без супервизора (~/.sawap/run.sh) —",
-      "после обновления он не перезапустится. Запускайте через run.sh.",
+      "ВНИМАНИЕ: агент запущен без супервизора — watchdog поднимет run.sh (adopt)",
     );
   }
 
@@ -3191,6 +3417,13 @@ function main() {
     log("agent listening on 127.0.0.1:" + port());
     startTunnel();
     startTunnelHealthWatch();
+    startSupervisorWatchdog();
+    // Сразу чиним отсутствие надзора: живой агент принимается свежим run.sh
+    // в режиме adopt, без перезапуска. При штатном старте под супервизором
+    // lock уже держит наш родитель — ничего не делаем.
+    if (!supervisorLockAlive() && Date.now() - lastSupSpawnAt > 90_000) {
+      spawnSupervisor({ adopt: true, why: "startup" });
+    }
   });
 
   // Heartbeat: сервер заодно отдаёт объявленный релиз телефона.
