@@ -14,6 +14,24 @@ import { BOT_TOKEN } from "./secrets.js";
 
 export const RELAY_SETTING_KEY = "PHONE_RELAY_URL";
 
+const RELAY_STALE_MS = 150e3;
+
+// Телефон шлёт heartbeat раз в минуту и сам сообщает, живой ли публичный
+// туннель (PHONE_TUNNEL_OK). Если туннеля нет или heartbeat старше 2.5 минут,
+// релей недоступен: ждать его бессмысленно, ход/таск закрывается честно.
+export async function relayUnavailable() {
+  try {
+    const rows = await db.select().from(settings).all();
+    const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+    const seen = Number(map.RELAY_LAST_SEEN || 0);
+    const fresh = seen > 0 && Date.now() - seen < RELAY_STALE_MS;
+    const tunnelOk = map.PHONE_TUNNEL_OK !== "0";
+    return !fresh || !tunnelOk;
+  } catch (_) {
+    return false;
+  }
+}
+
 export async function getRelayUrl() {
   try {
     const row = await db

@@ -5,7 +5,7 @@
 // пользователя идут параллельно, клиент ходы не двигает.
 import { db } from "sdk";
 import { eq, and, desc } from "sdk/db";
-import { turns, messages, settings } from "../../schema.js";
+import { turns, messages } from "../../schema.js";
 import { sanitizeTurnId } from "../util.js";
 import {
   prepareTurn,
@@ -21,7 +21,12 @@ import {
   resendStalled,
   advanceTurn,
 } from "./chain.js";
-import { sendTaskAsync, sendCancel, sendAskAnswer } from "../relay.js";
+import {
+  sendTaskAsync,
+  sendCancel,
+  sendAskAnswer,
+  relayUnavailable,
+} from "../relay.js";
 import { resolveSelection } from "../nvidia.js";
 import { MAX_MESSAGE_CHARS } from "../config.js";
 
@@ -32,24 +37,6 @@ const STALE_MS = 120e3;
 export const ASK_TIMEOUT_MS = 10 * 60 * 1000;
 // Человеческий статус, когда исполнитель недоступен по факту.
 const UNAVAILABLE = "Сервер сейчас недоступен. Продолжим диалог немного позже.";
-const RELAY_STALE_MS = 150e3;
-
-// Телефон шлёт heartbeat раз в минуту и сам сообщает, живой ли публичный
-// туннель (PHONE_TUNNEL_OK). Если туннеля нет или heartbeat старше 2.5 минут,
-// релей недоступен: держать ход в «точках» 14 минут незачем — закрываем
-// честной ошибкой на первом же шаге.
-async function relayUnavailable() {
-  try {
-    const rows = await db.select().from(settings).all();
-    const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
-    const seen = Number(map.RELAY_LAST_SEEN || 0);
-    const fresh = seen > 0 && Date.now() - seen < RELAY_STALE_MS;
-    const tunnelOk = map.PHONE_TUNNEL_OK !== "0";
-    return !fresh || !tunnelOk;
-  } catch (_) {
-    return false;
-  }
-}
 
 function genTurnId() {
   return (

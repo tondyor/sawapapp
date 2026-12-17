@@ -61,7 +61,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v33";
+export const AGENT_VERSION = "sawap-agent-v34";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -420,7 +420,9 @@ export const REGISTER_MODULE = [
 
 // Приёмник токенов (manage/run, самодостаточный ~1.5 КБ): память хода +
 // черновики Telegram в реальном времени. Обычный диалог: только answerText.
-const INGEST_MODULE = [
+// Служебные задачи (checkpoint/summary/portrait) приходят одним финалом и
+// пишутся в свои поля без черновиков.
+export const INGEST_MODULE = [
   'import { db, api } from "sdk";',
   'import { eq } from "sdk/db";',
   'import { table, text, integer, json } from "sdk/db";',
@@ -436,6 +438,12 @@ const INGEST_MODULE = [
   'const conversations = table("conversations", {',
   '  id: integer("id").primaryKey(),',
   '  checkpoint: text("checkpoint"),',
+  '  summary: text("summary"),',
+  "});",
+  'const users = table("users", {',
+  '  id: integer("id").primaryKey({ autoIncrement: true }),',
+  '  tgId: integer("tg_id"),',
+  '  portrait: text("portrait"),',
   "});",
   "function draftIdFor(turnId) {",
   "  let h = 7; const s = String(turnId ?? \"x\");",
@@ -447,6 +455,16 @@ const INGEST_MODULE = [
   "    const content = String(input.result?.content ?? \"\").trim();",
   "    if (content && input.convId) await db.update(conversations).set({ checkpoint: content }).where(eq(conversations.id, Number(input.convId))).run();",
   "    return { ok: true, checkpoint: true };",
+  "  }",
+  "  if (!input.turnId && input.kind === \"summary\" && input.done) {",
+  "    const content = String(input.result?.content ?? \"\").trim();",
+  "    if (content && input.convId) await db.update(conversations).set({ summary: content }).where(eq(conversations.id, Number(input.convId))).run();",
+  "    return { ok: true, summary: true };",
+  "  }",
+  "  if (!input.turnId && input.kind === \"portrait\" && input.done) {",
+  "    const content = String(input.result?.content ?? \"\").trim();",
+  "    if (content && input.tgId) await db.update(users).set({ portrait: content }).where(eq(users.tgId, Number(input.tgId))).run();",
+  "    return { ok: true, portrait: true };",
   "  }",
   "  const t = await db.select().from(turns).where(eq(turns.turnId, String(input.turnId))).get();",
   '  if (!t) return { skip: "no_turn" };',
@@ -2536,6 +2554,10 @@ async function ingest(task, { content, thinking, done, result, error, ask }) {
         nonce: task.nonce,
         ingest: task.ingest,
         kind: task.kind,
+        // Адресаты служебных задач (checkpoint/summary/portrait): куда
+        // телефонному модулю писать результат.
+        ...(task.convId ? { convId: task.convId } : {}),
+        ...(task.tgId ? { tgId: task.tgId } : {}),
         content: content || "",
         thinking: thinking || "",
         ...(ask ? { ask } : {}),

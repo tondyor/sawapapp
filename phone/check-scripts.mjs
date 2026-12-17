@@ -13,6 +13,7 @@ import {
   installScripts,
   parseAgentVersion,
   REGISTER_MODULE,
+  INGEST_MODULE,
 } from "./agent.mjs";
 
 const run = supervisorScript(8787);
@@ -91,6 +92,17 @@ try {
   writeFileSync(modPath, REGISTER_MODULE);
   const check = spawnSync(process.execPath, ["--check", modPath], { encoding: "utf8" });
   assert.equal(check.status, 0, "REGISTER_MODULE не парсится: " + String(check.stderr ?? "").slice(0, 300));
+
+  // Приёмник колбэков телефона: служебные ветки резюме чата и портрета
+  // пользователя пишут в conversations.summary / users.portrait.
+  assert.match(INGEST_MODULE, /input\.kind === "summary"/, "ветка резюме чата в phoneIngest");
+  assert.match(INGEST_MODULE, /input\.kind === "portrait"/, "ветка портрета пользователя в phoneIngest");
+  assert.match(INGEST_MODULE, /summary: text\("summary"\)/, "колонка summary объявлена");
+  assert.match(INGEST_MODULE, /portrait: text\("portrait"\)/, "колонка portrait объявлена");
+  const ingestPath = path.join(modDir, "ingest.mjs");
+  writeFileSync(ingestPath, INGEST_MODULE);
+  const ingestCheck = spawnSync(process.execPath, ["--check", ingestPath], { encoding: "utf8" });
+  assert.equal(ingestCheck.status, 0, "INGEST_MODULE не парсится: " + String(ingestCheck.stderr ?? "").slice(0, 300));
 } finally {
   rmSync(modDir, { recursive: true, force: true });
 }

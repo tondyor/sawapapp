@@ -25,6 +25,9 @@ export const users = table(
     // Профиль: город проживания и возраст (шторка профиля).
     city: text("city"),
     age: integer("age"),
+    // Общий портрет пользователя: привычки, предпочтения, манера общения,
+    // темы, заметки. Пишет фоновый таск digestProfile, хранится одним текстом.
+    portrait: text("portrait"),
     agentId: text("agent_id")
       .default("chat")
       .deprecated("режимы агентов удалены — остался один общий диалог"),
@@ -47,6 +50,9 @@ export const conversations = table(
     tgId: integer("tg_id").notNull(),
     title: text("title"),
     checkpoint: text("checkpoint"),
+    // Короткое резюме всего чата (память о переписке). Пишет фоновый таск
+    // digestChats один раз для чатов без резюме; вход для портрета.
+    summary: text("summary"),
     agentId: text("agent_id").deprecated("режимы агентов удалены"),
     reasoning: text("reasoning")
       .default("fast")

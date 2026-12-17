@@ -7,5 +7,13 @@
       { "path": "/", "set": { "Cache-Control": "no-cache, must-revalidate" } }
     ]
   },
+  // Фоновые воркеры памяти (время всегда UTC):
+  // digestChats  — резюме каждого чата без резюме → conversations.summary;
+  // digestProfile — портрет пользователя по резюме → users.portrait.
+  // enabled:false до первого боевого прогона: включить после проверки.
+  "schedules": {
+    "chat-digests": { "task": "digestChats", "cron": "0 2 * * *", "enabled": false },
+    "user-portraits": { "task": "digestProfile", "cron": "0 3 * * *", "enabled": false }
+  },
   "$schema": "./node_modules/@tgcloud/cli/schema/tgcloud.json"
 }
