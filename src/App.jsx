@@ -31,9 +31,6 @@ import {
 } from "./lib/api.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// ask в живом состоянии для live-карточки: закрытые (answered/cancelled) не показываем.
-const liveAsk = (a) =>
-  a && !["answered", "cancelled"].includes(a.state) ? a : null;
 // Вопрос, который пользователь отменил на карточке (optimistic hide):
 // sweep не должен воскрешать его, пока сервер не подтвердил cancelled.
 const isDismissedAsk = (dismissed, cidKey, ask) =>
@@ -288,9 +285,12 @@ export default function App() {
                   status: t.status,
                   answerText: t.answerText ?? "",
                   thinking: t.thinking ?? "",
+                  // Состояние ask храним как есть (asked/answered/cancelled):
+                  // карточку показывает только asked, answered/cancelled
+                  // уходят трассой внутрь «Хода размышлений».
                   askUser: isDismissedAsk(askDismissedRef.current, cidKey, t.askUser)
                     ? null
-                    : liveAsk(t.askUser),
+                    : t.askUser ?? null,
                   relayError: Boolean(t.relayError),
                   startedAt: Date.now(),
                 },
@@ -304,8 +304,10 @@ export default function App() {
                   answerText: t.answerText ?? current.answerText ?? "",
                   thinking: t.thinking ?? current.thinking ?? "",
                   askUser: isDismissedAsk(askDismissedRef.current, cidKey, t.askUser)
-                    ? null
-                    : liveAsk(t.askUser) ?? current.askUser ?? null,
+                    ? current.askUser ?? null
+                    : t.askUser !== undefined
+                      ? t.askUser ?? null
+                      : current.askUser ?? null,
                   relayError: Boolean(t.relayError),
                 },
               }));
@@ -486,44 +488,92 @@ export default function App() {
   }, [updateTurnMap]);
 
   // Ответ на живую карточку ask_user: сервер доставит его телефону вебхуком,
-  // ход продолжится сам. Карточка показывает busy, пока ответ не принят.
-  const handleAnswerAsk = useCallback(async (turnId, answers) => {
-    if (!turnId) return;
-    setAskBusy(true);
-    try {
-      await apiAnswerQuestion({ turnId, answers });
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setAskBusy(false);
-    }
-  }, []);
+  // ход продолжится сам. Карточку прячем сразу (optimistic answered — вопрос
+  // уходит трассой в «Ход размышлений»); при ошибке возвращаем карточку.
+  const handleAnswerAsk = useCallback(
+    async (turnId, answers) => {
+      if (!turnId) return;
+      const key = String(convIdRef.current ?? "new");
+      const prevAsk = turnMapRef.current[key]?.askUser ?? null;
+      updateTurnMap((m) => {
+        const cur = m[key];
+        if (!cur?.askUser) return m;
+        return {
+          ...m,
+          [key]: {
+            ...cur,
+            askUser: {
+              ...cur.askUser,
+              state: "answered",
+              answers,
+              answeredAt: Date.now(),
+            },
+          },
+        };
+      });
+      setAskBusy(true);
+      try {
+        await apiAnswerQuestion({ turnId, answers });
+      } catch (e) {
+        if (prevAsk) {
+          updateTurnMap((m) => {
+            const cur = m[key];
+            if (!cur) return m;
+            return { ...m, [key]: { ...cur, askUser: prevAsk } };
+          });
+        }
+        setError(errorText(e));
+      } finally {
+        setAskBusy(false);
+      }
+    },
+    [updateTurnMap],
+  );
 
   // «Отмена» на карточке вопросов: прячем карточку сразу (optimistic — и
-  // idle-карточку, и live-вопрос в turnMap), сервер останавливает ход и
-  // помечает вопрос cancelled до следующего сообщения пользователя.
-  // Серверу достаточно conversationId; если запрос не прошёл — снимаем
-  // optimistic и показываем ошибку (карточка вернётся со sweep).
-  const handleDismissAsk = useCallback(async (turnId, askedAt) => {
-    const conversationId = convIdRef.current;
-    const key = String(conversationId ?? "new");
-    askDismissedRef.current = { convId: key, askedAt: Number(askedAt) || 0 };
-    setAskCard(null);
-    updateTurnMap((m) => {
-      const cur = m[key];
-      if (!cur?.askUser) return m;
-      return { ...m, [key]: { ...cur, askUser: null } };
-    });
-    setAskBusy(true);
-    try {
-      await apiDismissAsk({ turnId: turnId || undefined, conversationId });
-    } catch (e) {
-      askDismissedRef.current = null;
-      setError(errorText(e));
-    } finally {
-      setAskBusy(false);
-    }
-  }, [updateTurnMap]);
+  // idle-карточку, и live-вопрос в turnMap помечаем cancelled, чтобы он
+  // ушёл трассой в «Ход размышлений»), сервер останавливает ход и помечает
+  // вопрос cancelled до следующего сообщения пользователя.
+  // Серверу достаточно conversationId; если запрос не прошёл — откатываем
+  // optimistic и показываем ошибку.
+  const handleDismissAsk = useCallback(
+    async (turnId, askedAt) => {
+      const conversationId = convIdRef.current;
+      const key = String(conversationId ?? "new");
+      const prevAsk = turnMapRef.current[key]?.askUser ?? null;
+      askDismissedRef.current = { convId: key, askedAt: Number(askedAt) || 0 };
+      setAskCard(null);
+      updateTurnMap((m) => {
+        const cur = m[key];
+        if (!cur?.askUser) return m;
+        return {
+          ...m,
+          [key]: {
+            ...cur,
+            askUser: { ...cur.askUser, state: "cancelled" },
+          },
+        };
+      });
+      setAskBusy(true);
+      try {
+        await apiDismissAsk({ turnId: turnId || undefined, conversationId });
+      } catch (e) {
+        askDismissedRef.current = null;
+        if (askCard) setAskCard(askCard);
+        if (prevAsk) {
+          updateTurnMap((m) => {
+            const cur = m[key];
+            if (!cur) return m;
+            return { ...m, [key]: { ...cur, askUser: prevAsk } };
+          });
+        }
+        setError(errorText(e));
+      } finally {
+        setAskBusy(false);
+      }
+    },
+    [askCard, updateTurnMap],
+  );
 
   const handleNewChat = useCallback(() => {
     haptic();

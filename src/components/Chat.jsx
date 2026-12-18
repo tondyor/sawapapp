@@ -393,10 +393,18 @@ function collectSteps(thinking) {
 // Размышления — раскрывающийся след хода. Живой след показывает реальные
 // шаги инструментов (что именно ищет и какие страницы читает модель),
 // у сохранённого ответа он свёрнут в одну строку и не мешает чтению.
-function ThinkingBlock({ thinking, open: openProp, onToggle, live = false }) {
+function ThinkingBlock({
+  thinking,
+  open: openProp,
+  onToggle,
+  live = false,
+  ask = null,
+  trace = null,
+}) {
   const [openLocal, setOpenLocal] = useState(false);
   const steps = useMemo(() => collectSteps(thinking), [thinking]);
-  if (!steps.length) return null;
+  const hasAsk = Boolean(ask?.questions?.length);
+  if (!steps.length && !hasAsk) return null;
   const open = openProp ?? openLocal;
   const toggle = onToggle ?? (() => setOpenLocal((v) => !v));
   const shownSteps = live ? steps.slice(-8) : steps;
@@ -419,33 +427,40 @@ function ThinkingBlock({ thinking, open: openProp, onToggle, live = false }) {
           <IconChevron size={13} />
         </span>
         <span>{live ? "Ход размышлений" : "Размышления"}</span>
-        <span className="trail-count">
-          {steps.length}{" "}
-          {plural(steps.length, "шаг", "шага", "шагов")}
-        </span>
+        {steps.length > 0 && (
+          <span className="trail-count">
+            {steps.length}{" "}
+            {plural(steps.length, "шаг", "шага", "шагов")}
+          </span>
+        )}
       </button>
       {open && (
-        <ol className="trail-list">
-          {shownSteps.map((s, i) => (
-            <li
-              className={
-                "trail-step" +
-                (s.kind === "tool" ? " trail-step--tool" : "") +
-                (s.kind === "compact" ? " trail-step--compact" : "")
-              }
-              key={i}
-            >
-              {s.kind !== "text" && (
-                <span className="trail-badge">
-                  {s.kind === "compact"
-                    ? "Компактизация"
-                    : (TOOL_TITLE[s.tool] ?? s.tool)}
-                </span>
-              )}
-              <span className="trail-text">{s.text}</span>
-            </li>
-          ))}
-        </ol>
+        <div className="trail-body">
+          {shownSteps.length > 0 && (
+            <ol className="trail-list">
+              {shownSteps.map((s, i) => (
+                <li
+                  className={
+                    "trail-step" +
+                    (s.kind === "tool" ? " trail-step--tool" : "") +
+                    (s.kind === "compact" ? " trail-step--compact" : "")
+                  }
+                  key={i}
+                >
+                  {s.kind !== "text" && (
+                    <span className="trail-badge">
+                      {s.kind === "compact"
+                        ? "Компактизация"
+                        : (TOOL_TITLE[s.tool] ?? s.tool)}
+                    </span>
+                  )}
+                  <span className="trail-text">{s.text}</span>
+                </li>
+              ))}
+            </ol>
+          )}
+          {hasAsk && <AskTrace ask={ask} trace={trace} />}
+        </div>
       )}
     </div>
   );
@@ -643,11 +658,12 @@ export function Message({
         </div>
       </header>
       <Attachments items={atts} />
-      {m.meta?.thinking ? (
-        <ThinkingBlock thinking={String(m.meta.thinking)} />
-      ) : null}
-      {hasAsk ? (
-        <AskTrace ask={m.meta.ask} trace={m.meta?.trace ?? null} />
+      {m.meta?.thinking || hasAsk ? (
+        <ThinkingBlock
+          thinking={String(m.meta?.thinking ?? "")}
+          ask={hasAsk ? m.meta.ask : null}
+          trace={m.meta?.trace ?? null}
+        />
       ) : null}
       {hasContent ? (
         <div
@@ -736,6 +752,10 @@ export function TurnStage({ turn, stage, shown, elapsed, busy, onStop }) {
   const text = turn?.answerText ?? "";
   const thinking = turn?.thinking ?? "";
   const stepsLen = useMemo(() => collectSteps(thinking).length, [thinking]);
+  // Вопрос, на который уже ответили/отменили, пока ход ещё жив: трасса
+  // вопроса показывается внутри «Хода размышлений» (не в карточке).
+  const liveAskTrace =
+    turn?.askUser && turn.askUser.state !== "asked" ? turn.askUser : null;
   const [open, setOpen] = useState(true);
   const started = shown > 0;
   useEffect(() => {
@@ -772,9 +792,11 @@ export function TurnStage({ turn, stage, shown, elapsed, busy, onStop }) {
       <div className="stage-rail" aria-hidden="true">
         <span />
       </div>
-      {stepsLen > 0 && (
+      {(stepsLen > 0 || liveAskTrace) && (
         <ThinkingBlock
           thinking={thinking}
+          ask={liveAskTrace}
+          trace={liveAskTrace?.state === "cancelled" ? "stopped" : null}
           open={open}
           onToggle={() => setOpen((v) => !v)}
           live
@@ -1057,9 +1079,10 @@ export function AskCard({ ask, mode, busy, onSubmit, onCancel }) {
 }
 
 // Read-only блок вопросов в ленте: фиксирует, что модель спросила, даже
-// если ход оборвался (остановка/таймаут/ошибка). Появляется в финальном
-// ответе или в трассе хода. Отвечается через обычную карточку вопросов
-// (live) или новым сообщением (idle) — сам по себе неактивен.
+// если ход оборвался (остановка/таймаут/ошибка). Показывается ВСЕГДА
+// внутри блока размышлений (ThinkingBlock): пока вопрос ждёт ответа,
+// над композером живёт интерактивная карточка AskCard, а после ответа
+// или отмены окно вопросов сворачивается в трассу «Хода размышлений».
 export function AskTrace({ ask, trace }) {
   const questions = Array.isArray(ask?.questions) ? ask.questions : [];
   if (!questions.length) return null;
