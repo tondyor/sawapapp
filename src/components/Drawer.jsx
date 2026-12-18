@@ -1,5 +1,5 @@
 import React from "react";
-import { AgentIcon } from "./icons.jsx";
+import { AgentIcon, IconPlus } from "./icons.jsx";
 import { haptic } from "../lib/tg.js";
 
 const ACCENT = "#7C8CF8";
@@ -47,18 +47,6 @@ export default function Drawer({
   return (
     <div className="drawer-overlay" onClick={onClose}>
       <div className="drawer" onClick={(e) => e.stopPropagation()}>
-        <div className="drawer-head">
-          <div className="drawer-title">Мои чаты</div>
-          <button
-            className="drawer-new"
-            onClick={() => {
-              haptic();
-              onNewChat();
-            }}
-          >
-            + Новый
-          </button>
-        </div>
         <div className="drawer-list">
           {conversations.length === 0 && (
             <div className="drawer-empty">Пока нет диалогов</div>
@@ -122,8 +110,15 @@ export default function Drawer({
             </button>
           ))}
         </div>
-        <button className="drawer-close" onClick={onClose}>
-          Закрыть
+        <button
+          className="drawer-new"
+          aria-label="Новый диалог"
+          onClick={() => {
+            onNewChat();
+            onClose();
+          }}
+        >
+          <IconPlus size={22} />
         </button>
       </div>
     </div>

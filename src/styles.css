@@ -1477,22 +1477,17 @@ button {
   padding: 14px 14px calc(env(safe-area-inset-bottom, 0px) + 14px);
   animation: slide-up 0.28s cubic-bezier(0.2, 0.9, 0.3, 1) both;
 }
-.drawer-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.drawer-title {
-  font-size: 17px;
-  font-weight: 800;
-}
 .drawer-new {
-  padding: 7px 14px;
-  border-radius: 999px;
+  align-self: flex-end;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  margin-top: 12px;
+  border-radius: 14px;
   background: var(--accent);
   color: #fff;
-  font-weight: 700;
-  font-size: 13px;
 }
 .drawer-list {
   flex: 1;
@@ -1574,15 +1569,6 @@ button {
 }
 .conv-act.danger {
   color: #ff8a96;
-}
-.drawer-close {
-  margin-top: 12px;
-  padding: 11px;
-  border-radius: 12px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  font-weight: 600;
-  color: var(--text);
 }
 .sheet-overlay {
   position: fixed;
