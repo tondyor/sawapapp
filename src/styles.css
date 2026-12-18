@@ -1494,6 +1494,9 @@ button {
 .drawer-close {
   flex: 1 1 auto;
   background: var(--danger);
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 0.02em;
 }
 .drawer-new {
   flex: 0 0 auto;

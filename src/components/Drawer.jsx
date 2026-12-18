@@ -1,5 +1,5 @@
 import React from "react";
-import { AgentIcon, IconPlus, IconX } from "./icons.jsx";
+import { AgentIcon, IconCompose } from "./icons.jsx";
 import { haptic } from "../lib/tg.js";
 
 const ACCENT = "#7C8CF8";
@@ -111,12 +111,8 @@ export default function Drawer({
           ))}
         </div>
         <div className="drawer-actions">
-          <button
-            className="drawer-close"
-            aria-label="Закрыть"
-            onClick={onClose}
-          >
-            <IconX size={20} />
+          <button className="drawer-close" onClick={onClose}>
+            НАЗАД
           </button>
           <button
             className="drawer-new"
@@ -126,7 +122,7 @@ export default function Drawer({
               onClose();
             }}
           >
-            <IconPlus size={22} />
+            <IconCompose size={20} />
           </button>
         </div>
       </div>
