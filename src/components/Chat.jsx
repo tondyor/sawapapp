@@ -471,6 +471,14 @@ function ThinkingBlock({
 // чекпоинта) и размер сессии до/после; пока идёт — «Сжимаю…» и «было».
 function CompactionBlock({ compaction }) {
   const [open, setOpen] = useState(false);
+  const bodyRef = useRef(null);
+  // Блок стоит в самом низу ленты: раскрытый текст (.compaction-body)
+  // уходит ниже видимой области .chat-scroll, если чат прокручен не до
+  // конца — подтягиваем его в вид, иначе кажется, что раскрывать нечего.
+  useLayoutEffect(() => {
+    if (!open) return;
+    bodyRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [open]);
   if (!compaction || !compaction.upto) return null;
   // Зависшее сжатие (>15 минут без результата) — задание потерялось.
   const effective =
@@ -501,7 +509,7 @@ function CompactionBlock({ compaction }) {
         )}
       </button>
       {open && (
-        <div className="compaction-body">
+        <div className="compaction-body" ref={bodyRef}>
           {effective === "pending" ? (
             <span className="compaction-live">
               <span className="compaction-live-dot" />
