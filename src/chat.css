@@ -593,10 +593,10 @@ input:focus-visible {
 .trail-list {
   list-style: none;
   margin: 8px 0 0 -16px;
-  padding: 8px 10px 8px 12px;
-  border-left: 2px solid rgba(124, 140, 248, 0.35);
+  padding: 8px 12px 8px 10px;
+  border-right: 2px solid rgba(124, 140, 248, 0.35);
   background: rgba(255, 255, 255, 0.025);
-  border-radius: 0 12px 12px 0;
+  border-radius: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
