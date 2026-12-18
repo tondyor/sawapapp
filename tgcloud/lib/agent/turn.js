@@ -614,8 +614,9 @@ export async function cancelAskForConversation({ conversationId, tgId }) {
 }
 
 // Общее ядро отмены ask_user: карточка гаснет, живой ход останавливается.
+// turnId — строковый PRIMARY KEY таблицы turns (не число).
 async function cancelAskTurn(turn, tgId) {
-  const tid = turn.id;
+  const tid = turn.turnId;
   const ctx = turn.llmCtx ?? {};
   const ask = ctx.askUser;
   if (!ask || !Array.isArray(ask.questions) || !ask.questions.length) {

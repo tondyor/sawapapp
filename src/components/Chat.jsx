@@ -1516,7 +1516,13 @@ export default function Chat({
                 });
             }}
             // В live передаём turnId живого хода; в idle сервер сам находит ход по conversationId.
-            onCancel={() => onDismissAsk?.(askMode === "live" ? liveTurn?.turnId : undefined)}
+            // askedAt — ключ optimistic-скрытия (чтобы sweep не воскресил ту же карточку).
+            onCancel={() =>
+              onDismissAsk?.(
+                askMode === "live" ? liveTurn?.turnId : undefined,
+                askForCard?.askedAt,
+              )
+            }
           />
         ) : null}
         <div className={"composer" + (expanded ? " open" : "")}>

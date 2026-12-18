@@ -34,6 +34,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ask в живом состоянии для live-карточки: закрытые (answered/cancelled) не показываем.
 const liveAsk = (a) =>
   a && !["answered", "cancelled"].includes(a.state) ? a : null;
+// Вопрос, который пользователь отменил на карточке (optimistic hide):
+// sweep не должен воскрешать его, пока сервер не подтвердил cancelled.
+const isDismissedAsk = (dismissed, cidKey, ask) =>
+  Boolean(
+    ask &&
+      dismissed &&
+      String(dismissed.convId) === String(cidKey) &&
+      Number(dismissed.askedAt) === Number(ask.askedAt),
+  );
 
 function newTurnId() {
   return (
@@ -111,6 +120,9 @@ export default function App() {
   // финалы несколько минут (защита от потерянного ответа), повторная
   // обработка должна быть бесплатной.
   const finalizedTurns = useRef(new Set());
+  // Карточка, которую только что отменили: { convId, askedAt } — её не
+  // показываем до подтверждения сервера (и до нового сообщения/чата).
+  const askDismissedRef = useRef(null);
 
   useEffect(() => {
     initTelegram();
@@ -226,7 +238,8 @@ export default function App() {
                 // остаётся в чате, пока на неё не ответят.
                 if (
                   t.askUser &&
-                  !["answered", "cancelled"].includes(t.askUser.state)
+                  !["answered", "cancelled"].includes(t.askUser.state) &&
+                  !isDismissedAsk(askDismissedRef.current, cidKey, t.askUser)
                 )
                   setAskCard(t.askUser);
                 if (t.status === "done" && t.message?.id) {
@@ -275,7 +288,9 @@ export default function App() {
                   status: t.status,
                   answerText: t.answerText ?? "",
                   thinking: t.thinking ?? "",
-                  askUser: liveAsk(t.askUser),
+                  askUser: isDismissedAsk(askDismissedRef.current, cidKey, t.askUser)
+                    ? null
+                    : liveAsk(t.askUser),
                   relayError: Boolean(t.relayError),
                   startedAt: Date.now(),
                 },
@@ -288,7 +303,9 @@ export default function App() {
                   status: t.status,
                   answerText: t.answerText ?? current.answerText ?? "",
                   thinking: t.thinking ?? current.thinking ?? "",
-                  askUser: liveAsk(t.askUser) ?? current.askUser ?? null,
+                  askUser: isDismissedAsk(askDismissedRef.current, cidKey, t.askUser)
+                    ? null
+                    : liveAsk(t.askUser) ?? current.askUser ?? null,
                   relayError: Boolean(t.relayError),
                 },
               }));
@@ -370,6 +387,7 @@ export default function App() {
       ]);
       setError(null);
       setStoppedAt(null);
+      askDismissedRef.current = null;
       setAskCard(null);
       updateTurnMap((m) => ({
         ...m,
@@ -481,23 +499,31 @@ export default function App() {
     }
   }, []);
 
-  // «Отмена» на карточке вопросов: сервер останавливает ход и помечает вопрос
-  // cancelled — карточка не возвращается до следующего сообщения пользователя.
-  // Карточку прячем сразу (optimistic); серверу достаточно conversationId —
-  // он сам находит подлежащий отмене ход. Если запрос не пройдёт, карточка
-  // вернётся со следующим sweep/заходом — так честнее, чем врать «отменено».
-  const handleDismissAsk = useCallback(async (turnId) => {
+  // «Отмена» на карточке вопросов: прячем карточку сразу (optimistic — и
+  // idle-карточку, и live-вопрос в turnMap), сервер останавливает ход и
+  // помечает вопрос cancelled до следующего сообщения пользователя.
+  // Серверу достаточно conversationId; если запрос не прошёл — снимаем
+  // optimistic и показываем ошибку (карточка вернётся со sweep).
+  const handleDismissAsk = useCallback(async (turnId, askedAt) => {
     const conversationId = convIdRef.current;
+    const key = String(conversationId ?? "new");
+    askDismissedRef.current = { convId: key, askedAt: Number(askedAt) || 0 };
     setAskCard(null);
+    updateTurnMap((m) => {
+      const cur = m[key];
+      if (!cur?.askUser) return m;
+      return { ...m, [key]: { ...cur, askUser: null } };
+    });
     setAskBusy(true);
     try {
       await apiDismissAsk({ turnId: turnId || undefined, conversationId });
     } catch (e) {
+      askDismissedRef.current = null;
       setError(errorText(e));
     } finally {
       setAskBusy(false);
     }
-  }, []);
+  }, [updateTurnMap]);
 
   const handleNewChat = useCallback(() => {
     haptic();
@@ -506,6 +532,7 @@ export default function App() {
     setMessages([]);
     setError(null);
     setStoppedAt(null);
+    askDismissedRef.current = null;
     setAskCard(null);
     lastSent.current = null;
     setCtxInfo({ tokens: 0, isEstimate: false });
@@ -523,6 +550,7 @@ export default function App() {
     setDrawerOpen(false);
     setError(null);
     setStoppedAt(null);
+    askDismissedRef.current = null;
     setAskCard(null);
     const req = ++openRequestRef.current;
     // Открываем чат сразу: каркас с индикатором загрузки, лента догружается
@@ -590,6 +618,7 @@ export default function App() {
       const key = String(conversationId ?? "new");
       if (turnMapRef.current[key]) return;
       setError(null);
+      askDismissedRef.current = null;
       setAskCard(null);
       updateTurnMap((m) => ({
         ...m,
@@ -650,6 +679,7 @@ export default function App() {
       lastSent.current = { kind: "regenerate", messageId, conversationId };
       setError(null);
       setStoppedAt(null);
+      askDismissedRef.current = null;
       setAskCard(null);
       updateTurnMap((m) => ({
         ...m,
