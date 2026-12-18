@@ -1477,17 +1477,28 @@ button {
   padding: 14px 14px calc(env(safe-area-inset-bottom, 0px) + 14px);
   animation: slide-up 0.28s cubic-bezier(0.2, 0.9, 0.3, 1) both;
 }
+.drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+.drawer-close,
 .drawer-new {
-  align-self: flex-end;
-  flex: 0 0 auto;
   display: grid;
   place-items: center;
-  width: 46px;
   height: 46px;
-  margin-top: 12px;
   border-radius: 14px;
-  background: var(--accent);
   color: #fff;
+}
+.drawer-close {
+  flex: 1 1 auto;
+  background: var(--danger);
+}
+.drawer-new {
+  flex: 0 0 auto;
+  width: 46px;
+  background: #0a7d43;
 }
 .drawer-list {
   flex: 1;
