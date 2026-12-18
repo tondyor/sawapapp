@@ -1079,6 +1079,11 @@ input:focus-visible {
 .composer textarea {
   caret-color: var(--accent);
 }
+/* У поля ввода композера нет рамки фокуса: ни outline, ни подсветки —
+   ни при клике, ни при вводе с клавиатуры. */
+.composer textarea:focus-visible {
+  outline: none;
+}
 .plus {
   transition: transform 120ms var(--ease-out);
 }
