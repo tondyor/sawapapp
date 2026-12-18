@@ -1107,25 +1107,15 @@ input:focus-visible {
 }
 
 /* ---------- Уменьшенное движение ---------- */
+/* Ядро и полоса хода не глушатся никогда: это главный индикатор жизни
+   хода, его движение оставляем всегда (решение владельца 19.12.2026). */
 @media (prefers-reduced-motion: reduce) {
   .aurora .a1,
   .aurora .a2,
-  .core-halo,
-  .core-ring,
-  .core-arc,
-  .core-dot,
-  .core-check,
-  .stage-rail span,
   .live-md > div > *:last-child::after,
   .trail--live .trail-step:last-child .trail-badge,
   .compaction-live-dot {
     animation: none !important;
-  }
-  /* Без анимации «дорисовка» не случится: кольцо и галочка готового
-     состояния показываются сразу, иначе оно выглядит пустым. */
-  .core--done .core-arc,
-  .core-check {
-    stroke-dashoffset: 0 !important;
   }
   .post--enter,
   .msg-user.enter,

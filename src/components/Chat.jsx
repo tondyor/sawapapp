@@ -746,8 +746,8 @@ function stageOf(turn, busy, hasText, lastTool) {
   };
 }
 
-// Живой ход: то же ядро, но в состоянии работы. Текст растёт непрерывно,
-// след шагов сворачивается сам, когда начинается ответ.
+// Живой ход: статус этапа + бегущая полоса вместо ядра. Текст растёт
+// непрерывно, след шагов сворачивается сам, когда начинается ответ.
 export function TurnStage({ turn, stage, shown, elapsed, busy, onStop }) {
   const text = turn?.answerText ?? "";
   const thinking = turn?.thinking ?? "";
@@ -768,7 +768,6 @@ export function TurnStage({ turn, stage, shown, elapsed, busy, onStop }) {
   return (
     <article className={"post post--live" + (busy ? " is-busy" : "")}>
       <header className="post-head">
-        <PresenceCore state={stage.state} size={40} />
         <div className="post-id">
           <div className="post-name">SAWAP</div>
           <div className="post-sub post-stage" role="status" aria-live="polite">
