@@ -31,6 +31,9 @@ import {
 } from "./lib/api.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// ask в живом состоянии для live-карточки: закрытые (answered/cancelled) не показываем.
+const liveAsk = (a) =>
+  a && !["answered", "cancelled"].includes(a.state) ? a : null;
 
 function newTurnId() {
   return (
@@ -221,7 +224,10 @@ export default function App() {
               if (String(convIdRef.current) === cidKey) {
                 // Вопрос ask_user переживает остановку хода: карточка
                 // остаётся в чате, пока на неё не ответят.
-                if (t.askUser && t.askUser.state !== "answered")
+                if (
+                  t.askUser &&
+                  !["answered", "cancelled"].includes(t.askUser.state)
+                )
                   setAskCard(t.askUser);
                 if (t.status === "done" && t.message?.id) {
                   setMessages((prev) =>
@@ -269,7 +275,7 @@ export default function App() {
                   status: t.status,
                   answerText: t.answerText ?? "",
                   thinking: t.thinking ?? "",
-                  askUser: t.askUser ?? null,
+                  askUser: liveAsk(t.askUser),
                   relayError: Boolean(t.relayError),
                   startedAt: Date.now(),
                 },
@@ -282,7 +288,7 @@ export default function App() {
                   status: t.status,
                   answerText: t.answerText ?? current.answerText ?? "",
                   thinking: t.thinking ?? current.thinking ?? "",
-                  askUser: t.askUser ?? current.askUser ?? null,
+                  askUser: liveAsk(t.askUser) ?? current.askUser ?? null,
                   relayError: Boolean(t.relayError),
                 },
               }));
@@ -477,12 +483,15 @@ export default function App() {
 
   // «Отмена» на карточке вопросов: сервер останавливает ход и помечает вопрос
   // cancelled — карточка не возвращается до следующего сообщения пользователя.
+  // Карточку прячем сразу (optimistic); серверу достаточно conversationId —
+  // он сам находит подлежащий отмене ход. Если запрос не пройдёт, карточка
+  // вернётся со следующим sweep/заходом — так честнее, чем врать «отменено».
   const handleDismissAsk = useCallback(async (turnId) => {
-    if (!turnId) return;
+    const conversationId = convIdRef.current;
+    setAskCard(null);
     setAskBusy(true);
     try {
-      await apiDismissAsk({ turnId });
-      setAskCard(null);
+      await apiDismissAsk({ turnId: turnId || undefined, conversationId });
     } catch (e) {
       setError(errorText(e));
     } finally {

@@ -679,6 +679,7 @@ export async function getActiveAsk(convId, tgId) {
       state: a.state === "expired" ? "expired" : "asked",
       askedAt,
       questions: a.questions,
+      turnId: r.turnId ?? null,
     };
   }
   return null;

@@ -586,6 +586,36 @@ export async function cancelAsk({ turnId, tgId }) {
   }
   const turn = await loadOwnedTurn(tid, tgId);
   if (!turn) return { ok: true, status: "gone" }; // хода нет — карточки всё равно не должно быть
+  return cancelAskTurn(turn, tgId);
+}
+
+// То же самое по conversationId: клиенту не обязательно знать turnId —
+// сервер сам находит подлежащий отмене ход (последний в чате с открытым
+// вопросом, тем же правилом, что getActiveAsk) и гасит его.
+export async function cancelAskForConversation({ conversationId, tgId }) {
+  const convId = Number(conversationId);
+  if (!Number.isFinite(convId) || convId <= 0) return { ok: true, status: "gone" };
+  const rows = await db
+    .select()
+    .from(turns)
+    .where(and(eq(turns.conversationId, convId), eq(turns.tgId, tgId)))
+    .orderBy(desc(turns.createdAt))
+    .limit(8)
+    .all();
+  for (const r of rows) {
+    const a = r?.llmCtx?.askUser;
+    if (!a || !Array.isArray(a.questions) || !a.questions.length) continue;
+    if (a.state === "answered" || a.state === "cancelled") {
+      return { ok: true, status: "gone" };
+    }
+    return cancelAskTurn(r, tgId);
+  }
+  return { ok: true, status: "gone" };
+}
+
+// Общее ядро отмены ask_user: карточка гаснет, живой ход останавливается.
+async function cancelAskTurn(turn, tgId) {
+  const tid = turn.id;
   const ctx = turn.llmCtx ?? {};
   const ask = ctx.askUser;
   if (!ask || !Array.isArray(ask.questions) || !ask.questions.length) {

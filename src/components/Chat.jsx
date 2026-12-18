@@ -1515,9 +1515,8 @@ export default function Chat({
                   answers,
                 });
             }}
-            onCancel={() =>
-              onDismissAsk?.(askMode === "live" ? liveTurn?.turnId : askCard?.turnId)
-            }
+            // В live передаём turnId живого хода; в idle сервер сам находит ход по conversationId.
+            onCancel={() => onDismissAsk?.(askMode === "live" ? liveTurn?.turnId : undefined)}
           />
         ) : null}
         <div className={"composer" + (expanded ? " open" : "")}>
