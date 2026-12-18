@@ -582,15 +582,12 @@ input:focus-visible {
   opacity: 0.72;
   font-weight: 500;
 }
-/* Содержимое раскрытого блока размышлений: шаги и трасса вопросов ask_user
-   (после ответа/отмены окно вопросов живёт внутри «Хода размышлений»). */
-.trail-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
+/* Трасса вопросов ask_user — последний пункт списка размышлений: после
+   ответа/отмены окно вопросов живёт внутри «Хода размышлений». */
+.trail-ask {
+  min-width: 0;
 }
-.trail-body .ask-trace {
+.trail-list .ask-trace {
   margin: 0;
 }
 .trail-list {
@@ -606,9 +603,6 @@ input:focus-visible {
   max-height: 280px;
   overflow-y: auto;
   animation: trail-in 180ms var(--ease-out) both;
-}
-.trail-body .trail-list {
-  margin-top: 0;
 }
 @keyframes trail-in {
   from {

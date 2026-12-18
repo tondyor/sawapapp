@@ -435,32 +435,32 @@ function ThinkingBlock({
         )}
       </button>
       {open && (
-        <div className="trail-body">
-          {shownSteps.length > 0 && (
-            <ol className="trail-list">
-              {shownSteps.map((s, i) => (
-                <li
-                  className={
-                    "trail-step" +
-                    (s.kind === "tool" ? " trail-step--tool" : "") +
-                    (s.kind === "compact" ? " trail-step--compact" : "")
-                  }
-                  key={i}
-                >
-                  {s.kind !== "text" && (
-                    <span className="trail-badge">
-                      {s.kind === "compact"
-                        ? "Компактизация"
-                        : (TOOL_TITLE[s.tool] ?? s.tool)}
-                    </span>
-                  )}
-                  <span className="trail-text">{s.text}</span>
-                </li>
-              ))}
-            </ol>
+        <ol className="trail-list">
+          {shownSteps.map((s, i) => (
+            <li
+              className={
+                "trail-step" +
+                (s.kind === "tool" ? " trail-step--tool" : "") +
+                (s.kind === "compact" ? " trail-step--compact" : "")
+              }
+              key={i}
+            >
+              {s.kind !== "text" && (
+                <span className="trail-badge">
+                  {s.kind === "compact"
+                    ? "Компактизация"
+                    : (TOOL_TITLE[s.tool] ?? s.tool)}
+                </span>
+              )}
+              <span className="trail-text">{s.text}</span>
+            </li>
+          ))}
+          {hasAsk && (
+            <li className="trail-ask">
+              <AskTrace ask={ask} trace={trace} />
+            </li>
           )}
-          {hasAsk && <AskTrace ask={ask} trace={trace} />}
-        </div>
+        </ol>
       )}
     </div>
   );
