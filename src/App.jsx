@@ -1043,9 +1043,9 @@ export default function App() {
             onGone={() => markChatSplashDone(chatSplash.key)}
           />
         )}
-        {/* Кольцо — индикатор загрузки контента: идёт параллельно видео
-            (с самого начала запроса), не дожидаясь его конца. */}
-        {opening && <ChatLoading />}
+        {/* Кольцо — только после окончания ролика и пока контент в пути.
+            Загрузка истории при этом идёт параллельно видео с самого начала. */}
+        {chatSplash?.videoDone && opening && <ChatLoading />}
 
         {!introGone && <Intro onGone={() => setIntroGone(true)} />}
       </>
