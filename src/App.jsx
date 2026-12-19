@@ -840,9 +840,7 @@ export default function App() {
               />
             </svg>
           </button>
-          <div className="brand">
-            <span className="brand-name">SAWAP</span>
-          </div>
+          <div className="brand" />
           <div className="header-right">
             <button
               className="icon-btn"

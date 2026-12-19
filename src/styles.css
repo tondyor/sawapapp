@@ -1,5 +1,5 @@
 :root {
-  --bg: #070a12;
+  --bg: #000;
   --text: #edf0fa;
   --muted: #98a1b8;
   --panel: rgba(255, 255, 255, 0.045);
@@ -73,7 +73,7 @@ button {
   gap: 10px;
   padding: calc(env(safe-area-inset-top, 0px) + 5px) 14px 5px;
   border-bottom: 1px solid var(--border);
-  background: rgba(7, 10, 18, 0.45); /* фон видно сквозь шапку */
+  background: rgba(0, 0, 0, 0.45); /* фон видно сквозь шапку */
   backdrop-filter: blur(14px);
 }
 /* Правая группа шапки: «новый чат» + аватар, прижатые друг к другу. */
@@ -717,7 +717,7 @@ button {
   flex-direction: column;
   gap: 8px;
   padding: 10px 0 calc(env(safe-area-inset-bottom, 0px) + 10px);
-  background: rgba(7, 10, 18, 0.55); /* фон видно сквозь панель композера */
+  background: rgba(0, 0, 0, 0.55); /* фон видно сквозь панель композера */
   border-top: 1px solid var(--border);
   backdrop-filter: blur(16px);
 }

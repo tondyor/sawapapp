@@ -876,7 +876,6 @@ export function ErrorPost({ error, onRetry }) {
 function Welcome({ onSend }) {
   return (
     <div className="welcome">
-      <p className="welcome-sub">Напиши и SAWAP со всем разберется</p>
       <div className="sugg">
         {SUGGESTIONS.map((s) => (
           <button
@@ -1255,6 +1254,7 @@ export default function Chat({
       setMcpOpen(false);
       setToolsOpen(false);
       setSkillsOpen(false);
+      setPluginsOpen(false);
     }
   }, [menuOpen]);
 
@@ -1430,13 +1430,6 @@ export default function Chat({
 
   return (
     <>
-      <div
-        className={"aurora aurora--" + (stage?.state ?? "idle")}
-        aria-hidden="true"
-      >
-        <span className="a1" />
-        <span className="a2" />
-      </div>
       <div
         className="chat-scroll"
         ref={scrollRef}
