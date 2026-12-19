@@ -50,6 +50,18 @@ function newTurnId() {
   );
 }
 
+// Контент ещё грузится, видео-заставка уже проиграла: кольцо в центре экрана.
+function ChatLoading() {
+  return (
+    <div className="chat-loading" role="status" aria-label="Загрузка диалога">
+      <svg className="chat-loading-ring" viewBox="0 0 48 48" aria-hidden="true">
+        <circle className="chat-loading-track" cx="24" cy="24" r="20" />
+        <circle className="chat-loading-arc" cx="24" cy="24" r="20" />
+      </svg>
+    </div>
+  );
+}
+
 export default function App() {
   const [conversationId, setConversationId] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -76,11 +88,15 @@ export default function App() {
   // текущего чата. Источник истины — context.compaction из getHistory;
   // sweepTurns приносит живые смены статуса (pending → done).
   const [compaction, setCompaction] = useState(null);
-  // Чат открывается оптимистично: каркас показывается сразу, история
+  // Чат открывается оптимистично: сразу видео-заставка, история
   // подгружается следом. opening — пока данные чата в пути.
   const [opening, setOpening] = useState(false);
   // Начальная заставка: играет при каждом открытии приложения, тап — пропуск.
   const [introGone, setIntroGone] = useState(false);
+  // Видео-заставка при каждом открытии чата (новый или из истории):
+  // проигрывается полностью, затем — кольцо, пока контент не готов.
+  const [chatSplash, setChatSplash] = useState(null);
+  const splashSeq = useRef(0);
   // Модель и уровень рассуждений (значок «S»): список с сервера + выбор
   // пользователя, применяется к следующему сообщению, живёт в localStorage.
   const [modelOptions, setModelOptions] = useState(() => loadCachedOptions());
@@ -575,8 +591,29 @@ export default function App() {
     [askCard, updateTurnMap],
   );
 
+  // Видео-заставка чата: новый key перезапускает ролик с начала.
+  const startChatSplash = useCallback(() => {
+    // Пока играет начальная заставка приложения, второй ролик не нужен.
+    if (!introGone) return;
+    splashSeq.current += 1;
+    setChatSplash({ key: splashSeq.current, videoDone: false });
+  }, [introGone]);
+
+  const markChatSplashDone = useCallback((key) => {
+    setChatSplash((s) =>
+      s && s.key === key ? { ...s, videoDone: true } : s,
+    );
+  }, []);
+
+  // Ролик проигран и контент готов — заставка уходит. Пока контент в пути,
+  // остаётся кольцо загрузки.
+  useEffect(() => {
+    if (chatSplash?.videoDone && !opening) setChatSplash(null);
+  }, [chatSplash, opening]);
+
   const handleNewChat = useCallback(() => {
     haptic();
+    startChatSplash();
     openRequestRef.current += 1; // отменить «загрузку» открывающегося чата
     setOpening(false);
     setMessages([]);
@@ -594,18 +631,18 @@ export default function App() {
       delete next.new;
       return next;
     });
-  }, [updateTurnMap]);
+  }, [updateTurnMap, startChatSplash]);
 
   const handleOpenConversation = useCallback(async (id) => {
+    startChatSplash();
     setDrawerOpen(false);
     setError(null);
     setStoppedAt(null);
     askDismissedRef.current = null;
     setAskCard(null);
     const req = ++openRequestRef.current;
-    // Открываем чат сразу: каркас с индикатором загрузки, лента догружается
-    // следом. Раньше весь экран ждал fetchHistory без единого признака
-    // прогресса, а при ошибке — молча оставался на прежнем экране.
+    // Открываем чат сразу: видео-заставка, лента догружается следом.
+    // Если ролик кончился раньше истории — в центре кольцо загрузки.
     setConversationId(id);
     setMessages([]);
     setCtxInfo(null);
@@ -628,7 +665,7 @@ export default function App() {
     } finally {
       if (openRequestRef.current === req) setOpening(false);
     }
-  }, []);
+  }, [startChatSplash]);
 
   const handleDeleteConversation = useCallback(
     (id) => {
@@ -996,6 +1033,16 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {chatSplash && !chatSplash.videoDone && (
+          <Intro
+            key={chatSplash.key}
+            skippable={false}
+            hint={false}
+            onGone={() => markChatSplashDone(chatSplash.key)}
+          />
+        )}
+        {chatSplash?.videoDone && opening && <ChatLoading />}
 
         {!introGone && <Intro onGone={() => setIntroGone(true)} />}
       </>

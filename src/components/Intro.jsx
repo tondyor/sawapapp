@@ -80,7 +80,7 @@ function waitForEvent(target, type, signal) {
   });
 }
 
-export default function Intro({ onGone, onExit }) {
+export default function Intro({ onGone, onExit, skippable = true, hint = true }) {
   const params = useMemo(
     () => new URLSearchParams(window.location.search),
     [],
@@ -151,7 +151,7 @@ export default function Intro({ onGone, onExit }) {
             : 1;
       els.layer.style.opacity = String(layerO);
       const pastDive = tMs >= T.DIVE;
-      els.hint.style.opacity = pastDive ? "0" : "1";
+      if (els.hint) els.hint.style.opacity = pastDive ? "0" : "1";
       if (tMs >= T.END) {
         els.root.style.background = "transparent";
         els.root.style.pointerEvents = "none";
@@ -561,7 +561,7 @@ export default function Intro({ onGone, onExit }) {
   }, [fallbackSrc, frozen, startRaf]);
 
   const handleSkip = useCallback(() => {
-    if (goneRef.current || phaseRef.current !== "idle") return;
+    if (!skippable || goneRef.current || phaseRef.current !== "idle") return;
     fireExit();
     phaseRef.current = "skip";
     setPhase("skip");
@@ -576,7 +576,7 @@ export default function Intro({ onGone, onExit }) {
     }
     if (skipTimer.current) clearTimeout(skipTimer.current);
     skipTimer.current = setTimeout(() => finish(), T.SKIP);
-  }, [finish, fireExit, frozen]);
+  }, [finish, fireExit, frozen, skippable]);
 
   const rootClass = [
     "intro-si",
@@ -614,9 +614,11 @@ export default function Intro({ onGone, onExit }) {
           />
         ) : null}
       </div>
-      <div ref={hintRef} className="si-hint">
-        нажми, чтобы пропустить
-      </div>
+      {hint ? (
+        <div ref={hintRef} className="si-hint">
+          нажми, чтобы пропустить
+        </div>
+      ) : null}
     </div>
   );
 }

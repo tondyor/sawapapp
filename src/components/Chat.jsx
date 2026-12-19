@@ -906,17 +906,6 @@ function askAnswerText(questions, answers) {
   return ["Ответы на вопросы:", ...lines].join("\n");
 }
 
-// Индикатор загрузки истории при открытии чата из истории.
-function ChatOpening() {
-  return (
-    <div className="chat-opening" role="status" aria-label="Загрузка диалога">
-      <span className="chat-opening-dot" />
-      <span className="chat-opening-dot" />
-      <span className="chat-opening-dot" />
-    </div>
-  );
-}
-
 // Карточка вопросов ask_user: по одному вопросу, готовые варианты с описаниями
 // и всегда последним «Свой ответ» с полем ввода.
 // mode "live" — ход ждёт ответа, ответ уходит на сервер (onSubmit → answerQuestion);
@@ -1438,7 +1427,6 @@ export default function Chat({
         aria-label="Диалог"
       >
         <div className="chat-inner">
-          {opening && <ChatOpening />}
           {isEmpty && <Welcome onSend={onSend} />}
           {messages.map((m) => (
             <React.Fragment key={m.id}>
