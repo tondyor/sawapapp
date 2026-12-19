@@ -1037,12 +1037,15 @@ export default function App() {
         {chatSplash && !chatSplash.videoDone && (
           <Intro
             key={chatSplash.key}
+            className="intro-si--chat"
             skippable={false}
             hint={false}
             onGone={() => markChatSplashDone(chatSplash.key)}
           />
         )}
-        {chatSplash?.videoDone && opening && <ChatLoading />}
+        {/* Кольцо — индикатор загрузки контента: идёт параллельно видео
+            (с самого начала запроса), не дожидаясь его конца. */}
+        {opening && <ChatLoading />}
 
         {!introGone && <Intro onGone={() => setIntroGone(true)} />}
       </>

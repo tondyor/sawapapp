@@ -80,7 +80,13 @@ function waitForEvent(target, type, signal) {
   });
 }
 
-export default function Intro({ onGone, onExit, skippable = true, hint = true }) {
+export default function Intro({
+  onGone,
+  onExit,
+  skippable = true,
+  hint = true,
+  className = "",
+}) {
   const params = useMemo(
     () => new URLSearchParams(window.location.search),
     [],
@@ -580,6 +586,7 @@ export default function Intro({ onGone, onExit, skippable = true, hint = true })
 
   const rootClass = [
     "intro-si",
+    className,
     phase === "dive" ? "intro-si--dive" : "",
     phase === "skip" ? "intro-si--skip" : "",
     frozen != null ? "intro-si--frozen" : "",
