@@ -10,6 +10,7 @@ import { fetch } from "sdk";
 import { db } from "sdk";
 import { eq } from "sdk/db";
 import { settings } from "../schema.js";
+import { postJson } from "./relayHttp.js";
 import { BOT_TOKEN } from "./secrets.js";
 
 export const RELAY_SETTING_KEY = "PHONE_RELAY_URL";
@@ -61,16 +62,17 @@ export async function relayChat(
     e.code = "RELAY_NOT_CONFIGURED";
     throw e;
   }
-  const res = await fetch(`${url}/task`, {
-    method: "POST",
-    headers: {
+  const res = await postJson(
+    fetch,
+    `${url}/task`,
+    { path, body },
+    {
       "Content-Type": "application/json",
       "X-SAWAP-KEY": BOT_TOKEN || "",
       "X-Swap-Key": BOT_TOKEN || "",
       Accept: "text/event-stream",
     },
-    body: JSON.stringify({ path, body }),
-  });
+  );
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     // В интерфейс уходит человеческий текст; технические детали остаются
@@ -105,15 +107,16 @@ export async function sendTaskAsync(payload) {
     e.code = "RELAY_NOT_CONFIGURED";
     throw e;
   }
-  const res = await fetch(`${url}/task`, {
-    method: "POST",
-    headers: {
+  const res = await postJson(
+    fetch,
+    `${url}/task`,
+    payload,
+    {
       "Content-Type": "application/json",
       "X-SAWAP-KEY": BOT_TOKEN || "",
       "X-Swap-Key": BOT_TOKEN || "",
     },
-    body: JSON.stringify(payload),
-  });
+  );
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     // В интерфейс уходит человеческий текст; технические детали остаются
@@ -133,20 +136,21 @@ export async function sendAskAnswer({ turnId, nonce, answers }) {
     e.code = "RELAY_NOT_CONFIGURED";
     throw e;
   }
-  const res = await fetch(`${url}/task`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-SAWAP-KEY": BOT_TOKEN || "",
-      "X-Swap-Key": BOT_TOKEN || "",
-    },
-    body: JSON.stringify({
+  const res = await postJson(
+    fetch,
+    `${url}/task`,
+    {
       type: "ask_answer",
       turnId,
       nonce,
       answers: Array.isArray(answers) ? answers : [],
-    }),
-  });
+    },
+    {
+      "Content-Type": "application/json",
+      "X-SAWAP-KEY": BOT_TOKEN || "",
+      "X-Swap-Key": BOT_TOKEN || "",
+    },
+  );
   const text = await res.text().catch(() => "");
   if (!res.ok) {
     console.log("relay ask_answer error", res.status, String(text).slice(0, 200));

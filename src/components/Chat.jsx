@@ -16,7 +16,6 @@ import {
   IconChevron,
   IconArrowDown,
 } from "./icons.jsx";
-import { PresenceCore } from "./Presence.jsx";
 import { markdownToHtml } from "../lib/format.js";
 import { haptic } from "../lib/tg.js";
 import {
@@ -851,7 +850,6 @@ function StoppedPost() {
   return (
     <article className="post post--stopped">
       <header className="post-head">
-        <PresenceCore state="stopped" size={32} />
         <div className="post-id">
           <div className="post-name">SAWAP</div>
           <div className="post-sub">Остановлено</div>
@@ -870,7 +868,6 @@ export function ErrorPost({ error, onRetry }) {
   return (
     <article className="post post--error" role="alert">
       <header className="post-head">
-        <PresenceCore state="error" size={36} />
         <div className="post-id">
           <div className="post-name">SAWAP</div>
           <div className="post-sub">Ответ не получен</div>
