@@ -770,7 +770,7 @@ function stageOf(turn, busy, hasText, lastTool) {
   return {
     state: "thinking",
     label: "Запрос у модели",
-    hint: "Задание принято сервером; ответ появится здесь.",
+    hint: "",
   };
 }
 
@@ -833,9 +833,9 @@ export function TurnStage({ turn, stage, shown, elapsed, busy, onStop }) {
         <div className="post-body md live-md" aria-busy="true">
           <div dangerouslySetInnerHTML={{ __html: html }} />
         </div>
-      ) : (
+      ) : stage.hint ? (
         <p className="wait-hint">{stage.hint}</p>
-      )}
+      ) : null}
       {busy && stage.state !== "delay" && (
         <p className="post-note">
           Можно переключиться на другой чат — ход не остановится.
