@@ -18,6 +18,8 @@ import {
   loadSelection,
   saveSelection,
   clampEffort,
+  fmtTokens,
+  contextWindowOf,
 } from "./lib/models.js";
 import Drawer from "./components/Drawer.jsx";
 import ProfileSheet, { userInitials } from "./components/ProfileSheet.jsx";
@@ -58,6 +60,58 @@ function ChatLoading() {
         <circle className="chat-loading-track" cx="24" cy="24" r="20" />
         <circle className="chat-loading-arc" cx="24" cy="24" r="20" />
       </svg>
+    </div>
+  );
+}
+
+// Шкала контекста в шапке: кольцо заполнения, токены/окно и процент.
+// Более заметная и информативная замена тонкой полоски над композером.
+function CtxMeter({ tokens, windowTokens, pct, estimate }) {
+  const safePct = Math.max(0, Math.min(100, Number(pct) || 0));
+  const tone = safePct >= 98 ? " crit" : safePct >= 90 ? " warn" : "";
+  const circumference = 2 * Math.PI * 9;
+  const dash = (safePct / 100) * circumference;
+  const pctLabel =
+    safePct > 0 && safePct < 1 ? "<1%" : Math.round(safePct) + "%";
+  const tokensLabel = fmtTokens(tokens);
+  const windowLabel = fmtTokens(windowTokens);
+  const aria =
+    "Контекст диалога: " +
+    (estimate ? "примерно " : "") +
+    tokensLabel +
+    " из " +
+    windowLabel +
+    " токенов, " +
+    pctLabel;
+  return (
+    <div className="ctx-meter" role="status" aria-label={aria} title={aria}>
+      <svg className="ctx-meter-ring" viewBox="0 0 24 24" aria-hidden="true">
+        <circle className="ctx-meter-track" cx="12" cy="12" r="9" />
+        <circle
+          className={"ctx-meter-arc" + tone}
+          cx="12"
+          cy="12"
+          r="9"
+          style={{
+            strokeDasharray: dash + " " + circumference,
+            opacity: safePct > 0 ? 1 : 0,
+          }}
+        />
+      </svg>
+      <span className="ctx-meter-text">
+        <span className="ctx-meter-title">Контекст</span>
+        <span className="ctx-meter-line">
+          <span className="ctx-meter-used">
+            {estimate ? "≈" : ""}
+            {tokensLabel}
+          </span>
+          <span className="ctx-meter-window">/ {windowLabel}</span>
+          <span className="ctx-meter-dot" aria-hidden="true">
+            ·
+          </span>
+          <span className={"ctx-meter-pct" + tone}>{pctLabel}</span>
+        </span>
+      </span>
     </div>
   );
 }
@@ -850,6 +904,10 @@ export default function App() {
   );
 
   const openTurn = turnMap[conversationId ?? "new"] ?? null;
+  // Контекст диалога для шкалы в шапке: использовано / окно модели.
+  const ctxWindow = contextWindowOf(modelOptions, modelSel?.model);
+  const ctxTokens = ctxInfo?.tokens ?? 0;
+  const ctxPct = Math.min(100, (ctxTokens / ctxWindow) * 100);
   return (
     <div className="app" style={{ "--accent": "#7C8CF8" }}>
       <>
@@ -877,7 +935,16 @@ export default function App() {
               />
             </svg>
           </button>
-          <div className="brand" />
+          <div className="header-ctx">
+            {ctxInfo && (
+              <CtxMeter
+                tokens={ctxTokens}
+                windowTokens={ctxWindow}
+                pct={ctxPct}
+                estimate={Boolean(ctxInfo.isEstimate)}
+              />
+            )}
+          </div>
           <div className="header-right">
             <button
               className="icon-btn"

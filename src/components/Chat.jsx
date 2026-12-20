@@ -26,7 +26,7 @@ import {
   toAttachment,
   totalAttachmentChars,
 } from "../lib/attach.js";
-import { shortModelName, fmtTokens, contextWindowOf } from "../lib/models.js";
+import { shortModelName } from "../lib/models.js";
 import { compactConversation, errorText } from "../lib/api.js";
 
 const ACCENT = "#7C8CF8";
@@ -1386,16 +1386,6 @@ export default function Chat({
     }
   };
   const isEmpty = messages.length === 0 && !sending && !opening;
-  // Строка контекста над композером: полоска + подпись (тап — шторка модели).
-  const ctxWindow = contextWindowOf(modelOptions, modelSel?.model);
-  const ctxTokens = ctxInfo?.tokens ?? 0;
-  const ctxPct = Math.min(100, (ctxTokens / ctxWindow) * 100);
-  const ctxCls = ctxPct >= 98 ? " crit" : ctxPct >= 90 ? " warn" : "";
-  const ctxLabel =
-    (ctxInfo?.isEstimate ? "≈" : "") +
-    fmtTokens(ctxTokens) +
-    " · " +
-    (ctxPct > 0 && ctxPct < 1 ? "<1%" : Math.round(ctxPct) + "%");
 
   // Свежие сообщения: анимируются только они, история появляется сразу.
   const seenRef = useRef(null);
@@ -1478,17 +1468,6 @@ export default function Chat({
           <IconArrowDown size={14} />
           {sending ? "Новый текст" : "Вниз"}
         </button>
-        {ctxInfo && (
-          <div className="ctx-row" aria-label="Контекст диалога">
-            <span className="ctx-row-bar">
-              <span
-                className={"ctx-row-fill" + ctxCls}
-                style={{ width: `${ctxPct}%` }}
-              />
-            </span>
-            <span className="ctx-row-label">Контекст: {ctxLabel}</span>
-          </div>
-        )}
         {(attachError || pluginNote) && (
           <div className="attach-error">{attachError || pluginNote}</div>
         )}

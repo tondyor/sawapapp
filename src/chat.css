@@ -37,7 +37,7 @@ input:focus-visible {
 /* ---------- Шапка: логотип-ядро по центру ---------- */
 .header {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: auto 1fr auto;
   align-items: center;
   gap: 8px;
   background: rgba(0, 0, 0, 0.55);
@@ -992,9 +992,6 @@ input:focus-visible {
 }
 .model-btn:active {
   transform: scale(0.9);
-}
-.ctx-row-fill {
-  transition: width 400ms var(--ease-out), background 300ms;
 }
 
 /* ---------- Уменьшенное движение ---------- */

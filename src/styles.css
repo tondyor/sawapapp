@@ -83,6 +83,90 @@ button {
   align-items: center;
   gap: 4px;
 }
+/* Шкала контекста в шапке — между бургером и кнопкой «новый диалог». */
+.header-ctx {
+  justify-self: center;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.ctx-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 10px 0 7px;
+  border-radius: 999px;
+  background: rgba(124, 140, 248, 0.1);
+  border: 1px solid rgba(124, 140, 248, 0.24);
+  white-space: nowrap;
+  user-select: none;
+}
+.ctx-meter-ring {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  transform: rotate(-90deg);
+}
+.ctx-meter-track,
+.ctx-meter-arc {
+  fill: none;
+  stroke-width: 3;
+}
+.ctx-meter-track {
+  stroke: rgba(255, 255, 255, 0.14);
+}
+.ctx-meter-arc {
+  stroke: var(--accent);
+  stroke-linecap: round;
+  transition: stroke-dasharray 0.4s ease, stroke 0.3s, opacity 0.3s;
+}
+.ctx-meter-arc.warn {
+  stroke: #f5b34c;
+}
+.ctx-meter-arc.crit {
+  stroke: var(--danger);
+}
+.ctx-meter-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1;
+  min-width: 0;
+}
+.ctx-meter-title {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.ctx-meter-line {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+.ctx-meter-window {
+  font-weight: 500;
+  color: var(--muted);
+}
+.ctx-meter-dot {
+  font-weight: 500;
+  color: var(--muted);
+}
+.ctx-meter-pct {
+  font-weight: 700;
+  color: var(--accent);
+}
+.ctx-meter-pct.warn {
+  color: #f5b34c;
+}
+.ctx-meter-pct.crit {
+  color: var(--danger);
+}
 /* Кнопка-аватар пользователя в шапке (справа от «+»): открывает профиль. */
 .avatar-btn {
   display: grid;
@@ -1261,45 +1345,7 @@ button {
   font-family: inherit;
   cursor: pointer;
 }
-/* Строка контекста над композером: полоска + подпись. Некликабельный
-   индикатор, вертикальных отступов нет. Видна всегда, пока ctxInfo есть. */
-.ctx-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 0 14px;
-  cursor: default;
-  user-select: none;
-}
-.ctx-row-bar {
-  flex: 1 1 auto;
-  height: 4px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.08);
-  overflow: hidden;
-}
-.ctx-row-fill {
-  display: block;
-  height: 100%;
-  width: 0;
-  border-radius: 2px;
-  background: var(--accent);
-  opacity: 0.9;
-  transition: width 0.4s ease, background 0.3s;
-}
-.ctx-row-fill.warn {
-  background: #f5b34c;
-}
-.ctx-row-fill.crit {
-  background: var(--danger);
-}
-.ctx-row-label {
-  flex: 0 0 auto;
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-}
+/* Строка контекста переехала в шапку — см. .ctx-meter у .header. */
 /* Пункт MCP в меню «+» и попап настроек инструментов (над меню, чтобы не
    вылезать за узкий экран Mini App). */
 .mcp-item {
