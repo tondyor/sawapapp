@@ -61,7 +61,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v36";
+export const AGENT_VERSION = "sawap-agent-v38";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -624,6 +624,8 @@ export const INGEST_MODULE = [
   "  if (input.done) {",
   "    const c0 = t.llmCtx ?? {};",
   "    if (input.kind && c0.kind && String(c0.kind) !== String(input.kind)) return { skip: \"kind\" };",
+  "    if (input.nonce && c0.nonce && String(c0.nonce) !== String(input.nonce)) return { skip: \"nonce\" };",
+  "    if (t.status && t.status !== \"generating\") return { skip: \"closed\" };",
   "    const c1 = { ...c0, stage: \"result_ready\", result: input.result ?? null, resultError: input.error ?? null };",
   "    await db.update(turns).set({ llmCtx: c1, updatedAt: new Date() }).where(eq(turns.turnId, t.turnId)).run();",
   "    return { ok: true, stored: true };",
@@ -1025,8 +1027,13 @@ function stopLocaltunnel() {
   }
 }
 
-async function startLocaltunnel() {
-  if (ltProc || ltStarting) return;
+// refresh=true — поднять замену параллельно с работающим туннелем
+// (make-before-break): старый процесс гасится только после того, как адрес
+// нового зарегистрирован в settings. loca.lt умирает каждые ~5 минут; старый
+// код убивал туннель, ждал 30 с и оставлял сервис без публичного адреса.
+async function startLocaltunnel({ refresh = false } = {}) {
+  if (ltStarting) return;
+  if (ltProc && !refresh) return;
   ltStarting = true;
   let cli = null;
   try {
@@ -1038,43 +1045,59 @@ async function startLocaltunnel() {
     log("localtunnel недоступен — остаёмся на cloudflared");
     return;
   }
-  if (ltProc) return;
   const p = spawn(process.execPath, [cli, String(port()), LT_PKG], {
     stdio: ["ignore", "pipe", "pipe"],
   });
-  ltProc = p;
   let tail = "";
   let got = false;
+  let dead = false;
   const onData = (d) => {
     const s = String(d);
     tail = (tail + s).slice(-4000);
     const m = s.match(/https:\/\/[a-z0-9-]+\.(?:loca\.lt|localtunnel\.me)/i);
     if (m && !got) {
       got = true;
+      const old = ltProc;
+      ltProc = p;
       activeTunnel = "localtunnel";
       state.tunnelUrl = m[0];
       log("TUNNEL (localtunnel):", m[0]);
-      register(m[0]).catch(() => {});
+      register(m[0])
+        .then(() => {
+          if (old && old !== p) {
+            try { old.kill("SIGKILL"); } catch (_) {}
+          }
+        })
+        .catch(() => {});
     }
   };
   p.stdout.on("data", onData);
   p.stderr.on("data", onData);
-  const restartLt = (why) => {
-    if (ltProc !== p) return;
-    ltProc = null;
-    lastLocaltunnelOutput = tail.replace(/\s+/g, " ").trim().slice(-1500);
-    if (activeTunnel === "localtunnel") {
-      activeTunnel = null;
-      state.tunnelUrl = null;
+  const onDead = (why) => {
+    if (dead) return;
+    dead = true;
+    if (ltProc === p) {
+      // Умер обслуживающий туннель: зарегистрированного адреса больше нет.
+      ltProc = null;
+      lastLocaltunnelOutput = tail.replace(/\s+/g, " ").trim().slice(-1500);
+      if (activeTunnel === "localtunnel") {
+        activeTunnel = null;
+        state.tunnelUrl = null;
+      }
+      log("localtunnel restart:", why, "— через 5 с");
+      if (lastLocaltunnelOutput) log("localtunnel output:", lastLocaltunnelOutput);
+      setTimeout(() => startLocaltunnel().catch(() => {}), 5000);
+    } else if (!got) {
+      // Умер кандидат, не давший адреса. Обслуживающий туннель (если был)
+      // продолжает работать — пробуем снова без паузы на «нечего терять».
+      if (ltProc) return;
+      setTimeout(() => startLocaltunnel().catch(() => {}), 5000);
     }
-    log("localtunnel restart:", why, "— через 30 с");
-    if (lastLocaltunnelOutput) log("localtunnel output:", lastLocaltunnelOutput);
-    setTimeout(() => startLocaltunnel().catch(() => {}), 30000);
   };
-  p.on("exit", (code) => restartLt("exit " + code));
-  p.on("error", (e) => restartLt("spawn error " + String(e?.message ?? e)));
+  p.on("exit", (code) => onDead("exit " + code));
+  p.on("error", (e) => onDead("spawn error " + String(e?.message ?? e)));
   setTimeout(() => {
-    if (!got && ltProc === p) {
+    if (!got) {
       log("localtunnel: адрес не появился за 90 с — перезапуск");
       try { p.kill("SIGKILL"); } catch (_) {}
     }
@@ -1139,12 +1162,15 @@ function startTunnel() {
       cfGotUrl = true;
       tunnelAttempt = 0;
       tunnelBackoffMs = 5000;
-      // cloudflared с TLS — основной; резервный localtunnel больше не нужен.
+      // cloudflared с TLS — основной. Резервный localtunnel гасим только после
+      // регистрации нового адреса: пока регистрация не прошла, резервный
+      // продолжает обслуживать трафик по старому адресу.
       activeTunnel = "cloudflare";
-      stopLocaltunnel();
       state.tunnelUrl = m[0];
       log("TUNNEL:", m[0]);
-      register(m[0]).catch(() => {});
+      register(m[0])
+        .then(() => { stopLocaltunnel(); })
+        .catch(() => {});
     }
   }
   cf.stdout.on("data", capture);
@@ -1187,7 +1213,9 @@ function startTunnelHealthWatch() {
       if (fails < 2) return;
       fails = 0;
       if (activeTunnel === "localtunnel") {
-        try { ltProc?.kill("SIGKILL"); } catch (_) {}
+        // Make-before-break: замена поднимается параллельно, обслуживающий
+        // туннель гасится только после регистрации нового адреса.
+        startLocaltunnel({ refresh: true }).catch(() => {});
       } else {
         try { cfProc?.kill("SIGKILL"); } catch (_) {}
       }
@@ -2690,7 +2718,25 @@ export function resolveAsk(turnId, nonce, answers) {
 }
 
 // === Выполнение задания: стрим NVIDIA + реальный токен-поток в Telegram ===
-export const controllers = new Map(); // turnId -> AbortController (последнее задание)
+export const controllers = new Map(); // turnId -> { ac, nonce } (последнее задание)
+
+// Приём задания: при перевыдаче хода (новый nonce) предыдущая задача
+// отменяется — дубли не должны висеть параллельно и занимать слот к NVIDIA.
+// Повторная доставка с тем же nonce живую задачу не трогает.
+export function handleTaskAccept(task) {
+  const tid = String(task?.turnId ?? "");
+  const nonce = String(task?.nonce ?? "");
+  const prev = tid ? controllers.get(tid) : null;
+  if (prev && prev.nonce !== nonce) {
+    log("task superseded:", tid, "old nonce", prev.nonce, "-> new", nonce);
+    try {
+      prev.ac.abort(new Error("superseded by newer attempt"));
+    } catch (_) {}
+  }
+  const ac = new AbortController();
+  if (tid) controllers.set(tid, { ac, nonce });
+  return ac;
+}
 
 // Ожидание ответа пользователя на ask_user: runTask «стоит» на Promise,
 // ответ приходит вебхуком /task type=ask_answer, таймаут или отмена будят.
@@ -2836,23 +2882,54 @@ async function flushAcc(task, acc, force = false) {
   }
 }
 
+// Таймауты запроса к NVIDIA: без них undici молчит 300 с (дефолт) — ход
+// выглядит «зависшим», а очередь занята. Читаются на вызов, чтобы тесты
+// могли их ужать через env.
+export function nvidiaTimeouts() {
+  return {
+    headersMs: Number(process.env.SAWAP_NV_HEADERS_TIMEOUT_MS) || 90000,
+    idleMs: Number(process.env.SAWAP_NV_IDLE_TIMEOUT_MS) || 60000,
+  };
+}
+
 // Один проход completion со стримом: копит общие аккумуляторы хода (acc),
 // возвращает finish и накопленные tool_calls раунда. HTTP-ошибку НЕ
 // обрабатывает — отдаёт вызывающему (там честная ошибка хода).
+// Дедлайны: заголовки ответа (headersMs) и простой потока без данных
+// (idleMs). Срабатывание абортит соединение с понятной причиной.
 async function runCompletionRound(task, body, ac, acc) {
   const tcAcc = new ToolCallAccumulator();
   let finish = null;
   let roundContent = "";
-  const up = await fetch(`${nvidiaBaseUrl()}/chat/completions`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${cfg?.nvidiaKey ?? ""}`,
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-    },
-    body: JSON.stringify(body),
-    signal: ac.signal,
-  });
+  const { headersMs, idleMs } = nvidiaTimeouts();
+  const streamAc = new AbortController();
+  let guard = null;
+  const arm = (ms, msg) =>
+    new Promise((_, rej) => {
+      guard = setTimeout(() => streamAc.abort(new Error(msg)), ms);
+      guard.unref?.();
+    });
+  let up;
+  try {
+    up = await Promise.race([
+      fetch(`${nvidiaBaseUrl()}/chat/completions`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${cfg?.nvidiaKey ?? ""}`,
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.any([ac.signal, streamAc.signal]),
+      }),
+      arm(headersMs, `nvidia: нет ответа за ${Math.round(headersMs / 1000)} с (headers timeout)`),
+    ]);
+  } finally {
+    if (guard) {
+      clearTimeout(guard);
+      guard = null;
+    }
+  }
   if (!up.ok || !up.body) {
     const errText = await up.text().catch(() => "");
     log("task", task.kind, "nvidia error", up.status, errText.slice(0, 150));
@@ -2868,7 +2945,19 @@ async function runCompletionRound(task, body, ac, acc) {
   const dec = new TextDecoder();
   let buf = "";
   for (;;) {
-    const { done, value } = await reader.read();
+    let chunk;
+    try {
+      chunk = await Promise.race([
+        reader.read(),
+        arm(idleMs, `nvidia: поток молчит > ${Math.round(idleMs / 1000)} с`),
+      ]);
+    } finally {
+      if (guard) {
+        clearTimeout(guard);
+        guard = null;
+      }
+    }
+    const { done, value } = chunk;
     if (done) break;
     if (acc.cancelled) break;
     buf += dec.decode(value, { stream: true });
@@ -3017,9 +3106,7 @@ async function askUserTool(args, ac, task) {
   return wrapToolResult(false, "ask", "cancelled by the user");
 }
 
-export async function runTask(task) {
-  const ac = new AbortController();
-  if (task.turnId) controllers.set(task.turnId, ac);
+export async function runTask(task, ac = new AbortController()) {
   const t0 = Date.now();
   const acc = {
     content: "",
@@ -3189,10 +3276,24 @@ export async function runTask(task) {
       log("task", task.kind, "cancelled");
       return;
     }
-    log("task error:", String(e?.message ?? e).slice(0, 200));
-    await ingest(task, { done: true, result: null, error: String(e?.message ?? e).slice(0, 300) });
+    const msg = String(e?.message ?? e).slice(0, 300);
+    const cause = e?.cause?.code || e?.cause?.name || "";
+    log("task error:", msg, cause);
+    // Частичный текст не теряем: chain сохранит его как ответ с пометкой
+    // об ошибке (meta.error), если что-то успело прийти.
+    await ingest(task, {
+      done: true,
+      error: msg,
+      result: {
+        content: acc.content,
+        thinking: acc.thinking,
+        usage: acc.usage,
+        model: acc.model ? String(acc.model).replace(/^private\//, "") : null,
+        finish: lastFinish ?? null,
+      },
+    });
   } finally {
-    if (task.turnId && controllers.get(task.turnId) === ac) controllers.delete(task.turnId);
+    if (task.turnId && controllers.get(task.turnId)?.ac === ac) controllers.delete(task.turnId);
     // Ожидание вопроса не должно пережить задание: ответ по старому nonce
     // не должен будить уже завершённый runTask. Запись нового задания с тем
     // же turnId не трогаем.
@@ -3254,8 +3355,8 @@ function createAgentServer() {
         res.end();
         return;
       }
-      const ac = controllers.get(String(task?.turnId ?? ""));
-      if (ac) ac.abort();
+      const entry = controllers.get(String(task?.turnId ?? ""));
+      if (entry?.ac) entry.ac.abort();
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end('{"ok":true}');
       return;
@@ -3325,7 +3426,8 @@ function createAgentServer() {
       "nonce", task.nonce,
       "messages", task.messages.length,
     );
-    runTask(task).catch((e) => log("runTask error:", String(e?.message ?? e).slice(0, 200)));
+    const ac = handleTaskAccept(task);
+    runTask(task, ac).catch((e) => log("runTask error:", String(e?.message ?? e).slice(0, 200)));
   } catch (e) {
     log("handler error:", String(e?.message ?? e).slice(0, 200));
     if (!res.headersSent) {

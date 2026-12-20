@@ -17,6 +17,7 @@ import {
 } from "../chat.js";
 import { sendFinal } from "../chatDraft.js";
 import { resolveSelection } from "../nvidia.js";
+import { humanizeResultError } from "../agentErrors.js";
 import { MAX_OUTPUT_TOKENS, TEMPERATURE } from "../config.js";
 
 function genNonce() {
@@ -176,13 +177,9 @@ export async function advanceTurn({ turnId, tgId, nonce, kind, result, error }) 
   const resultText = String(result?.content ?? "");
   const acc = streamed.length >= resultText.length ? streamed : resultText;
   if (error && !acc.trim()) {
-    // В интерфейс — человеческий текст; техническая деталь уже лежит
-    // в llmCtx.resultError (пишет phoneIngest) и в журнале телефона.
-    return finalizeError(
-      ctx,
-      startedAt,
-      "Ответ не получен. Попробуйте отправить сообщение ещё раз.",
-    );
+    // В интерфейс — человеческий текст реальной причины; техническая
+    // деталь остаётся в llmCtx.resultError (phoneIngest) и в журнале.
+    return finalizeError(ctx, startedAt, humanizeResultError(error));
   }
   // Пустой ответ — до 3 попыток перевыдачи, потом честная ошибка.
   if (!acc.trim() && Number(turn.llmCtx?.resent ?? 0) < 3) {
@@ -210,7 +207,7 @@ export async function advanceTurn({ turnId, tgId, nonce, kind, result, error }) 
     // Вопросы, которые модель задала в этом ходу (если были): их увидит
     // пользователь в ленте вместе с ответом и размышлениями.
     ask: turn.llmCtx?.askUser ?? null,
-    ...(error ? { error } : {}),
+    ...(error ? { error: humanizeResultError(error) } : {}),
   });
   const message = await finishTurn(conv, acc.trim(), meta);
   await touch(turn.turnId, {

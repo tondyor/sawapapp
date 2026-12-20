@@ -30,6 +30,7 @@ import {
   relayUnavailable,
 } from "../relay.js";
 import { resolveSelection } from "../nvidia.js";
+import { humanizeResultError } from "../agentErrors.js";
 import { MAX_MESSAGE_CHARS } from "../config.js";
 
 const TERMINAL = ["done", "error", "stopped"];
@@ -230,6 +231,10 @@ async function stepTurn(turn) {
     answerText: turn.answerText ?? "",
     // Размышления модели стримятся в llmCtx.thinking (пишет phoneIngest).
     thinking: turnThinking(ctx),
+    // Реальный ход выполнения: стадия телефона (result_ready/advancing),
+    // номер перевыдачи. UI показывает их как есть — без выдумок.
+    stage: ctx.stage ?? null,
+    resent: Number(ctx.resent ?? 0) || null,
     // Вопросы ask_user: живая карточка в Mini App (null, если их не было).
     askUser: ctx.askUser ?? null,
   };
@@ -258,12 +263,9 @@ async function stepTurn(turn) {
         await sendTaskAsync(r.next);
       } catch (_) {}
     } else if (r?.done && r?.failed && fresh && !TERMINAL.includes(fresh.status)) {
-      await closeError(turn, "Ответ не получен. Попробуйте отправить сообщение ещё раз.");
-      return {
-        ...base,
-        status: "error",
-        error: "Ответ не получен. Попробуйте отправить сообщение ещё раз.",
-      };
+      const human = humanizeResultError(turn.llmCtx?.resultError);
+      await closeError(turn, human);
+      return { ...base, status: "error", error: human };
     }
     if (fresh && TERMINAL.includes(fresh.status)) {
       const out = { ...base, status: fresh.status };

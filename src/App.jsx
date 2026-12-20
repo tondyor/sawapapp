@@ -355,6 +355,8 @@ export default function App() {
                   status: t.status,
                   answerText: t.answerText ?? "",
                   thinking: t.thinking ?? "",
+                  stage: t.stage ?? null,
+                  resent: t.resent ?? null,
                   // Состояние ask храним как есть (asked/answered/cancelled):
                   // карточку показывает только asked, answered/cancelled
                   // уходят трассой внутрь «Хода размышлений».
@@ -373,6 +375,8 @@ export default function App() {
                   status: t.status,
                   answerText: t.answerText ?? current.answerText ?? "",
                   thinking: t.thinking ?? current.thinking ?? "",
+                  stage: t.stage ?? null,
+                  resent: t.resent ?? null,
                   askUser: isDismissedAsk(askDismissedRef.current, cidKey, t.askUser)
                     ? current.askUser ?? null
                     : t.askUser !== undefined
@@ -468,6 +472,8 @@ export default function App() {
           status: "generating",
           answerText: "",
           thinking: "",
+          stage: null,
+          resent: null,
           startedAt: Date.now(),
         },
       }));

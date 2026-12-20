@@ -708,8 +708,8 @@ export function Message({
   );
 }
 
-// Состояние хода по фактическим данным: подключаюсь, думаю, работаю
-// с инструментом, пишу, задерживается. Никаких выдуманных процентов.
+// Состояние хода ТОЛЬКО по фактическим данным сервера: стадия телефона,
+// номер перевыдачи, ошибка доставки, наличие токенов. Никаких выдумок.
 function stageOf(turn, busy, hasText, lastTool) {
   if (turn?.askUser?.state === "asked")
     return {
@@ -720,14 +720,34 @@ function stageOf(turn, busy, hasText, lastTool) {
   if (hasText)
     return {
       state: "writing",
-      label: busy ? "Пишу ответ · связь нестабильна" : "Пишу ответ",
+      label: turn?.resent
+        ? `Пишу ответ · перевыдача №${turn.resent}`
+        : "Пишу ответ",
       hint: "",
+    };
+  if (turn?.stage === "advancing")
+    return {
+      state: "finishing",
+      label: "Завершаю",
+      hint: "Ответ получен от модели — сохраняется в чат.",
+    };
+  if (turn?.resent)
+    return {
+      state: "retry",
+      label: `Перевыдача №${turn.resent}`,
+      hint: "Сервер перезапустил задание: исполнитель молчал дольше лимита. Прежняя попытка отменяется.",
+    };
+  if (turn?.relayError)
+    return {
+      state: "delay",
+      label: "Сервер не принял задание",
+      hint: "Исполнитель недоступен — сервер повторит отправку автоматически.",
     };
   if (busy)
     return {
       state: "delay",
       label: "Ответ задерживается",
-      hint: "Связь с сервером восстанавливается. Ответ придёт сюда, как только будет готов.",
+      hint: "Новых токенов нет больше минуты. Сервер сам повторит задание, если исполнитель молчит.",
     };
   if (!turn?.turnId)
     return {
@@ -741,7 +761,7 @@ function stageOf(turn, busy, hasText, lastTool) {
       label: lastTool.text || "Работаю с инструментом",
       hint: "Модель выполняет шаги — их видно ниже.",
     };
-  if (turn.thinking)
+  if (turn?.thinking)
     return {
       state: "thinking",
       label: "Размышляю",
@@ -749,8 +769,8 @@ function stageOf(turn, busy, hasText, lastTool) {
     };
   return {
     state: "thinking",
-    label: "Думаю",
-    hint: "Запрос получен — модель готовит ответ.",
+    label: "Запрос у модели",
+    hint: "Задание принято сервером; ответ появится здесь.",
   };
 }
 
