@@ -42,3 +42,27 @@ test("дефолтный таймаут задан константой", () => 
   assert.equal(typeof RELAY_TIMEOUT_MS, "number");
   assert.ok(RELAY_TIMEOUT_MS >= 5000 && RELAY_TIMEOUT_MS <= 20000);
 });
+
+// В изоляторе Telegram Serverless нет AbortSignal (проба 21.12.2026:
+// typeof AbortSignal/AbortController/setTimeout === "undefined") — безусловный
+// AbortSignal.timeout валил ЛЮБУЮ отправку на телефон ("AbortSignal is not
+// defined"), ходы висели до «Ответ задерживается». Здесь имитируем изолятор.
+test("изолятор без AbortSignal — POST проходит, signal не нужен", { timeout: 5000 }, async () => {
+  const srv = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end('{"ok":true,"accepted":true}');
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const had = globalThis.AbortSignal;
+  globalThis.AbortSignal = undefined; // имитация изолятора
+  try {
+    const res = await postJson(fetch, `http://127.0.0.1:${srv.address().port}/task`, { a: 1 });
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.accepted, true);
+  } finally {
+    if (had === undefined) delete globalThis.AbortSignal;
+    else globalThis.AbortSignal = had;
+    srv.close();
+  }
+});

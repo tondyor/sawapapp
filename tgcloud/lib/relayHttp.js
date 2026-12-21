@@ -7,11 +7,17 @@
 export const RELAY_TIMEOUT_MS = 12000;
 
 export async function postJson(fetchImpl, url, body, headers = {}, timeoutMs = RELAY_TIMEOUT_MS) {
-  const res = await fetchImpl(url, {
+  const init = {
     method: "POST",
     headers,
     body: JSON.stringify(body ?? {}),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  };
+  // В изоляторе Telegram Serverless нет ни AbortSignal, ни таймеров (проба
+  // 21.12.2026: typeof AbortSignal/setTimeout === "undefined") — безусловный
+  // AbortSignal.timeout валил любую отправку на телефон до сетевого вызова.
+  // Таймаут включается только там, где примитив реально есть (Node/тесты).
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function")
+    init.signal = AbortSignal.timeout(timeoutMs);
+  const res = await fetchImpl(url, init);
   return res;
 }
