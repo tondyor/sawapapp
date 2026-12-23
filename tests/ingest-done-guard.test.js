@@ -40,6 +40,24 @@ export const db = {
       } };
     } };
   },
+  // RELAY_LAST_SEEN/туннель/состояние: phoneIngest с v39 пишет живость
+  // upsert'ом в settings до любых ранних возвратов.
+  insert(t) {
+    let vals = null, conf = null;
+    return {
+      values(v) { vals = v; return this; },
+      onConflictDoUpdate({ target, set }) { conf = { prop: target?.name ?? target, set }; return this; },
+      async run() {
+        const rows = rowsOf(t.__name);
+        const list = Array.isArray(vals) ? vals : [vals];
+        for (const v of list) {
+          const ex = rows.find((r) => String(r[conf.prop] ?? "") === String(v[conf.prop] ?? ""));
+          if (ex) Object.assign(ex, conf.set);
+          else rows.push({ ...v });
+        }
+      },
+    };
+  },
 };
 export function eq(col, val) { return { op: "eq", col, val }; }
 export function table(name, cols) { const t = { __name: name }; for (const [k, v] of Object.entries(cols || {})) t[k] = v && typeof v === "object" && "name" in v ? v.name : k; return t; }

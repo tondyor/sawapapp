@@ -4,7 +4,7 @@
 // Продвижение делает сервер по вызову sweepTurns: все незавершённые ходы
 // пользователя идут параллельно, клиент ходы не двигает.
 import { db } from "sdk";
-import { eq, and, desc } from "sdk/db";
+import { eq, and, desc, notInArray, sql } from "sdk/db";
 import { turns, messages, conversations } from "../../schema.js";
 import { sanitizeTurnId } from "../util.js";
 import {
@@ -34,7 +34,10 @@ import { humanizeResultError } from "../agentErrors.js";
 import { MAX_MESSAGE_CHARS } from "../config.js";
 
 const TERMINAL = ["done", "error", "stopped"];
-const STALE_MS = 120e3;
+// Запас на квоту manage/run (Этап B): 429 может задержать heartbeat/ingest
+// на два цикла по минуте плюс ретраи. Три минуты полной тишины — уже
+// реально зависший исполнитель, раньше закрывать/перевыдавать рано.
+export const STALE_MS = 180e3;
 // Сколько ход ждёт ответа на ask_user: после этого он останавливается, а
 // карточка вопросов остаётся в чате и отвечается обычным сообщением.
 export const ASK_TIMEOUT_MS = 10 * 60 * 1000;
@@ -64,6 +67,69 @@ async function loadOwnedTurn(turnId, tgId) {
     .get();
   if (!row || row.tgId !== tgId) return null;
   return row;
+}
+
+// Терминальный переход — compare-and-swap: обновляем только не-терминальный
+// ход. Параллельный финализатор видит rowsAffected === 0 и не дублирует
+// сообщение/трассу/статус.
+async function claimTerminal(turnId, patch) {
+  const res = await db
+    .update(turns)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(and(eq(turns.turnId, turnId), notInArray(turns.status, TERMINAL)));
+  return Number(res?.rowsAffected ?? 0) > 0;
+}
+
+// Захват стадии генерации (CAS по stage внутри llmCtx): параллельный sweep
+// не должен зафинализировать один и тот же result_ready второй раз.
+async function claimStage(turnId, fromStage, toStage, ctx) {
+  const res = await db
+    .update(turns)
+    .set({ llmCtx: { ...ctx, stage: toStage }, updatedAt: new Date() })
+    .where(
+      and(
+        eq(turns.turnId, turnId),
+        sql`json_extract(${turns.llmCtx}, '$.stage') = ${fromStage}`,
+      ),
+    );
+  return Number(res?.rowsAffected ?? 0) > 0;
+}
+
+// Откат стадии — только если ход всё ещё в работе (не терминальный) и
+// стадия не была перехвачена кем-то другим.
+async function rollbackStage(turnId, ctx) {
+  await db
+    .update(turns)
+    .set({ llmCtx: { ...ctx, stage: "result_ready" }, updatedAt: new Date() })
+    .where(
+      and(
+        eq(turns.turnId, turnId),
+        notInArray(turns.status, TERMINAL),
+        sql`json_extract(${turns.llmCtx}, '$.stage') = 'advancing'`,
+      ),
+    );
+}
+
+// Статус хода на момент ответа: терминальный — с сообщением/ошибкой,
+// живой — waiting. Используется, когда CAS проигран: победитель уже
+// финализировал ход, дублировать его работу нельзя.
+async function freshOutput(base, turnId, tgId) {
+  const fresh = await loadOwnedTurn(turnId, tgId);
+  if (!fresh || !TERMINAL.includes(fresh.status))
+    return { ...base, status: fresh?.status ?? base.status, waiting: true };
+  const out = { ...base, status: fresh.status };
+  if (fresh.status === "done" && fresh.answerMessageId) {
+    const m = await db
+      .select()
+      .from(messages)
+      .where(eq(messages.id, fresh.answerMessageId))
+      .get();
+    if (m)
+      out.message = { id: m.id, content: m.content, meta: m.meta ?? null };
+  }
+  if (fresh.status === "error")
+    out.error = fresh.error ?? "Ответ не получен. Попробуйте ещё раз.";
+  return out;
 }
 
 async function donePayload(turn) {
@@ -206,11 +272,18 @@ export async function startTurn({
 // Закрытие хода с ошибкой: трасса (размышления, вопросы, частичный текст)
 // сохраняется в ленту, если есть что показать; иначе ход исчезает тихо.
 async function closeError(turn, reason) {
-  await touch(turn.turnId, { status: "error", error: reason, llmPending: null });
+  // Терминальный переход — CAS: трассу сохраняет ровно один финализатор.
+  const claimed = await claimTerminal(turn.turnId, {
+    status: "error",
+    error: reason,
+    llmPending: null,
+  });
+  if (!claimed) return false;
   try {
     const conv = await getConversationById(turn.conversationId, turn.tgId);
     await saveTurnTrace(conv, turn, { status: "error", error: reason });
   } catch (_) {}
+  return true;
 }
 
 // Размышления хода для клиента: заметка о компактизации — первой строкой,
@@ -240,9 +313,10 @@ async function stepTurn(turn) {
   };
   // Готовый результат генерации продвигается при любом статусе.
   if (turn.llmPending && ctx.stage === "result_ready") {
-    // Атомарный захват результата: параллельный sweep не должен
-    // зафинализировать один и тот же ход второй раз.
-    await touch(tid, { llmCtx: { ...ctx, stage: "advancing" } });
+    // Атомарный захват результата (CAS по stage): параллельный sweep,
+    // прочитавший тот же result_ready, уходит без повторной финализации.
+    const claimed = await claimStage(tid, "result_ready", "advancing", ctx);
+    if (!claimed) return await freshOutput(base, tid, tgId);
     let r = null;
     try {
       r = await advanceTurn({
@@ -254,7 +328,7 @@ async function stepTurn(turn) {
         error: ctx.resultError ?? null,
       });
     } catch (e) {
-      await touch(tid, { llmCtx: { ...ctx, stage: "result_ready" } });
+      await rollbackStage(tid, ctx);
       return { ...base, status: turn.status, waiting: true };
     }
     const fresh = await loadOwnedTurn(tid, tgId);
@@ -264,8 +338,9 @@ async function stepTurn(turn) {
       } catch (_) {}
     } else if (r?.done && r?.failed && fresh && !TERMINAL.includes(fresh.status)) {
       const human = humanizeResultError(turn.llmCtx?.resultError);
-      await closeError(turn, human);
-      return { ...base, status: "error", error: human };
+      if (await closeError(turn, human))
+        return { ...base, status: "error", error: human };
+      return await freshOutput(base, tid, tgId);
     }
     if (fresh && TERMINAL.includes(fresh.status)) {
       const out = { ...base, status: fresh.status };
@@ -295,11 +370,12 @@ async function stepTurn(turn) {
         await sendTaskAsync(first);
       } catch (e) {
         // Релей недоступен: если телефон сам подтверждает, что туннеля нет
-        // (или молчит дольше 2.5 минут), закрываем ход сразу человеческой
+        // (или молчит дольше запаса STALE), закрываем ход сразу человеческой
         // ошибкой. Иначе следующий sweep повторит выдачу.
         if (await relayUnavailable()) {
-          await closeError(turn, UNAVAILABLE);
-          return { ...base, status: "error", error: UNAVAILABLE };
+          if (await closeError(turn, UNAVAILABLE))
+            return { ...base, status: "error", error: UNAVAILABLE };
+          return await freshOutput(base, tid, tgId);
         }
         return {
           ...base,
@@ -321,11 +397,13 @@ async function stepTurn(turn) {
     const expired = askedAt > 0 && Date.now() - askedAt > ASK_TIMEOUT_MS;
     if (expired || (await relayUnavailable())) {
       const nextAsk = { ...ask, state: "expired" };
-      await touch(tid, {
+      // Терминальный переход — CAS: трассу с вопросами пишет победитель.
+      const claimed = await claimTerminal(tid, {
         status: "stopped",
         llmPending: null,
         llmCtx: { ...ctx, askUser: nextAsk },
       });
+      if (!claimed) return await freshOutput(base, tid, tgId);
       // Трасса с вопросами сохраняется в ленту: пользователь увидит, что
       // модель спрашивала, даже после остановки хода по таймауту.
       try {
@@ -352,22 +430,18 @@ async function stepTurn(turn) {
     const updatedAt = turn.updatedAt ? new Date(turn.updatedAt).getTime() : 0;
     const activeAt = Math.max(sentAt, updatedAt);
     if (activeAt && Date.now() - activeAt > STALE_MS) {
-      // Исполнитель точно недоступен (нет туннеля / heartbeat устарел):
-      // не ждём шесть перевыдач по 2 минуты, а закрываем ход честно.
+      // Исполнитель точно недоступен (нет туннеля / релей молчит дольше
+      // запаса): не ждём шесть перевыдач, а закрываем ход честно.
       if (await relayUnavailable()) {
-        await closeError(turn, UNAVAILABLE);
-        return { ...base, status: "error", error: UNAVAILABLE };
+        if (await closeError(turn, UNAVAILABLE))
+          return { ...base, status: "error", error: UNAVAILABLE };
+        return await freshOutput(base, tid, tgId);
       }
       if (Number(ctx.resent ?? 0) >= 6) {
-        await closeError(
-          turn,
-          "Ответ задерживается. Попробуйте отправить сообщение ещё раз немного позже.",
-        );
-        return {
-          ...base,
-          status: "error",
-          error: "Ответ задерживается. Попробуйте отправить сообщение ещё раз немного позже.",
-        };
+        const late = "Ответ задерживается. Попробуйте отправить сообщение ещё раз немного позже.";
+        if (await closeError(turn, late))
+          return { ...base, status: "error", error: late };
+        return await freshOutput(base, tid, tgId);
       }
       const payload = await resendStalled({ turnId: tid, tgId });
       if (payload) {
@@ -529,11 +603,16 @@ export async function answerQuestion({ turnId, tgId, answers }) {
   const askedAt = Number(ask.askedAt) || 0;
   if (!askedAt || Date.now() - askedAt > ASK_TIMEOUT_MS) {
     const nextAsk = { ...ask, state: "expired" };
-    await touch(tid, {
+    // Терминальный переход — CAS: параллельный sweep не дублирует трассу.
+    const claimed = await claimTerminal(tid, {
       status: "stopped",
       llmPending: null,
       llmCtx: { ...ctx, askUser: nextAsk },
     });
+    if (!claimed) {
+      const fresh = await loadOwnedTurn(tid, tgId);
+      return { ok: false, status: fresh?.status ?? turn.status, stale: true };
+    }
     try {
       const convA = await getConversationById(turn.conversationId, tgId);
       await saveTurnTrace(
@@ -557,11 +636,15 @@ export async function answerQuestion({ turnId, tgId, answers }) {
   }
   if (r && r.ok === false) {
     const nextAsk = { ...ask, state: "expired" };
-    await touch(tid, {
+    const claimed = await claimTerminal(tid, {
       status: "stopped",
       llmPending: null,
       llmCtx: { ...ctx, askUser: nextAsk },
     });
+    if (!claimed) {
+      const fresh = await loadOwnedTurn(tid, tgId);
+      return { ok: false, status: fresh?.status ?? turn.status, stale: true };
+    }
     try {
       const convA = await getConversationById(turn.conversationId, tgId);
       await saveTurnTrace(
@@ -635,6 +718,17 @@ async function cancelAskTurn(turn, tgId) {
     await touch(tid, { llmPending: null, llmCtx: nextCtx });
     return { ok: true, status: turn.status };
   }
+  // Терминальный переход — CAS: параллельные «Отмена»/sweep не дублируют
+  // сохранение текста или трассы.
+  const claimed = await claimTerminal(tid, {
+    status: "stopped",
+    llmPending: null,
+    llmCtx: nextCtx,
+  });
+  if (!claimed) {
+    const fresh = await loadOwnedTurn(tid, tgId);
+    return { ok: true, status: fresh?.status ?? turn.status };
+  }
   const partial = String(turn.answerText ?? "").trim();
   if (partial && conv) {
     // Частичный ответ — настоящий контент: сохраняем с вопросами в meta.
@@ -652,13 +746,7 @@ async function cancelAskTurn(turn, tgId) {
           trace: "stopped",
         }),
       );
-      await touch(tid, {
-        status: "stopped",
-        answerDone: true,
-        answerMessageId: m.id,
-        llmPending: null,
-        llmCtx: nextCtx,
-      });
+      await touch(tid, { answerDone: true, answerMessageId: m.id });
       await sendCancel(tid);
       return { ok: true, status: "stopped", saved: true };
     } catch (_) {}
@@ -671,7 +759,6 @@ async function cancelAskTurn(turn, tgId) {
       { status: "stopped", error: "Вопросы отменены пользователем." },
     );
   } catch (_) {}
-  await touch(tid, { status: "stopped", llmPending: null, llmCtx: nextCtx });
   await sendCancel(tid);
   return { ok: true, status: "stopped" };
 }
@@ -691,40 +778,45 @@ export async function stopTurn({ turnId, tgId }) {
   }
   if (TERMINAL.includes(turn.status)) return { status: turn.status };
   const partial = String(turn.answerText ?? "").trim();
-  if (partial) {
+  const conv = await getConversationById(turn.conversationId, tgId).catch(
+    () => null,
+  );
+  // Терминальный переход — CAS: параллельные «Стоп»/sweep не дублируют
+  // ответ в ленте; проигравший просто читает свежий статус.
+  const claimed = await claimTerminal(tid, {
+    status: "stopped",
+    llmPending: null,
+  });
+  if (!claimed) {
+    const fresh = await loadOwnedTurn(tid, tgId);
+    return { status: fresh?.status ?? turn.status };
+  }
+  if (partial && conv) {
     // Частичный текст — настоящий контент: сохраняем его как ответ.
-    const conv = await getConversationById(turn.conversationId, tgId);
-    if (conv) {
-      try {
-        const m = await finishTurn(
-          conv,
-          partial,
-          buildMeta({
-            started: turn.llmCtx?.startedAt ?? Date.now(),
-            model: turn.llmCtx?.model ?? null,
-            reasoningEffort: turn.llmCtx?.effort ?? null,
-            thinking: turnThinking(turn.llmCtx ?? {}),
-            error: "stopped by user",
-            ask: turn.llmCtx?.askUser ?? null,
-            trace: "stopped",
-          }),
-        );
-        await touch(tid, {
-          status: "stopped",
-          answerDone: true,
-          answerMessageId: m.id,
-          llmPending: null,
-        });
-        await sendFinal({ tgId: turn.tgId, turnId: tid, text: partial });
-        return { status: "stopped", saved: true };
-      } catch (_) {}
-    }
+    try {
+      const m = await finishTurn(
+        conv,
+        partial,
+        buildMeta({
+          started: turn.llmCtx?.startedAt ?? Date.now(),
+          model: turn.llmCtx?.model ?? null,
+          reasoningEffort: turn.llmCtx?.effort ?? null,
+          thinking: turnThinking(turn.llmCtx ?? {}),
+          error: "stopped by user",
+          ask: turn.llmCtx?.askUser ?? null,
+          trace: "stopped",
+        }),
+      );
+      await touch(tid, { answerDone: true, answerMessageId: m.id });
+      await sendFinal({ tgId: turn.tgId, turnId: tid, text: partial });
+      // Генерация на телефоне гасится и в ветке с частичным текстом.
+      await sendCancel(tid);
+      return { status: "stopped", saved: true };
+    } catch (_) {}
   }
   try {
-    const conv = await getConversationById(turn.conversationId, tgId);
     await saveTurnTrace(conv, turn, { status: "stopped" });
   } catch (_) {}
-  await touch(tid, { status: "stopped", llmPending: null });
   await sendCancel(tid);
   return { status: "stopped", saved: false };
 }

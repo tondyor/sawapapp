@@ -17,6 +17,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -61,7 +62,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v38";
+export const AGENT_VERSION = "sawap-agent-v39";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -580,12 +581,38 @@ export const INGEST_MODULE = [
   '  tgId: integer("tg_id"),',
   '  portrait: text("portrait"),',
   "});",
+  'const settings = table("settings", {',
+  '  key: text("key").primaryKey(),',
+  '  value: text("value"),',
+  '  updatedAt: integer("updated_at", { mode: "timestamp" }),',
+  "});",
   "function draftIdFor(turnId) {",
   "  let h = 7; const s = String(turnId ?? \"x\");",
   "  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;",
   "  return (h % 1e9) + 1;",
   "}",
   "export default async function (input) {",
+  "  // Живость релея: каждое обращение phoneIngest доказывает, что телефон",
+  "  // жив, независимо от квоты на heartbeat. Пишется ДО ранних возвратов.",
+  "  const nowTs = new Date();",
+  '  const seen = String(Date.now());',
+  '  await db.insert(settings).values({ key: "RELAY_LAST_SEEN", value: seen })',
+  '    .onConflictDoUpdate({ target: settings.key, set: { value: seen, updatedAt: nowTs } }).run();',
+  "  // Слитый heartbeat (Этап B): туннель и снимок состояния едут вместе",
+  "  // с любым ингестом — отдельный manage/run для heartbeat не нужен.",
+  "  if (input && input.tunnel != null) {",
+  '    const tunnelOk = input.tunnel ? "1" : "0";',
+  '    await db.insert(settings).values({ key: "PHONE_TUNNEL_OK", value: tunnelOk })',
+  '      .onConflictDoUpdate({ target: settings.key, set: { value: tunnelOk, updatedAt: nowTs } }).run();',
+  "  }",
+  "  if (input && input.state) {",
+  '    const stateVal = JSON.stringify(input.state).slice(0, 24000);',
+  '    await db.insert(settings).values({ key: "PHONE_STATE", value: stateVal })',
+  '      .onConflictDoUpdate({ target: settings.key, set: { value: stateVal, updatedAt: nowTs } }).run();',
+  '    const stateAt = String(Date.now());',
+  '    await db.insert(settings).values({ key: "PHONE_STATE_AT", value: stateAt })',
+  '      .onConflictDoUpdate({ target: settings.key, set: { value: stateAt, updatedAt: nowTs } }).run();',
+  "  }",
   "  if (!input.turnId && input.kind === \"checkpoint\" && input.done) {",
   "    const content = String(input.result?.content ?? \"\").trim();",
   "    if (content && input.convId) await db.update(conversations).set({ checkpoint: content, ...(input.upto ? { checkpointUpto: Number(input.upto) } : {}) }).where(eq(conversations.id, Number(input.convId))).run();",
@@ -801,6 +828,73 @@ export function collectPhoneState() {
   };
 }
 
+// Состояние телефона (Этап B) уходит в settings не каждым heartbeat, а при
+// изменении отпечатка (файлы/туннель/логи) или раз в 10 минут. Отпечаток
+// дешёвый (statSync + поля памяти); полный collectPhoneState зовётся только
+// когда он реально изменился.
+export const STATE_INTERVAL_MS = 10 * 60 * 1000;
+
+export function phoneStateFingerprint() {
+  const stat = (p) => {
+    try {
+      const st = statSync(p);
+      return `${st.size}:${Math.round(st.mtimeMs)}`;
+    } catch (_) {
+      return "-";
+    }
+  };
+  const sawapDir = path.join(HOME, ".sawap");
+  return JSON.stringify({
+    tunnel: state.tunnelUrl,
+    activeTunnel,
+    tunnelAttempt,
+    backoff: tunnelBackoffMs,
+    ltPid: ltProc?.pid ?? null,
+    files: {
+      run: stat(path.join(sawapDir, "run.sh")),
+      bashrc: stat(path.join(HOME, ".bashrc")),
+      profile: stat(path.join(HOME, ".bash_profile")),
+      boot: stat(path.join(HOME, ".termux", "boot", "sawap.sh")),
+      agentLog: stat(path.join(sawapDir, "agent.log")),
+      supervisorLog: stat(path.join(sawapDir, "supervisor.log")),
+      crash: stat(path.join(sawapDir, "agent.crash")),
+    },
+  });
+}
+
+export function createHeartbeatStateGate({
+  collect,
+  fingerprint = () => null,
+  now = () => Date.now(),
+  intervalMs = STATE_INTERVAL_MS,
+} = {}) {
+  let lastAt = 0;
+  let lastFp = null;
+  return {
+    // Возвращает снимок для отправки либо null (отправка не нужна).
+    // force — принудительный снимок (регистрация туннеля).
+    next(force = false) {
+      const t = now();
+      const fp = fingerprint();
+      const due = force || !lastAt || t - lastAt >= intervalMs;
+      const changed = lastAt > 0 && fp !== lastFp;
+      if (!due && !changed) return null;
+      const snapshot = collect();
+      lastAt = t;
+      lastFp = fp;
+      return snapshot;
+    },
+  };
+}
+
+// Гейт снимка и отметка последнего удачного ингеста — на уровне модуля:
+// их читают register(), ingest() и heartbeat из main().
+const heartbeatStateGate = createHeartbeatStateGate({
+  collect: collectPhoneState,
+  fingerprint: phoneStateFingerprint,
+});
+let lastIngestOkAt = 0;
+
 function shutdown() {
   try { cfProc?.kill("SIGKILL"); } catch (_) {}
   try { ltProc?.kill("SIGKILL"); } catch (_) {}
@@ -942,7 +1036,9 @@ async function register(url) {
     await manageRun("endpoints/phoneRegister", REGISTER_MODULE, {
       url,
       tunnel: 1,
-      state: collectPhoneState(),
+      // Регистрация туннеля — принудительный снимок: гейт запомнит его,
+      // и ближайший heartbeat не перешлёт то же состояние.
+      state: heartbeatStateGate.next(true),
     });
     log("REGISTERED:", url);
   } catch (e) {
@@ -2786,8 +2882,14 @@ export function extractDeltas(j) {
 }
 
 // Темп флашей под измеренный лимит платформы: manage/run устойчиво пропускает
-// ~1 вызов в 15-17 с (всплеск ~10). Первый флаш быстрый (всплеск позволяет),
-// дальше — раз в 15 с либо при большом накопленном буфере.
+// ~1 вызов в 15-17 с (всплеск ~10). Пороги подняты (Этап B): первый флаш —
+// через 1.5 с (всплеск позволяет), дальше раз в 20 с либо при большом
+// накопленном буфере — запас на 429 и меньше вызовов на стрим.
+export const FLUSH_FIRST_MS = 1500;
+export const FLUSH_INTERVAL_MS = 20000;
+export const FLUSH_CONTENT_CHARS = 2000;
+export const FLUSH_THINKING_CHARS = 4000;
+
 export function flushDecision({
   pendContent,
   pendThinking,
@@ -2797,11 +2899,26 @@ export function flushDecision({
   force = false,
 }) {
   if (force) return true;
-  if (String(pendContent ?? "").length > 800) return true;
-  if (String(pendThinking ?? "").length > 1500) return true;
+  if (String(pendContent ?? "").length > FLUSH_CONTENT_CHARS) return true;
+  if (String(pendThinking ?? "").length > FLUSH_THINKING_CHARS) return true;
   const gap = Number(now) - Number(lastFlush);
-  if (Number(flushed) === 0) return gap >= 1000;
-  return gap >= 15000;
+  if (Number(flushed) === 0) return gap >= FLUSH_FIRST_MS;
+  return gap >= FLUSH_INTERVAL_MS;
+}
+
+// Heartbeat слит с ingest (Этап B): удачный phoneIngest уже обновил
+// RELAY_LAST_SEEN на сервере — недавний ингест делает отдельный
+// heartbeat-вызов manage/run лишним тратой квоты.
+export const HEARTBEAT_SKIP_AFTER_INGEST_MS = 45000;
+
+export function shouldSkipHeartbeat({
+  now,
+  lastIngestOkAt,
+  minGapMs = HEARTBEAT_SKIP_AFTER_INGEST_MS,
+}) {
+  const last = Number(lastIngestOkAt ?? 0);
+  if (!last) return false;
+  return Number(now) - last < minGapMs;
 }
 
 // Секунды ожидания из 429-ответа платформы ("retry after N"), null если нет.
@@ -2818,6 +2935,10 @@ async function ingest(task, { content, thinking, done, result, error, ask }) {
   if (task.ingest === "none" && !done) return true;
   if (!done && !content && !thinking && !ask) return true;
   try {
+    // Слитый heartbeat (Этап B): живость несёт сам модуль phoneIngest
+    // (RELAY_LAST_SEEN), сюда добавляем туннель и — когда подошло время
+    // (изменился отпечаток / раз в 10 минут) — снимок состояния.
+    const snapshot = heartbeatStateGate.next();
     await manageRun(
       "endpoints/phoneIngest",
       INGEST_MODULE,
@@ -2836,10 +2957,13 @@ async function ingest(task, { content, thinking, done, result, error, ask }) {
         thinking: thinking || "",
         ...(ask ? { ask } : {}),
         ...(done ? { done: true, result: result ?? null, error: error ?? null } : {}),
+        tunnel: state.tunnelUrl ? 1 : 0,
+        ...(snapshot ? { state: snapshot } : {}),
       },
       // Финал важнее стрима: больше попыток пережить лимит платформы.
       { attempts: done ? 5 : 3 },
     );
+    lastIngestOkAt = Date.now();
     return true;
   } catch (e) {
     log("ingest error:", String(e?.message ?? e).slice(0, 150));
@@ -2990,9 +3114,13 @@ async function runCompletionRound(task, body, ac, acc) {
       if (j?.choices?.[0]?.finish_reason) finish = j.choices[0].finish_reason;
     }
     if (
-      acc.pendContent.length >= 800 ||
-      acc.pendThinking.length >= 1500 ||
-      Date.now() - acc.lastFlush >= 1000
+      flushDecision({
+        pendContent: acc.pendContent,
+        pendThinking: acc.pendThinking,
+        lastFlush: acc.lastFlush,
+        now: Date.now(),
+        flushed: acc.flushed,
+      })
     ) {
       await flushAcc(task, acc);
     }
@@ -3529,15 +3657,16 @@ function main() {
   });
 
   // Heartbeat: сервер заодно отдаёт объявленный релиз телефона.
-  // Состояние телефона (файлы, окружение, логи) уходит на старте и раз в 10
-  // минут — по нему я вижу телефон без USB-отладки.
+  // (Этап B) Слит с ingest: пока недавний phoneIngest подтверждал живость,
+  // отдельный manage/run не тратится. Состояние телефона — при изменении
+  // отпечатка или раз в 10 минут (гейт), а не каждую минуту.
   let heartbeatCount = 0;
   const checkRelease = () => {
     heartbeatCount += 1;
+    if (shouldSkipHeartbeat({ now: Date.now(), lastIngestOkAt })) return;
     const payload = { heartbeat: true, tunnel: state.tunnelUrl ? 1 : 0 };
-    // Снимок — в каждом heartbeat: туннель может меняться поминутно, а
-    // диагностика не должна ждать десять минут.
-    payload.state = collectPhoneState();
+    const snapshot = heartbeatStateGate.next();
+    if (snapshot) payload.state = snapshot;
     manageRun("endpoints/phoneRegister", REGISTER_MODULE, payload)
       .then(async (r) => {
         const applied = await maybeApplyRelease(

@@ -4,7 +4,7 @@
 // ход; продвигает ход сервер при очередном sweepTurns. Никакого плана,
 // шагов и «продолжай с места обрыва» не существует.
 import { db } from "sdk";
-import { eq } from "sdk/db";
+import { eq, and, notInArray } from "sdk/db";
 import { turns } from "../../schema.js";
 import {
   buildLlmMessages,
@@ -24,11 +24,24 @@ function genNonce() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
+const TERMINAL = ["done", "error", "stopped"];
+
 async function touch(turnId, patch) {
   await db
     .update(turns)
     .set({ ...patch, updatedAt: new Date() })
     .where(eq(turns.turnId, turnId));
+}
+
+// Терминальный переход — compare-and-swap: обновляем только не-терминальный
+// ход. Параллельный финализатор (второй sweep) видит rowsAffected === 0 и
+// уходит, не создавая второе сообщение в ленте.
+async function touchTerminal(turnId, patch) {
+  const res = await db
+    .update(turns)
+    .set({ ...patch, updatedAt: new Date() })
+    .where(and(eq(turns.turnId, turnId), notInArray(turns.status, TERMINAL)));
+  return Number(res?.rowsAffected ?? 0) > 0;
 }
 
 // Диспетчер: фиксирует pending и возвращает полезную нагрузку для телефона.
@@ -209,34 +222,50 @@ export async function advanceTurn({ turnId, tgId, nonce, kind, result, error }) 
     ask: turn.llmCtx?.askUser ?? null,
     ...(error ? { error: humanizeResultError(error) } : {}),
   });
-  const message = await finishTurn(conv, acc.trim(), meta);
-  await touch(turn.turnId, {
-    status: "done",
-    answerDone: true,
-    answerText: acc,
-    answerMessageId: message.id,
-    llmPending: null,
-  });
-  await sendFinal({
-    tgId: turn.tgId,
-    turnId: turn.turnId,
-    text: acc.trim(),
-  });
-  return { done: true, messageId: message.id };
+  // Терминальный переход захватывается до создания сообщения: ровно один
+  // параллельный advanceTurn пишет финал в ленту.
+  const claimed = await touchTerminal(turn.turnId, { status: "done" });
+  if (!claimed) return { stop: true, skip: "closed" };
+  try {
+    const message = await finishTurn(conv, acc.trim(), meta);
+    await touch(turn.turnId, {
+      answerDone: true,
+      answerText: acc,
+      answerMessageId: message.id,
+      llmPending: null,
+    });
+    await sendFinal({
+      tgId: turn.tgId,
+      turnId: turn.turnId,
+      text: acc.trim(),
+    });
+    return { done: true, messageId: message.id };
+  } catch (e) {
+    // done без сообщения недопустим: честно переводим ход в ошибку.
+    const errMsg = humanizeResultError(String(e?.message ?? e));
+    await touch(turn.turnId, {
+      status: "error",
+      error: errMsg,
+      llmPending: null,
+    });
+    return { done: true, failed: true, error: errMsg };
+  }
 }
 
 // Ошибка хода: сообщение-заглушку в чат НЕ пишем, но трассу (размышления,
 // вопросы модели, частичный текст) сохраняем — иначе пользователь теряет
-// всё, что ход успел сделать. Пустую трассу не создаём.
+// всё, что ход успел сделать. Пустую трассу не создаём. Терминальный
+// переход — CAS: трассу пишет ровно один параллельный финализатор.
 async function finalizeError(ctx, startedAt, errMsg) {
   const { turn, conv } = ctx;
-  try {
-    await saveTurnTrace(conv, turn, { status: "error", error: errMsg });
-  } catch (_) {}
-  await touch(turn.turnId, {
+  const claimed = await touchTerminal(turn.turnId, {
     status: "error",
     error: errMsg,
     llmPending: null,
   });
+  if (!claimed) return { stop: true, skip: "closed" };
+  try {
+    await saveTurnTrace(conv, turn, { status: "error", error: errMsg });
+  } catch (_) {}
   return { done: true, failed: true };
 }

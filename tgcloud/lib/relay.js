@@ -15,11 +15,15 @@ import { BOT_TOKEN } from "./secrets.js";
 
 export const RELAY_SETTING_KEY = "PHONE_RELAY_URL";
 
-const RELAY_STALE_MS = 150e3;
+// Запас на квоту manage/run (Этап B): 429 может задержать heartbeat/ingest
+// на два цикла по минуте плюс ретраи, при живом стриме RELAY_LAST_SEEN
+// обновляет phoneIngest. Четыре минуты полной тишины — релей реально мёртв.
+export const RELAY_STALE_MS = 240e3;
 
 // Телефон шлёт heartbeat раз в минуту и сам сообщает, живой ли публичный
-// туннель (PHONE_TUNNEL_OK). Если туннеля нет или heartbeat старше 2.5 минут,
-// релей недоступен: ждать его бессмысленно, ход/таск закрывается честно.
+// туннель (PHONE_TUNNEL_OK). Если туннеля нет или последний признак жизни
+// (heartbeat или phoneIngest) старше запаса выше, релей недоступен: ждать
+// его бессмысленно, ход/таск закрывается честно.
 export async function relayUnavailable() {
   try {
     const rows = await db.select().from(settings).all();
