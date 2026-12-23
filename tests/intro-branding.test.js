@@ -79,7 +79,7 @@ test("стили надписей: строгий шрифт без засече
   assert.match(brand, /font-size:\s*calc\(var\(--fw\) \* 0\.155\)/);
 
   const tagline = block(".si-tagline");
-  assert.match(tagline, /top:\s*55\.5%/);
+  assert.match(tagline, /top:\s*65\.5%/);
   assert.match(tagline, /display:\s*flex/);
   assert.match(tagline, /flex-direction:\s*column/);
   assert.match(tagline, /align-items:\s*center/);
