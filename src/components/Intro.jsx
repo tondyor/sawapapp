@@ -85,6 +85,7 @@ export default function Intro({
   onExit,
   skippable = true,
   hint = true,
+  branding = true,
   className = "",
 }) {
   const params = useMemo(
@@ -107,6 +108,7 @@ export default function Intro({
 
   const rootRef = useRef(null);
   const layerRef = useRef(null);
+  const frameRef = useRef(null);
   const hintRef = useRef(null);
   const videoRef = useRef(null);
   const imgRef = useRef(null);
@@ -149,13 +151,22 @@ export default function Intro({
     (tMs) => {
       const els = elsRef.current;
       if (!els) return;
+      const fadeOut = smooth(
+        clamp01((tMs - T.OWL_FADE_START) / T.OWL_FADE),
+      );
       const layerO =
         tMs <= T.FADE_IN
           ? smooth(clamp01(tMs / T.FADE_IN))
           : tMs >= T.OWL_FADE_START
-            ? 1 - smooth(clamp01((tMs - T.OWL_FADE_START) / T.OWL_FADE))
+            ? 1 - fadeOut
             : 1;
       els.layer.style.opacity = String(layerO);
+      // Надписи заставки живут на тёмных полях кадра: появляются сразу поверх
+      // черноты и уходят вместе с совой, не мигая в момент снятия заставки.
+      if (els.frame)
+        els.frame.style.opacity = String(
+          tMs >= T.OWL_FADE_START ? 1 - fadeOut : 1,
+        );
       const pastDive = tMs >= T.DIVE;
       if (els.hint) els.hint.style.opacity = pastDive ? "0" : "1";
       if (tMs >= T.END) {
@@ -242,10 +253,41 @@ export default function Intro({
     elsRef.current = {
       root,
       layer: layerRef.current,
+      frame: frameRef.current,
       hint: hintRef.current,
     };
     if (frozen != null) applyFrame(frozen);
   }, [applyFrame, frozen]);
+
+  // Кадр совы на начальной заставке показывается целиком (object-fit: contain,
+  // 1440×2552), поэтому .si-frame повторяет его точную геометрию — надписи
+  // над/под глазами привязаны к процентам кадра и никогда не заезжают на глаза
+  // на любом соотношении сторон экрана.
+  useLayoutEffect(() => {
+    if (!branding) return;
+    const root = rootRef.current;
+    if (!root) return;
+    const VIDEO_W = 1440;
+    const VIDEO_H = 2552;
+    const update = () => {
+      const vw = root.clientWidth;
+      const vh = root.clientHeight;
+      if (!vw || !vh) return;
+      const fw = Math.min(vw, (vh * VIDEO_W) / VIDEO_H);
+      root.style.setProperty("--si-fw", `${fw}px`);
+    };
+    update();
+    const ro =
+      typeof ResizeObserver === "function" ? new ResizeObserver(update) : null;
+    ro?.observe(root);
+    window.addEventListener("resize", update);
+    window.addEventListener("orientationchange", update);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", update);
+      window.removeEventListener("orientationchange", update);
+    };
+  }, [branding]);
 
   useEffect(
     () => () => {
@@ -587,6 +629,7 @@ export default function Intro({
   const rootClass = [
     "intro-si",
     className,
+    branding ? "intro-si--brand" : "",
     phase === "dive" ? "intro-si--dive" : "",
     phase === "skip" ? "intro-si--skip" : "",
     frozen != null ? "intro-si--frozen" : "",
@@ -621,6 +664,16 @@ export default function Intro({
           />
         ) : null}
       </div>
+      {branding ? (
+        <div ref={frameRef} className="si-frame">
+          <div className="si-brand">SAWAP</div>
+          <div className="si-tagline">
+            <span>ТВОЙ</span>
+            <span>БЕСПЛАТНЫЙ</span>
+            <span>АГЕНТ</span>
+          </div>
+        </div>
+      ) : null}
       {hint ? (
         <div ref={hintRef} className="si-hint">
           нажми, чтобы пропустить

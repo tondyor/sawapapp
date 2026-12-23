@@ -1113,6 +1113,7 @@ export default function App() {
             className="intro-si--chat"
             skippable={false}
             hint={false}
+            branding={false}
             onGone={() => markChatSplashDone(chatSplash.key)}
           />
         )}

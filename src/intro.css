@@ -56,6 +56,70 @@
   line-height: 1.5;
   color: #c3c9dc;
 }
+/* Начальная заставка: кадр совы показывается целиком (contain), чтобы на
+   любом экране надписи оставались на тёмных полях кадра и никогда не
+   перекрывали глаза. .si-frame повторяет точную геометрию contain-кадра:
+   ширину задаёт Intro.jsx через --si-fw (1440×2552). */
+.intro-si--brand .si-media {
+  object-fit: contain;
+}
+.si-frame {
+  --fw: var(--si-fw, min(100vw, calc(100vh * 1440 / 2552)));
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: var(--fw);
+  height: calc(var(--fw) * 2552 / 1440);
+  z-index: 1;
+  pointer-events: none;
+  color: #f2f5ff;
+  font-family:
+    "Manrope",
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    Arial,
+    sans-serif;
+  font-weight: 800;
+  text-transform: uppercase;
+  text-align: center;
+  text-shadow:
+    0 0 28px rgba(124, 140, 248, 0.38),
+    0 0 2px rgba(255, 255, 255, 0.3);
+}
+/* SAWAP — над глазами совы (зона 8–17% кадра: чистая чернота во всех кадрах,
+   свечение/глаза начинаются не выше 23.9% высоты кадра). */
+.si-brand {
+  position: absolute;
+  top: 8.2%;
+  left: 0;
+  right: 0;
+  font-size: calc(var(--fw) * 0.155);
+  line-height: 1;
+  letter-spacing: 0.2em;
+  padding-left: 0.2em; /* компенсация трекинга последней буквы — точный центр */
+  white-space: nowrap;
+}
+/* ТВОЙ / БЕСПЛАТНЫЙ / АГЕНТ — под глазами (55.5–75% кадра: чистая чернота,
+   свечение/глаза заканчиваются не ниже 48.6% высоты кадра). */
+.si-tagline {
+  position: absolute;
+  top: 55.5%;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: calc(var(--fw) * 0.1);
+  line-height: 1.16;
+  letter-spacing: 0.12em;
+}
+.si-tagline > span {
+  display: block;
+  padding-left: 0.12em;
+  white-space: nowrap;
+}
 .si-hint {
   position: absolute;
   left: 0;
