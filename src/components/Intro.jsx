@@ -14,26 +14,32 @@ import owlWebp from "../assets/owl.webp";
 //  0..DIVE            подсказка «нажми, чтобы пропустить» видна целиком;
 //  DIVE (1.95 с)      подсказка исчезает мгновенно, без угасания; заставка
 //                     перестаёт ловить нажатия;
-//  END (2.0 с)        чёрная подложка снимается — виден интерфейс приложения;
-//  OWL_FADE_START     сова начинает плавно растворяться (2.3 с, длится 1.2 с);
-//  TAIL_END (3.5 с)   сова растворена, заставка снимается полностью.
+//  OWL_FADE_START     заставка целиком (чёрная подложка + сова + надписи)
+//                     растворяется одним opacity корня (2.55 с, длится
+//                     0.45 с — синхронно с собственным затуханием ролика:
+//                     в кадрах mp4/webp сова гаснет 2.6→3.0 с, измерено по
+//                     яркости; прежнее окно 2.3→3.5 с дважды гасило сову,
+//                     оставляло полупрозрачный хвост и шов от прямоугольника
+//                     видео поверх интерфейса);
+//  TAIL_END (3.0 с)   заставка растворена, снимается полностью.
 // Ассеты импортируются через Vite: имена получают контент-хэш и попадают под
 // /assets/*, который хостинг отдаёт с Cache-Control: immutable. Благодаря
 // этому заставка кешируется в WebView наравне с JS/CSS, а новый файл получает
 // новое имя и подхватывается сразу. Сама анимация — 3.0 с (60 кадров 20 fps):
 // видео owl-<hash>.mp4 (H.264, аппаратный декод, один файл) либо резервная
 // анимированная WebP owl-<hash>.webp (играет без media-автовоспроизведения;
-// последний кадр продублирован до 3.5 с). Оба файла собраны из кадров 1440×2552.
+// последний кадр продублирован до 3.5 с — хвост файла заставка не показывает,
+// снимаясь на 3.0 с). Оба файла собраны из кадров 1440×2552; в обоих сова
+// сама гаснет к чёрному на 2.6→3.0 с — CSS-слой повторяет это окно.
 const T = {
-  END: 2e3,
   DIVE: 1.95e3,
   SKIP: 180,
   FADE_IN: 450,
-  OWL_FADE_START: 2.3e3,
-  OWL_FADE: 1.2e3,
+  OWL_FADE_START: 2.55e3,
+  OWL_FADE: 450,
 };
 const OWL_DURATION = 3; // сек
-const TAIL_END = T.OWL_FADE_START + T.OWL_FADE; // 3.5 с
+const TAIL_END = T.OWL_FADE_START + T.OWL_FADE; // 3.0 с
 const OWL_MP4 = owlMp4;
 const OWL_ANIM = owlWebp;
 // Страховки «без зависаний»: если видео не готово за это время — уходим на
@@ -151,28 +157,26 @@ export default function Intro({
     (tMs) => {
       const els = elsRef.current;
       if (!els) return;
+      // Пропуск (handleSkip) сам гасит root.style.opacity переходом — rAF-тик
+      // не должен перетирать это значение кадром таймлайна.
+      if (phaseRef.current === "skip") return;
       const fadeOut = smooth(
         clamp01((tMs - T.OWL_FADE_START) / T.OWL_FADE),
       );
-      const layerO =
-        tMs <= T.FADE_IN
-          ? smooth(clamp01(tMs / T.FADE_IN))
-          : tMs >= T.OWL_FADE_START
-            ? 1 - fadeOut
-            : 1;
-      els.layer.style.opacity = String(layerO);
-      // Надписи заставки живут на тёмных полях кадра: появляются сразу поверх
-      // черноты и уходят вместе с совой, не мигая в момент снятия заставки.
-      if (els.frame)
-        els.frame.style.opacity = String(
-          tMs >= T.OWL_FADE_START ? 1 - fadeOut : 1,
-        );
+      // Слой совы проявляется из черноты (FADE_IN) и дальше не гаснет сам:
+      // растворяется заставка ЦЕЛИКОМ — чёрная подложка, сова и надписи —
+      // одним opacity корня. Видео — непрозрачный прямоугольник object-fit:
+      // contain, поэтому отдельное послойное растворение оставляло интерфейс
+      // приложения видимым в полосах над/под кадром (шов и «зазор» внизу)
+      // задолго до конца заставки.
+      els.layer.style.opacity = String(
+        tMs <= T.FADE_IN ? smooth(clamp01(tMs / T.FADE_IN)) : 1,
+      );
+      els.root.style.opacity = String(
+        tMs >= T.OWL_FADE_START ? 1 - fadeOut : 1,
+      );
       const pastDive = tMs >= T.DIVE;
       if (els.hint) els.hint.style.opacity = pastDive ? "0" : "1";
-      if (tMs >= T.END) {
-        els.root.style.background = "transparent";
-        els.root.style.pointerEvents = "none";
-      }
       if (pastDive) {
         els.root.style.pointerEvents = "none";
         if (!diveRef.current) {
@@ -213,6 +217,17 @@ export default function Intro({
     const tick = () => {
       rafRef.current = null;
       if (goneRef.current) return;
+      // Страховка: если событие ended потерялось (бывает в WebView), а
+      // воспроизведение фактически дошло до конца ролика — фиксируем момент
+      // окончания от часов. Иначе таймлайн замрёт на последнем кадре: слой
+      // навсегда останется полупрозрачным, а stall-детектор при v.ended
+      // сознательно молчит.
+      if (modeRef.current === "video" && endedAtRef.current == null) {
+        const v0 = videoRef.current;
+        if (v0 && (v0.ended || (v0.currentTime || 0) >= OWL_DURATION - 0.05)) {
+          endedAtRef.current = performance.now();
+        }
+      }
       // Видео «замерло» на видимом экране (ошибка декодера/пауза без
       // возобновления) — не держим кадр вечно, переходим на резервную WebP
       // с той же точки таймлайна.
