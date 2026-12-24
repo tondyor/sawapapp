@@ -36,7 +36,8 @@ export const THINKING_EFFORT = "high";
 // Модели, доступные в Mini App (значок «S» слева от «+» в композере).
 // Источник значений reasoning_effort — API reference на build.nvidia.com:
 // у GLM только low/high/max (medium и xhigh эндпоинт не принимает),
-// у MiniMax и Inkling — low/medium/high/xhigh/max.
+// у MiniMax и Inkling — low/medium/high/xhigh/max,
+// у Nemotron 3.5 Super VL — none/low/high (схема ChatRequest).
 // Пользовательский выбор хода валидируется по этому списку (resolveSelection
 // в nvidia.js); произвольные id моделей к телефону не уходят.
 export const MODEL_OPTIONS = [
@@ -81,6 +82,17 @@ export const MODEL_OPTIONS = [
     efforts: ["low", "medium", "high", "xhigh", "max"],
     defaultEffort: "high",
     contextWindow: 1e6,
+  },
+  {
+    // build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b: точный id —
+    // из схемы ChatRequest API reference. VL-модель: читает картинки
+    // (image_url). Хостед-деплой — 262 144 токена контекста (у весов до 1M).
+    id: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    title: "Nemotron 3.5 Super VL",
+    short: "Nemotron",
+    efforts: ["none", "low", "high"],
+    defaultEffort: "high",
+    contextWindow: 262144,
   },
 ];
 

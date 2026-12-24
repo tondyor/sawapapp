@@ -42,6 +42,14 @@ export const FALLBACK_OPTIONS = [
     efforts: ["low", "medium", "high", "xhigh", "max"],
     defaultEffort: "high",
   },
+  {
+    id: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    title: "Nemotron 3.5 Super VL",
+    short: "Nemotron",
+    efforts: ["none", "low", "high"],
+    defaultEffort: "high",
+    contextWindow: 262144,
+  },
 ];
 
 export function loadCachedOptions() {
@@ -98,7 +106,8 @@ export function shortModelName(options, id) {
   return id.replace(/^[^/]+\//, "");
 }
 
-// Окно контекста выбранной модели (из MODEL_OPTIONS; у всех — 1M).
+// Окно контекста выбранной модели (из MODEL_OPTIONS; у всех — 1M,
+// у Nemotron — 262 144).
 export function contextWindowOf(options, modelId) {
   const opt =
     options.find((m) => m.id === modelId) ??
