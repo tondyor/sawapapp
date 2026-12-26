@@ -801,6 +801,10 @@ input:focus-visible {
   transform: scale(0.98);
   background: rgba(124, 140, 248, 0.14);
 }
+.sugg-card:disabled {
+  pointer-events: none;
+  cursor: default;
+}
 .sugg-text {
   flex: 1;
   min-width: 0;

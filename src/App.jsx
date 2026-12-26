@@ -1052,6 +1052,7 @@ export default function App() {
             onCompaction={setCompaction}
             userTools={userTools}
             onUserTools={handleUserTools}
+            visible={introGone && !chatSplash}
           />
         )}
 

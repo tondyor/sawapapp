@@ -890,7 +890,22 @@ export function ErrorPost({ error, onRetry }) {
   );
 }
 
-function Welcome({ onSend }) {
+// Первую секунду после появления чата карточки-подсказки некликабельны:
+// тап, которым пользователь пролистывает/пропускает заставку, не должен
+// случайно отправить вариант, оказавшийся под пальцем.
+const SUGGESTIONS_LOCK_MS = 1000;
+
+function Welcome({ onSend, visible = true }) {
+  const [locked, setLocked] = useState(true);
+  useEffect(() => {
+    if (!visible) {
+      setLocked(true);
+      return undefined;
+    }
+    setLocked(true);
+    const t = setTimeout(() => setLocked(false), SUGGESTIONS_LOCK_MS);
+    return () => clearTimeout(t);
+  }, [visible]);
   return (
     <div className="welcome">
       <div className="sugg">
@@ -898,7 +913,10 @@ function Welcome({ onSend }) {
           <button
             key={s}
             className="sugg-card"
+            disabled={locked}
+            aria-disabled={locked || undefined}
             onClick={() => {
+              if (locked) return;
               haptic();
               onSend(s);
             }}
@@ -1182,6 +1200,7 @@ export default function Chat({
   ctxInfo,
   compaction,
   onCompaction,
+  visible = true,
 }) {
   const [text, setText] = useState("");
   const [pending, setPending] = useState([]);
@@ -1434,7 +1453,7 @@ export default function Chat({
         aria-label="Диалог"
       >
         <div className="chat-inner">
-          {isEmpty && <Welcome onSend={onSend} />}
+          {isEmpty && <Welcome onSend={onSend} visible={visible} />}
           {messages.map((m) => (
             <React.Fragment key={m.id}>
               <Message
