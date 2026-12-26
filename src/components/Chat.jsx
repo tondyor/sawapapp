@@ -406,7 +406,6 @@ function ThinkingBlock({
   if (!steps.length && !hasAsk) return null;
   const open = openProp ?? openLocal;
   const toggle = onToggle ?? (() => setOpenLocal((v) => !v));
-  const shownSteps = live ? steps.slice(-8) : steps;
   return (
     <div
       className={
@@ -435,7 +434,7 @@ function ThinkingBlock({
       </button>
       {open && (
         <ol className="trail-list">
-          {shownSteps.map((s, i) => (
+          {steps.map((s, i) => (
             <li
               className={
                 "trail-step" +
