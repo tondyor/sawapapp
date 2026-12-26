@@ -1,7 +1,9 @@
 // Заставка: крупные надписи SAWAP (над глазами совы) и ТВОЙ / БЕСПЛАТНЫЙ /
 // АГЕНТ (под глазами, каждое слово отдельной строкой по центру). Проверяем
 // разметку компонента и ключевые правила стилей, которые держат слова на
-// тёмных полях кадра и не дают им наехать на глаза.
+// тёмных полях кадра и не дают им наехать на глаза; шрифты заставки собраны
+// локально (Unbounded для заголовков, Manrope для интерфейса) и не зависят
+// от внешних Google Fonts.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -40,9 +42,14 @@ test("заставка показывает SAWAP над глазами и тр�
 
     const frameAt = html.indexOf('class="si-frame"');
     assert.ok(frameAt >= 0, "нет слоя надписей .si-frame");
-    // SAWAP крупно над тремя словами; каждое слово — отдельный span.
-    const brandAt = html.indexOf('<div class="si-brand">SAWAP</div>');
+    // SAWAP крупно над тремя словами; каждая буква — отдельный span
+    // (динамический вход по одной букве), для скринридера — aria-label.
+    const brandAt = html.indexOf('<div class="si-brand" aria-label="SAWAP">');
     assert.ok(brandAt > frameAt, "нет надписи SAWAP в .si-frame");
+    const letters = [
+      ...html.matchAll(/<span class="si-brand-l"[^>]*>([A-Z])<\/span>/g),
+    ].map((m) => m[1]);
+    assert.deepEqual(letters, ["S", "A", "W", "A", "P"]);
     const taglineAt = html.indexOf(
       '<div class="si-tagline"><span>ТВОЙ</span><span>БЕСПЛАТНЫЙ</span><span>АГЕНТ</span></div>',
     );
@@ -61,9 +68,9 @@ test("заставка показывает SAWAP над глазами и тр�
   }
 });
 
-test("стили надписей: строгий шрифт без засечек, капс, по центру, отдельные строки", () => {
+test("стили надписей: дисплейный Unbounded, капс, по центру, отдельные строки", () => {
   const frame = block(".si-frame");
-  assert.match(frame, /font-family:[^;]*Manrope/);
+  assert.match(frame, /font-family:[^;]*Unbounded/);
   assert.match(frame, /font-family:[^;]*sans-serif/);
   assert.match(frame, /font-weight:\s*800/);
   assert.match(frame, /text-transform:\s*uppercase/);
@@ -76,16 +83,51 @@ test("стили надписей: строгий шрифт без засече
 
   const brand = block(".si-brand");
   assert.match(brand, /top:\s*8\.2%/);
-  assert.match(brand, /font-size:\s*calc\(var\(--fw\) \* 0\.155\)/);
+  assert.match(brand, /display:\s*flex/);
+  assert.match(brand, /justify-content:\s*center/);
+  assert.match(brand, /font-size:\s*calc\(var\(--fw\) \* 0\.145\)/);
+
+  // Буквы до старта анимации скрыты (вход ведёт таймлайн Intro.jsx).
+  const letter = block(".si-brand-l");
+  assert.match(letter, /display:\s*inline-block/);
+  assert.match(letter, /opacity:\s*0/);
 
   const tagline = block(".si-tagline");
   assert.match(tagline, /top:\s*65\.5%/);
   assert.match(tagline, /display:\s*flex/);
   assert.match(tagline, /flex-direction:\s*column/);
   assert.match(tagline, /align-items:\s*center/);
-  assert.match(tagline, /font-size:\s*calc\(var\(--fw\) \* 0\.1\)/);
+  assert.match(tagline, /font-size:\s*calc\(var\(--fw\) \* 0\.082\)/);
 
   const word = block(".si-tagline > span");
   assert.match(word, /display:\s*block/);
   assert.match(word, /white-space:\s*nowrap/);
+  assert.match(word, /opacity:\s*0/);
+});
+
+test("шрифты заставки и интерфейса лежат локально, без внешних Google Fonts", () => {
+  const html = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+  assert.equal(
+    html.includes("fonts.googleapis.com") || html.includes("fonts.gstatic.com"),
+    false,
+    "внешние Google Fonts снова подключены в index.html",
+  );
+  const fonts = fs.readFileSync(path.join(ROOT, "src/fonts.css"), "utf8");
+  assert.match(fonts, /font-family:\s*"Unbounded"/);
+  assert.match(fonts, /font-family:\s*"Manrope"/);
+  assert.match(fonts, /unbounded-cyrillic\.woff2/);
+  assert.match(fonts, /unbounded-latin\.woff2/);
+  assert.match(fonts, /manrope-cyrillic\.woff2/);
+  assert.match(fonts, /manrope-latin\.woff2/);
+  for (const name of [
+    "unbounded-cyrillic.woff2",
+    "unbounded-latin.woff2",
+    "manrope-cyrillic.woff2",
+    "manrope-latin.woff2",
+  ]) {
+    const p = path.join(ROOT, "src/assets/fonts", name);
+    assert.ok(fs.existsSync(p) && fs.statSync(p).size > 1000, `нет файла ${name}`);
+  }
+  // Анимация входа уважает системное «уменьшить движение».
+  assert.match(CSS, /@media \(prefers-reduced-motion: reduce\)/);
 });

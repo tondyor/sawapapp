@@ -49,10 +49,28 @@ const VIDEO_TIMEOUT = 7000;
 const FALLBACK_TIMEOUT = 5000;
 const FALLBACK_RETRIES = 2;
 
+// Динамический вход надписей (отсчёт от начала воспроизведения совы):
+// буквы SAWAP влетают снизу по одной (45 мс шаг, лёгкий перелёт масштаба),
+// затем поднимаются слова слогана (85 мс шаг). Всё оседает к ~1.3 с —
+// до растворения заставки (2.55 с) остаётся пауза на чтение.
+const BRAND_T0 = 220;
+const BRAND_STAGGER = 45;
+const BRAND_DUR = 430;
+const WORDS_T0 = 640;
+const WORDS_STAGGER = 85;
+const WORDS_DUR = 470;
+
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const smooth = (x) => {
   const u = clamp01(x);
   return u * u * (3 - 2 * u);
+};
+const easeOutCubic = (x) => 1 - Math.pow(1 - clamp01(x), 3);
+const easeOutQuart = (x) => 1 - Math.pow(1 - clamp01(x), 4);
+// Мягкий перелёт: k=1.35 даёт ~7% overshoot в конце траектории.
+const easeOutBack = (x, k) => {
+  const u = clamp01(x) - 1;
+  return 1 + (k + 1) * u * u * u + k * u * u;
 };
 
 // Ждём медиа-событие (или ошибку/отмену): таймлайн стартует только когда
@@ -135,6 +153,11 @@ export default function Intro({
   const rafRef = useRef(null);
   const skipTimer = useRef(null);
   const videoUrlRef = useRef(null);
+  const reducedRef = useRef(
+    typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
 
   const finish = useCallback(() => {
     if (goneRef.current) return;
@@ -175,6 +198,26 @@ export default function Intro({
       els.root.style.opacity = String(
         tMs >= T.OWL_FADE_START ? 1 - fadeOut : 1,
       );
+      // Вход надписей идёт от того же таймлайна, что и сова: пауза,
+      // стоп-кадр (?introAt=) и фолбэк WebP не рассинхронят анимацию.
+      if (!els.reduced) {
+        for (let i = 0; i < els.brand.length; i++) {
+          const el = els.brand[i];
+          const p = clamp01((tMs - (BRAND_T0 + i * BRAND_STAGGER)) / BRAND_DUR);
+          const op = easeOutCubic(clamp01(p / 0.45));
+          const k = easeOutBack(p, 1.35);
+          el.style.opacity = String(op);
+          el.style.transform = `translate3d(0, ${((1 - k) * 0.52).toFixed(4)}em, 0) scale(${(0.8 + 0.2 * k).toFixed(4)})`;
+        }
+        for (let i = 0; i < els.words.length; i++) {
+          const el = els.words[i];
+          const p = clamp01((tMs - (WORDS_T0 + i * WORDS_STAGGER)) / WORDS_DUR);
+          const op = easeOutCubic(clamp01(p / 0.45));
+          const y = (1 - easeOutQuart(p)) * 0.6;
+          el.style.opacity = String(op);
+          el.style.transform = `translate3d(0, ${y.toFixed(4)}em, 0)`;
+        }
+      }
       const pastDive = tMs >= T.DIVE;
       if (els.hint) els.hint.style.opacity = pastDive ? "0" : "1";
       if (pastDive) {
@@ -265,13 +308,57 @@ export default function Intro({
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;
+    const frame = frameRef.current;
     elsRef.current = {
       root,
       layer: layerRef.current,
-      frame: frameRef.current,
+      frame,
       hint: hintRef.current,
+      brand: frame ? Array.from(frame.querySelectorAll(".si-brand-l")) : [],
+      words: frame
+        ? Array.from(frame.querySelectorAll(".si-tagline > span"))
+        : [],
+      // В стоп-кадре (?introAt=) рисуем ровно запрошенный момент таймлайна
+      // даже при системном «уменьшить движение» — иначе кадр не проверить.
+      reduced: frozen == null && reducedRef.current,
     };
     if (frozen != null) applyFrame(frozen);
+  }, [applyFrame, frozen]);
+
+  // Шрифт заставки греем сразу при монтировании (локальный Unbounded):
+  // вход надписей считается в его финальной геометрии.
+  useEffect(() => {
+    if (typeof document !== "undefined" && document.fonts?.load) {
+      document.fonts
+        .load('800 40px "Unbounded"', "SAWAP ТВОЙ БЕСПЛАТНЫЙ АГЕНТ")
+        .catch(() => {});
+    }
+  }, []);
+
+  // Системная настройка «уменьшить движение»: надписи сразу в финальном
+  // состоянии (CSS-правило в intro.css), без каскада и перелётов.
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return void 0;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => {
+      reducedRef.current = mq.matches;
+      const els = elsRef.current;
+      if (!els) return;
+      els.reduced = frozen == null && mq.matches;
+      if (frozen != null) {
+        applyFrame(frozen);
+        return;
+      }
+      if (els.reduced) {
+        for (const el of [...els.brand, ...els.words]) {
+          el.style.opacity = "";
+          el.style.transform = "";
+        }
+      }
+    };
+    sync();
+    mq.addEventListener?.("change", sync);
+    return () => mq.removeEventListener?.("change", sync);
   }, [applyFrame, frozen]);
 
   // Кадр совы на начальной заставке показывается целиком (object-fit: contain,
@@ -510,6 +597,21 @@ export default function Intro({
           await new Promise((res2) => requestAnimationFrame(() => res2()));
           if (signal.aborted || disposed || goneRef.current || fellBack)
             return;
+          // Шрифт надписей должен быть готов до старта таймлайна, иначе
+          // вход начнётся в подменном шрифте и на середине «перескочит».
+          if (typeof document !== "undefined" && document.fonts?.load) {
+            try {
+              await Promise.race([
+                document.fonts.load(
+                  '800 40px "Unbounded"',
+                  "SAWAP ТВОЙ БЕСПЛАТНЫЙ АГЕНТ",
+                ),
+                new Promise((res2) => setTimeout(res2, 600)),
+              ]);
+            } catch (_) {}
+            if (signal.aborted || disposed || goneRef.current || fellBack)
+              return;
+          }
           await v.play();
           if (
             !startedRef.current &&
@@ -681,7 +783,13 @@ export default function Intro({
       </div>
       {branding ? (
         <div ref={frameRef} className="si-frame">
-          <div className="si-brand">SAWAP</div>
+          <div className="si-brand" aria-label="SAWAP">
+            {["S", "A", "W", "A", "P"].map((ch, i) => (
+              <span key={i} className="si-brand-l" aria-hidden="true">
+                {ch}
+              </span>
+            ))}
+          </div>
           <div className="si-tagline">
             <span>ТВОЙ</span>
             <span>БЕСПЛАТНЫЙ</span>
