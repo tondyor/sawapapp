@@ -1,9 +1,9 @@
-// Заставка: крупные надписи SAWAP (над глазами совы) и ТВОЙ / БЕСПЛАТНЫЙ /
-// АГЕНТ (под глазами, каждое слово отдельной строкой по центру). Проверяем
-// разметку компонента и ключевые правила стилей, которые держат слова на
-// тёмных полях кадра и не дают им наехать на глаза; шрифты заставки собраны
-// локально (Unbounded для заголовков, Manrope для интерфейса) и не зависят
-// от внешних Google Fonts.
+// Заставка: крупное SAWAP (над глазами совы) и ТВОЙ / БЕСПЛАТНЫЙ / АГЕНТ
+// (под глазами, каждое слово отдельной строкой по центру). Проверяем разметку
+// компонента и ключевые правила стилей: жирное название 800-м начертанием,
+// тонкий слоган 300-м, слова в масках для подъёма, луч и линейка для входа;
+// шрифты заставки собраны локально (Inter Tight для заголовков, Manrope для
+// интерфейса) и не зависят от внешних Google Fonts.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -42,18 +42,31 @@ test("заставка показывает SAWAP над глазами и тр�
 
     const frameAt = html.indexOf('class="si-frame"');
     assert.ok(frameAt >= 0, "нет слоя надписей .si-frame");
-    // SAWAP крупно над тремя словами; каждая буква — отдельный span
-    // (динамический вход по одной букве), для скринридера — aria-label.
+    // SAWAP крупно над слоганом; каждая буква — отдельный span (луч зажигает
+    // их по очереди), для скринридера — aria-label.
     const brandAt = html.indexOf('<div class="si-brand" aria-label="SAWAP">');
     assert.ok(brandAt > frameAt, "нет надписи SAWAP в .si-frame");
     const letters = [
       ...html.matchAll(/<span class="si-brand-l"[^>]*>([A-Z])<\/span>/g),
     ].map((m) => m[1]);
     assert.deepEqual(letters, ["S", "A", "W", "A", "P"]);
+
+    // Луч и линейка — отдельные слои внутри кадра.
+    const beamAt = html.indexOf('class="si-beam"');
+    const ruleAt = html.indexOf('class="si-rule"');
+    assert.ok(beamAt > brandAt && ruleAt > beamAt, "нет слоя луча/линейки");
+
+    // Слоган: слова в масках .si-word > .si-word-i, в правильном порядке.
     const taglineAt = html.indexOf(
-      '<div class="si-tagline"><span>ТВОЙ</span><span>БЕСПЛАТНЫЙ</span><span>АГЕНТ</span></div>',
+      '<div class="si-tagline" aria-label="ТВОЙ БЕСПЛАТНЫЙ АГЕНТ">',
     );
-    assert.ok(taglineAt > brandAt, "слова под SAWAP не найдены");
+    assert.ok(taglineAt > ruleAt, "слоган под SAWAP не найден");
+    const words = [
+      ...html.matchAll(
+        /<span class="si-word"[^>]*><span class="si-word-i">([^<]+)<\/span><\/span>/g,
+      ),
+    ].map((m) => m[1]);
+    assert.deepEqual(words, ["ТВОЙ", "БЕСПЛАТНЫЙ", "АГЕНТ"]);
 
     // Служебная заставка открытия чата переиспользует Intro без надписей.
     const plain = renderToStaticMarkup(
@@ -68,11 +81,12 @@ test("заставка показывает SAWAP над глазами и тр�
   }
 });
 
-test("стили надписей: дисплейный Unbounded, капс, по центру, отдельные строки", () => {
+test("стили надписей: Inter Tight, жирное SAWAP 800 и тонкий слоган 300", () => {
   const frame = block(".si-frame");
-  assert.match(frame, /font-family:[^;]*Unbounded/);
+  assert.match(frame, /font-family:[^;]*Inter Tight/);
   assert.match(frame, /font-family:[^;]*sans-serif/);
-  assert.match(frame, /font-weight:\s*800/);
+  assert.match(frame, /--brand-top:\s*8\.2%/);
+  assert.match(frame, /--brand-size:\s*calc\(var\(--fw\) \* 0\.18\)/);
   assert.match(frame, /text-transform:\s*uppercase/);
   assert.match(frame, /text-align:\s*center/);
   assert.match(frame, /z-index:\s*1/);
@@ -82,27 +96,57 @@ test("стили надписей: дисплейный Unbounded, капс, п�
   assert.match(media, /object-fit:\s*contain/);
 
   const brand = block(".si-brand");
-  assert.match(brand, /top:\s*8\.2%/);
+  assert.match(brand, /top:\s*var\(--brand-top\)/);
   assert.match(brand, /display:\s*flex/);
   assert.match(brand, /justify-content:\s*center/);
-  assert.match(brand, /font-size:\s*calc\(var\(--fw\) \* 0\.145\)/);
+  assert.match(brand, /font-size:\s*var\(--brand-size\)/);
+  assert.match(brand, /font-weight:\s*800/);
 
   // Буквы до старта анимации скрыты (вход ведёт таймлайн Intro.jsx).
   const letter = block(".si-brand-l");
   assert.match(letter, /display:\s*inline-block/);
   assert.match(letter, /opacity:\s*0/);
 
+  // Луч и линейка до старта невидимы.
+  assert.match(block(".si-beam"), /opacity:\s*0/);
+  const rule = block(".si-rule");
+  assert.match(rule, /opacity:\s*0/);
+  assert.match(rule, /scaleX\(0\)/);
+
   const tagline = block(".si-tagline");
   assert.match(tagline, /top:\s*65\.5%/);
   assert.match(tagline, /display:\s*flex/);
   assert.match(tagline, /flex-direction:\s*column/);
   assert.match(tagline, /align-items:\s*center/);
-  assert.match(tagline, /font-size:\s*calc\(var\(--fw\) \* 0\.082\)/);
+  assert.match(tagline, /font-size:\s*calc\(var\(--fw\) \* 0\.088\)/);
+  assert.match(tagline, /font-weight:\s*300/);
+  assert.match(tagline, /letter-spacing:\s*0\.16em/);
 
-  const word = block(".si-tagline > span");
+  // Слова скрыты под маской (overflow: hidden), внутренний span поднимается.
+  const word = block(".si-word");
   assert.match(word, /display:\s*block/);
+  assert.match(word, /overflow:\s*hidden/);
   assert.match(word, /white-space:\s*nowrap/);
   assert.match(word, /opacity:\s*0/);
+  const inner = block(".si-word-i");
+  assert.match(inner, /display:\s*block/);
+  assert.match(inner, /transform:\s*translate3d\(0,\s*115%,\s*0\)/);
+
+  // С выключенной анимацией надписи стоят в финальном состоянии.
+  assert.match(CSS, /@media \(prefers-reduced-motion: reduce\)/);
+  const reduced = CSS.slice(
+    CSS.indexOf("@media (prefers-reduced-motion: reduce)"),
+  );
+  assert.match(reduced, /\.si-brand-l\s*\{[^}]*opacity:\s*1/);
+  assert.match(reduced, /\.si-beam\s*\{\s*display:\s*none/);
+  // В стоп-кадре (?introAt=) луч остаётся видимым даже при reduced-motion.
+  assert.match(
+    reduced,
+    /\.intro-si--frozen\s+\.si-beam\s*\{\s*display:\s*block/,
+  );
+  assert.match(reduced, /\.si-rule\s*\{[^}]*scaleX\(1\)/);
+  assert.match(reduced, /\.si-word\s*\{\s*opacity:\s*1/);
+  assert.match(reduced, /\.si-word-i\s*\{[^}]*transform:\s*none/);
 });
 
 test("шрифты заставки и интерфейса лежат локально, без внешних Google Fonts", () => {
@@ -112,22 +156,22 @@ test("шрифты заставки и интерфейса лежат лока�
     false,
     "внешние Google Fonts снова подключены в index.html",
   );
+  assert.match(html, /inter-tight-cyrillic\.woff2/);
+  assert.match(html, /inter-tight-latin\.woff2/);
   const fonts = fs.readFileSync(path.join(ROOT, "src/fonts.css"), "utf8");
-  assert.match(fonts, /font-family:\s*"Unbounded"/);
+  assert.match(fonts, /font-family:\s*"Inter Tight"/);
   assert.match(fonts, /font-family:\s*"Manrope"/);
-  assert.match(fonts, /unbounded-cyrillic\.woff2/);
-  assert.match(fonts, /unbounded-latin\.woff2/);
+  assert.match(fonts, /inter-tight-cyrillic\.woff2/);
+  assert.match(fonts, /inter-tight-latin\.woff2/);
   assert.match(fonts, /manrope-cyrillic\.woff2/);
   assert.match(fonts, /manrope-latin\.woff2/);
   for (const name of [
-    "unbounded-cyrillic.woff2",
-    "unbounded-latin.woff2",
+    "inter-tight-cyrillic.woff2",
+    "inter-tight-latin.woff2",
     "manrope-cyrillic.woff2",
     "manrope-latin.woff2",
   ]) {
     const p = path.join(ROOT, "src/assets/fonts", name);
     assert.ok(fs.existsSync(p) && fs.statSync(p).size > 1000, `нет файла ${name}`);
   }
-  // Анимация входа уважает системное «уменьшить движение».
-  assert.match(CSS, /@media \(prefers-reduced-motion: reduce\)/);
 });

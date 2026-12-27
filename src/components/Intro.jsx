@@ -49,16 +49,28 @@ const VIDEO_TIMEOUT = 7000;
 const FALLBACK_TIMEOUT = 5000;
 const FALLBACK_RETRIES = 2;
 
-// Динамический вход надписей (отсчёт от начала воспроизведения совы):
-// буквы SAWAP влетают снизу по одной (45 мс шаг, лёгкий перелёт масштаба),
-// затем поднимаются слова слогана (85 мс шаг). Всё оседает к ~1.3 с —
-// до растворения заставки (2.55 с) остаётся пауза на чтение.
-const BRAND_T0 = 220;
-const BRAND_STAGGER = 45;
-const BRAND_DUR = 430;
-const WORDS_T0 = 640;
-const WORDS_STAGGER = 85;
-const WORDS_DUR = 470;
+// Вход надписей идёт от того же таймлайна, что и сова (0 → 3.0 с).
+// Сценарий: по SAWAP слева направо проносится световой луч и по очереди
+// зажигает буквы (подъём + масштаб + вспышка свечения; трекинг в этот момент
+// стягивается из разряженного в финальный), под названием раскрывается тонкая
+// светящаяся линейка, из-под масок поднимаются слова слогана. На вспышке глаз
+// совы (~1.0 с) по всем надписям проходит мягкая волна свечения, на паузе
+// чтения — один короткий блик по буквам. К 1.6 с всё стоит; до растворения
+// заставки (2.55–3.0 с) остаётся пауза на чтение.
+const SWEEP = { t0: 150, dur: 550 }; // луч по слову, мс
+const BRAND = {
+  dur: 430,
+  rise: 0.34, // em: насколько буква поднимается перед финалом
+  scale: 0.86,
+  overshoot: 1.2,
+  spread: 0.16, // насколько буквы раздвинуты на старте (доля от offset от центра)
+  spreadSettle: 900, // мс: стягивание трекинга
+};
+const RULE = { t0: 760, dur: 460 };
+const WORDS = { t0: 800, stagger: 105, dur: 520 };
+const BLOOM = { t0: 930, attack: 180, release: 640 }; // синхронно с глазами совы
+const GLINT = { t0: 1560, dur: 640, amp: 0.4 };
+const BEAM_HEAD = 0.92; // где в полосе луча его яркая голова
 
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const smooth = (x) => {
@@ -67,10 +79,20 @@ const smooth = (x) => {
 };
 const easeOutCubic = (x) => 1 - Math.pow(1 - clamp01(x), 3);
 const easeOutQuart = (x) => 1 - Math.pow(1 - clamp01(x), 4);
-// Мягкий перелёт: k=1.35 даёт ~7% overshoot в конце траектории.
+const easeOutQuint = (x) => 1 - Math.pow(1 - clamp01(x), 5);
+const easeInOutSine = (x) => 0.5 - 0.5 * Math.cos(Math.PI * clamp01(x));
+const invEaseInOutSine = (y) => Math.acos(1 - 2 * clamp01(y)) / Math.PI;
+// Мягкий перелёт: k=1.2 даёт ~5% overshoot в конце траектории.
 const easeOutBack = (x, k) => {
   const u = clamp01(x) - 1;
   return 1 + (k + 1) * u * u * u + k * u * u;
+};
+// Вспышка: быстрый подъём за attack, затем плавное затухание за release.
+const pulse = (t, start, attack, release) => {
+  if (t <= start) return 0;
+  const a = clamp01((t - start) / attack);
+  const r = clamp01((t - start - attack) / release);
+  return easeOutCubic(a) * (1 - smooth(r));
 };
 
 // Ждём медиа-событие (или ошибку/отмену): таймлайн стартует только когда
@@ -137,6 +159,7 @@ export default function Intro({
   const videoRef = useRef(null);
   const imgRef = useRef(null);
   const elsRef = useRef(null);
+  const geomRef = useRef(null);
 
   const goneRef = useRef(false);
   const exitFiredRef = useRef(false);
@@ -200,22 +223,86 @@ export default function Intro({
       );
       // Вход надписей идёт от того же таймлайна, что и сова: пауза,
       // стоп-кадр (?introAt=) и фолбэк WebP не рассинхронят анимацию.
-      if (!els.reduced) {
+      if (!els.reduced && geomRef.current) {
+        const g = geomRef.current;
+        // Волна свечения на вспышке глаз совы и короткий блик на паузе.
+        const bloom = pulse(tMs, BLOOM.t0, BLOOM.attack, BLOOM.release);
+        const glintActive = tMs >= GLINT.t0 && tMs <= GLINT.t0 + GLINT.dur;
+        const glintU = clamp01((tMs - GLINT.t0) / GLINT.dur);
+        const glintWave = -0.15 + 1.3 * glintU;
+        const glintEnv = Math.sin(Math.PI * glintU);
+
+        // SAWAP: трекинг стягивается к финальному, луч зажигает буквы.
+        const settle = easeOutCubic(
+          clamp01((tMs - SWEEP.t0) / BRAND.spreadSettle),
+        );
+        const spread = BRAND.spread * (1 - settle);
         for (let i = 0; i < els.brand.length; i++) {
           const el = els.brand[i];
-          const p = clamp01((tMs - (BRAND_T0 + i * BRAND_STAGGER)) / BRAND_DUR);
-          const op = easeOutCubic(clamp01(p / 0.45));
-          const k = easeOutBack(p, 1.35);
+          const p = clamp01((tMs - g.ignitions[i]) / BRAND.dur);
+          const op = easeOutCubic(clamp01(p / 0.42));
+          const rise = easeOutBack(p, BRAND.overshoot);
+          const y = (1 - rise) * BRAND.rise;
+          const sc = BRAND.scale + (1 - BRAND.scale) * rise;
+          const tx = (g.centers[i] - g.mid) * spread;
           el.style.opacity = String(op);
-          el.style.transform = `translate3d(0, ${((1 - k) * 0.52).toFixed(4)}em, 0) scale(${(0.8 + 0.2 * k).toFixed(4)})`;
+          el.style.transform = `translate3d(${tx.toFixed(2)}px, ${y.toFixed(4)}em, 0) scale(${sc.toFixed(4)})`;
+          const flash = pulse(tMs, g.ignitions[i], 55, 360);
+          let glint = 0;
+          if (glintActive) {
+            const d = glintWave - g.centersNorm[i];
+            glint = GLINT.amp * Math.exp(-(d * d) / 0.02) * glintEnv;
+          }
+          const glow = clamp01(flash + glint + bloom * 0.55);
+          const r1 = (g.fs * (0.3 + 0.75 * glow)).toFixed(1);
+          const a1 = (0.28 + 0.62 * glow).toFixed(3);
+          const r2 = (g.fs * 0.03).toFixed(1);
+          const a2 = (0.28 + 0.5 * glow).toFixed(3);
+          el.style.textShadow = `0 0 ${r1}px rgba(126,146,255,${a1}), 0 0 ${r2}px rgba(255,255,255,${a2})`;
         }
+
+        // Луч: яркая голова проходит по слову и гаснет за правым краем.
+        if (els.beam) {
+          const bu = clamp01((tMs - SWEEP.t0) / SWEEP.dur);
+          const bop =
+            tMs < SWEEP.t0 || tMs > SWEEP.t0 + SWEEP.dur
+              ? 0
+              : smooth(clamp01(bu / 0.1)) *
+                (1 - smooth(clamp01((bu - 0.84) / 0.16)));
+          const head =
+            g.headStart + (g.headEnd - g.headStart) * easeInOutSine(bu);
+          const xLeft = head - g.beamW * BEAM_HEAD;
+          els.beam.style.opacity = String(bop);
+          els.beam.style.transform = `translate3d(${xLeft.toFixed(1)}px, -50%, 0)`;
+        }
+
+        // Линейка под названием: раскрывается из центра, светится на вспышке.
+        if (els.rule) {
+          const rp = clamp01((tMs - RULE.t0) / RULE.dur);
+          els.rule.style.opacity = String(
+            easeOutCubic(clamp01(rp / 0.25)) * (0.85 + 0.15 * bloom),
+          );
+          els.rule.style.transform = `translateX(-50%) scaleX(${easeOutQuart(rp).toFixed(4)})`;
+          const rr = (g.fwPx * (0.02 + bloom * 0.03)).toFixed(1);
+          const ra = (0.35 + bloom * 0.4).toFixed(3);
+          els.rule.style.boxShadow = `0 0 ${rr}px rgba(120,146,255,${ra})`;
+        }
+
+        // Слоган: слова поднимаются из-под масок, мягко светясь на подъёме.
         for (let i = 0; i < els.words.length; i++) {
-          const el = els.words[i];
-          const p = clamp01((tMs - (WORDS_T0 + i * WORDS_STAGGER)) / WORDS_DUR);
-          const op = easeOutCubic(clamp01(p / 0.45));
-          const y = (1 - easeOutQuart(p)) * 0.6;
-          el.style.opacity = String(op);
-          el.style.transform = `translate3d(0, ${y.toFixed(4)}em, 0)`;
+          const wrap = els.words[i];
+          const inner = els.wordInners[i];
+          const p = clamp01(
+            (tMs - (WORDS.t0 + i * WORDS.stagger)) / WORDS.dur,
+          );
+          const rise = easeOutQuint(p);
+          wrap.style.opacity = String(easeOutCubic(clamp01(p / 0.18)));
+          inner.style.transform = `translate3d(0, ${((1 - rise) * 114).toFixed(3)}%, 0)`;
+          const wflash = Math.pow(Math.sin(Math.PI * clamp01(p)), 2);
+          const wglow = clamp01(bloom * 0.5 + wflash * 0.32);
+          const wr = (g.wordFs * (0.26 + 0.7 * wglow)).toFixed(1);
+          const wa = (0.2 + 0.55 * wglow).toFixed(3);
+          inner.style.textShadow = `0 0 ${wr}px rgba(126,146,255,${wa})`;
         }
       }
       const pastDive = tMs >= T.DIVE;
@@ -232,6 +319,58 @@ export default function Intro({
     },
     [fireExit],
   );
+
+  // Геометрия надписей для луча и блика: ширины букв SAWAP, их центры и
+  // моменты зажигания (когда голова луча доходит до центра буквы). Считается
+  // по раскладке (offsetLeft/offsetWidth не зависят от transform-анимаций)
+  // после загрузки шрифта и при изменении размера кадра.
+  const measure = useCallback(() => {
+    const els = elsRef.current;
+    const frame = els?.frame;
+    if (!frame || !els.brandWrap || els.brand.length !== 5) return;
+    const fwPx = frame.clientWidth;
+    if (!fwPx) return;
+    const fs = parseFloat(getComputedStyle(els.brandWrap).fontSize) || 0;
+    if (!fs) return;
+    const widths = els.brand.map((el) => el.offsetWidth || fs * 0.6);
+    const gap = 0.085 * fs; // финальный gap .si-brand
+    const total =
+      widths.reduce((sum, w) => sum + w, 0) + gap * (widths.length - 1);
+    const leftEdge = (fwPx - total) / 2;
+    const centers = [];
+    let x = leftEdge;
+    for (let i = 0; i < widths.length; i++) {
+      centers.push(x + widths[i] / 2);
+      x += widths[i] + gap;
+    }
+    const rightEdge = leftEdge + total;
+    const beamW = fwPx * 0.34;
+    const headStart = leftEdge;
+    const headEnd = rightEdge + fwPx * 0.05;
+    const span = Math.max(1, headEnd - headStart);
+    const ignitions = centers.map((c) => {
+      const u = clamp01((c - headStart) / span);
+      return SWEEP.t0 + SWEEP.dur * invEaseInOutSine(u) + 20;
+    });
+    const wordFs =
+      parseFloat(getComputedStyle(els.words[0] || els.brandWrap).fontSize) ||
+      fs * 0.45;
+    geomRef.current = {
+      fs,
+      fwPx,
+      widths,
+      centers,
+      centersNorm: centers.map((c) => (c - leftEdge) / Math.max(1, total)),
+      leftEdge,
+      rightEdge,
+      mid: (leftEdge + rightEdge) / 2,
+      beamW,
+      headStart,
+      headEnd,
+      ignitions,
+      wordFs,
+    };
+  }, []);
 
   // Видео: позиция воспроизведения (оно само останавливается на паузе/
   // буферизации/скрытии) + хвост растворения после конца ролика.
@@ -314,10 +453,14 @@ export default function Intro({
       layer: layerRef.current,
       frame,
       hint: hintRef.current,
+      brandWrap: frame ? frame.querySelector(".si-brand") : null,
       brand: frame ? Array.from(frame.querySelectorAll(".si-brand-l")) : [],
-      words: frame
-        ? Array.from(frame.querySelectorAll(".si-tagline > span"))
+      words: frame ? Array.from(frame.querySelectorAll(".si-word")) : [],
+      wordInners: frame
+        ? Array.from(frame.querySelectorAll(".si-word-i"))
         : [],
+      beam: frame ? frame.querySelector(".si-beam") : null,
+      rule: frame ? frame.querySelector(".si-rule") : null,
       // В стоп-кадре (?introAt=) рисуем ровно запрошенный момент таймлайна
       // даже при системном «уменьшить движение» — иначе кадр не проверить.
       reduced: frozen == null && reducedRef.current,
@@ -325,18 +468,26 @@ export default function Intro({
     if (frozen != null) applyFrame(frozen);
   }, [applyFrame, frozen]);
 
-  // Шрифт заставки греем сразу при монтировании (локальный Unbounded):
-  // вход надписей считается в его финальной геометрии.
+  // Шрифт заставки (локальный Inter Tight: 800 для SAWAP, 300 для слогана)
+  // греем при монтировании; после загрузки пересчитываем геометрию для луча
+  // и, если это стоп-кадр, перерисовываем его уже в финальном шрифте.
   useEffect(() => {
     if (typeof document !== "undefined" && document.fonts?.load) {
-      document.fonts
-        .load('800 40px "Unbounded"', "SAWAP ТВОЙ БЕСПЛАТНЫЙ АГЕНТ")
+      Promise.all([
+        document.fonts.load('800 40px "Inter Tight"', "SAWAP"),
+        document.fonts.load('300 40px "Inter Tight"', "ТВОЙ БЕСПЛАТНЫЙ АГЕНТ"),
+      ])
+        .then(() => {
+          measure();
+          const els = elsRef.current;
+          if (els && frozen != null) applyFrame(frozen);
+        })
         .catch(() => {});
     }
-  }, []);
+  }, [applyFrame, frozen, measure]);
 
   // Системная настройка «уменьшить движение»: надписи сразу в финальном
-  // состоянии (CSS-правило в intro.css), без каскада и перелётов.
+  // состоянии (CSS-правило в intro.css), без каскада, луча и перелётов.
   useEffect(() => {
     if (typeof window.matchMedia !== "function") return void 0;
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -350,9 +501,18 @@ export default function Intro({
         return;
       }
       if (els.reduced) {
-        for (const el of [...els.brand, ...els.words]) {
+        for (const el of [
+          ...els.brand,
+          ...els.words,
+          ...els.wordInners,
+          els.beam,
+          els.rule,
+        ]) {
+          if (!el) continue;
           el.style.opacity = "";
           el.style.transform = "";
+          el.style.textShadow = "";
+          el.style.boxShadow = "";
         }
       }
     };
@@ -390,6 +550,26 @@ export default function Intro({
       window.removeEventListener("orientationchange", update);
     };
   }, [branding]);
+
+  // После раскладки (и при смене размера кадра) заново меряем геометрию
+  // надписей: от неё зависят маршрут луча, моменты зажигания букв и блик.
+  useLayoutEffect(() => {
+    if (!branding) return void 0;
+    const frame = frameRef.current;
+    if (!frame) return void 0;
+    const remeasure = () => {
+      measure();
+      const els = elsRef.current;
+      if (els && frozen != null) applyFrame(frozen);
+    };
+    remeasure();
+    const ro =
+      typeof ResizeObserver === "function"
+        ? new ResizeObserver(remeasure)
+        : null;
+    ro?.observe(frame);
+    return () => ro?.disconnect();
+  }, [branding, applyFrame, frozen, measure]);
 
   useEffect(
     () => () => {
@@ -602,13 +782,17 @@ export default function Intro({
           if (typeof document !== "undefined" && document.fonts?.load) {
             try {
               await Promise.race([
-                document.fonts.load(
-                  '800 40px "Unbounded"',
-                  "SAWAP ТВОЙ БЕСПЛАТНЫЙ АГЕНТ",
-                ),
+                Promise.all([
+                  document.fonts.load('800 40px "Inter Tight"', "SAWAP"),
+                  document.fonts.load(
+                    '300 40px "Inter Tight"',
+                    "ТВОЙ БЕСПЛАТНЫЙ АГЕНТ",
+                  ),
+                ]),
                 new Promise((res2) => setTimeout(res2, 600)),
               ]);
             } catch (_) {}
+            measure();
             if (signal.aborted || disposed || goneRef.current || fellBack)
               return;
           }
@@ -647,7 +831,7 @@ export default function Intro({
       v.removeEventListener("playing", onPlaying);
       v.removeEventListener("ended", onEnded);
     };
-  }, [frozen, startRaf, applyFrame]);
+  }, [frozen, startRaf, applyFrame, measure]);
 
   // Резервный путь: анимированная WebP в <img>. Ждём загрузку и декод первого
   // кадра, затем запускаем общий таймлайн. При сбое — до двух повторов, чтобы
@@ -790,10 +974,14 @@ export default function Intro({
               </span>
             ))}
           </div>
-          <div className="si-tagline">
-            <span>ТВОЙ</span>
-            <span>БЕСПЛАТНЫЙ</span>
-            <span>АГЕНТ</span>
+          <span className="si-beam" aria-hidden="true" />
+          <span className="si-rule" aria-hidden="true" />
+          <div className="si-tagline" aria-label="ТВОЙ БЕСПЛАТНЫЙ АГЕНТ">
+            {["ТВОЙ", "БЕСПЛАТНЫЙ", "АГЕНТ"].map((word, i) => (
+              <span key={i} className="si-word" aria-hidden="true">
+                <span className="si-word-i">{word}</span>
+              </span>
+            ))}
           </div>
         </div>
       ) : null}
