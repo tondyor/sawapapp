@@ -795,15 +795,22 @@ button {
   border-color: var(--accent);
 }
 .composer-stack {
-  position: relative;
+  /* Только поле ввода и его компоненты: без тёмной подложки — композер
+     лежит поверх ленты чата, контент виден вокруг него. */
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 2;
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 10px 0 calc(env(safe-area-inset-bottom, 0px) + 10px);
-  background: rgba(0, 0, 0, 0.55); /* фон видно сквозь панель композера */
-  border-top: 1px solid var(--border);
-  backdrop-filter: blur(16px);
+  background: transparent;
+  pointer-events: none;
+}
+.composer-stack > * {
+  pointer-events: auto;
 }
 .levels {
   display: flex;
