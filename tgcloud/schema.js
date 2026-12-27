@@ -194,3 +194,27 @@ export const settings = table("settings", {
     sql`(unixepoch())`,
   ),
 });
+
+// skills — скиллы агента, которые используются в Mini App.
+export const skills = table(
+  "skills",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    slug: text("slug").notNull().unique(),
+    name: text("name").notNull(),
+    description: text("description").notNull(),
+    content: text("content").notNull(),
+    enabled: boolean("enabled").default(true),
+    version: integer("version").default(1),
+    createdAt: integer("created_at", { mode: "timestamp" }).default(
+      sql`(unixepoch())`,
+    ),
+    updatedAt: integer("updated_at", { mode: "timestamp" }).default(
+      sql`(unixepoch())`,
+    ),
+  },
+  (t) => ({
+    slugIdx: index("idx_skills_slug").on(t.slug),
+    enabledIdx: index("idx_skills_enabled").on(t.enabled),
+  }),
+);
