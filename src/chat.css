@@ -75,7 +75,7 @@ input:focus-visible {
   min-height: 100%;
   /* Композер — прозрачный оверлей поверх ленты (styles.css .composer-stack):
      отступ, чтобы последний ответ докручивался выше поля ввода. */
-  padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px));
 }
 
 /* ---------- Ядро ---------- */

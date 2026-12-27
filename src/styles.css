@@ -805,7 +805,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 0 calc(env(safe-area-inset-bottom, 0px) + 10px);
+  padding: 10px 0 calc(env(safe-area-inset-bottom, 0px) + 20px);
   background: transparent;
   pointer-events: none;
 }
@@ -927,6 +927,7 @@ button {
   margin-left: 12px;
   /* Без вертикальных отступов: кружок отправки занимает всю высоту пилюли */
   padding: 0 8px 0 6px;
+  min-height: 36px; /* +10% к исходным 33px */
 }
 .composer.open {
   flex-wrap: wrap;
