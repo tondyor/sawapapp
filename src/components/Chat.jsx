@@ -1250,6 +1250,8 @@ export default function Chat({
   const [text, setText] = useState("");
   const [pending, setPending] = useState([]);
   const [menuOpen, setMenuOpen] = useState(false);
+  // Меню «+» остаётся в DOM ещё 0.1с после закрытия — доигрывает выезд вправо.
+  const [menuMounted, setMenuMounted] = useState(false);
   // Плагины: заметка о результате (транзиентная) и флаг запроса сжатия.
   const [pluginNote, setPluginNote] = useState("");
   const [compactBusy, setCompactBusy] = useState(false);
@@ -1297,6 +1299,16 @@ export default function Chat({
     openLink(a.getAttribute("href"));
   };
 
+  // Держим меню смонтированным на время анимации закрытия (0.1с).
+  useEffect(() => {
+    if (menuOpen) {
+      setMenuMounted(true);
+      return;
+    }
+    if (!menuMounted) return;
+    const t = setTimeout(() => setMenuMounted(false), 100);
+    return () => clearTimeout(t);
+  }, [menuOpen, menuMounted]);
   // Клик/тап вне меню плюсика закрывает его. Слушатель на document, потому
   // что fixed-подложка внутри композера не работает: backdrop-filter
   // композера делает его содержащим блоком для position:fixed.
@@ -1618,8 +1630,8 @@ export default function Chat({
             >
               <IconPlusGlyph size={20} />
             </button>
-            {menuOpen && (
-              <div className="attach-menu">
+            {menuMounted && (
+              <div className={"attach-menu" + (menuOpen ? "" : " closing")}>
                 <button
                   onClick={() => {
                     setMenuOpen(false);

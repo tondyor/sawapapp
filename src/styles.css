@@ -459,75 +459,72 @@ button {
   opacity: 0.45;
 }
 .attach-menu {
-  /* Во всю ширину поля ввода, вплотную к его верхней грани (без зазора). */
+  /* Список строк над полем ввода, вплотную к его верхней грани. Каждая
+     строка — отдельная пилюля во всю ширину поля, как сам композер:
+     тот же фон, высота и личное скругление слева. */
   position: absolute;
   bottom: 100%;
   left: 0;
   right: 0;
-  background: #141a2c;
-  border: 1px solid var(--border);
-  border-radius: 14px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  gap: 4px;
+  box-shadow: none;
   z-index: 30;
+  pointer-events: none;
 }
-/* Строки меню выезжают снизу по одной: каждая 0.3с, нижняя (последняя в
-   DOM) — сразу после нажатия, верхняя — с задержкой 0.07с. */
+/* Строки выкатываются из-за правого края экрана влево за 0.1с; при
+   закрытии уезжают обратно вправо (класс closing держит меню в DOM). */
 .attach-menu > * {
-  animation: attach-row-in 0.3s var(--ease-out) both;
+  pointer-events: auto;
+  animation: attach-row-in 0.1s var(--ease-out) both;
 }
-.attach-menu > :nth-last-child(1) {
-  animation-delay: 0s;
-}
-.attach-menu > :nth-last-child(2) {
-  animation-delay: 0.014s;
-}
-.attach-menu > :nth-last-child(3) {
-  animation-delay: 0.028s;
-}
-.attach-menu > :nth-last-child(4) {
-  animation-delay: 0.042s;
-}
-.attach-menu > :nth-last-child(5) {
-  animation-delay: 0.056s;
-}
-.attach-menu > :nth-last-child(6) {
-  animation-delay: 0.07s;
+.attach-menu.closing > * {
+  pointer-events: none;
+  animation: attach-row-out 0.1s var(--ease-out) both;
 }
 @keyframes attach-row-in {
   from {
-    opacity: 0;
-    transform: translateY(8px);
+    transform: translateX(100%);
   }
   to {
-    opacity: 1;
-    transform: translateY(0);
+    transform: translateX(0);
   }
 }
-.attach-menu button {
-  background: none;
+@keyframes attach-row-out {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+.attach-menu > button,
+.attach-menu .mcp-item-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  background: #1a2030;
   border: none;
-  text-align: left;
+  border-radius: 25px 0 0 25px;
   color: var(--text);
   font-size: 14px;
-  padding: 4px 5px;
-  border-radius: 0;
+  text-align: left;
+  padding: 0 16px 0 20px;
   cursor: pointer;
 }
-.attach-menu button:hover {
-  background: var(--panel-strong);
-}
-/* Кнопки без своих скруглений не должны вылезать за скруглённые углы меню. */
-.attach-menu > button:first-child {
-  border-radius: 14px 14px 0 0;
-}
-.mcp-item:last-child .mcp-item-btn {
-  border-radius: 0 0 14px 14px;
-}
-.attach-menu {
-  z-index: 30;
+.attach-menu > button:hover,
+.attach-menu .mcp-item-btn:hover,
+.attach-menu .mcp-item.open .mcp-item-btn,
+.attach-menu .mcp-item-btn:active {
+  background: #232b40;
 }
 /* Оверлей камеры рендерится порталом в body — fixed от экрана, а не от
    композера (backdrop-filter композера иного сделал бы содержащим блоком). */
@@ -1403,7 +1400,7 @@ button {
 }
 .mcp-item.open .mcp-item-btn,
 .attach-menu .mcp-item-btn:active {
-  background: var(--panel-strong);
+  background: #232b40;
 }
 .mcp-item-hint {
   color: var(--muted);
