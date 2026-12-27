@@ -1554,77 +1554,56 @@ button {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
 }
 .drawer-empty {
   color: var(--muted);
   text-align: center;
   padding: 24px 0;
 }
+/* Строка списка чатов: плоский заголовок без пилюли (открывает чат) и рядом
+   кнопка удаления без фона — только иконка ведра. Строки разделены тонкой
+   белой линией 1px. */
+.conv-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.conv-row + .conv-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.3);
+}
 .conv-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  text-align: left;
-  padding: 10px 12px;
-  border-radius: 16px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  color: inherit;
-  transition:
-    border-color 0.15s,
-    background 0.15s;
-}
-.conv-item.active {
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
-}
-.conv-avatar {
-  flex: 0 0 auto;
-}
-.conv-body {
+  gap: 8px;
   flex: 1;
   min-width: 0;
-}
-.conv-top {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
+  text-align: left;
+  padding: 12px 2px;
+  color: inherit;
 }
 .conv-title {
-  font-weight: 700;
-  font-size: 14px;
+  font-size: 11px;
+  font-weight: 400;
+  color: #fff;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   flex: 1;
+  min-width: 0;
 }
 .conv-time {
   font-size: 11px;
   color: var(--muted);
   flex: 0 0 auto;
 }
-.conv-preview {
-  color: var(--muted);
-  font-size: 12.5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-top: 2px;
-}
-.conv-actions {
-  display: flex;
-  gap: 6px;
-  flex: 0 0 auto;
-}
 .conv-act {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
-  background: var(--panel);
-  border: 1px solid var(--border);
+  flex: 0 0 auto;
+  width: 42px;
+  background: none;
+  border: none;
   color: var(--muted);
 }
 .conv-act.danger {
