@@ -17,6 +17,7 @@ import {
   refreshModelOptions,
   loadSelection,
   saveSelection,
+  clearSelection,
   clampEffort,
   fmtTokens,
   contextWindowOf,
@@ -212,6 +213,18 @@ export default function App() {
       .then((r) => setMe(r?.user ?? null))
       .catch(() => {});
   }, []);
+
+  // Список моделей обновился: сбрасываем сохранённый выбор, модели которого
+  // больше нет в списке (ранее выбранные MiniMax M3.1 Flash / Inkling 2 Small /
+  // Kimi K3.1 Pro удалены из каталога). Иначе шторка показывает дефолт, а в
+  // ходах уезжает устаревший id — сервер подменит его глобальными настройками,
+  // но сохранённый выбор остаётся мусорным.
+  useEffect(() => {
+    if (!modelSel) return;
+    if (modelOptions.some((m) => m.id === modelSel.model)) return;
+    clearSelection();
+    setModelSel(null);
+  }, [modelOptions, modelSel]);
 
   const refreshConversations = useCallback(async () => {
     try {

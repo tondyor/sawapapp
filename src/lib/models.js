@@ -15,31 +15,10 @@ export const FALLBACK_OPTIONS = [
     defaultEffort: "high",
   },
   {
-    id: "minimaxai/minimax-m3.1-flash",
-    title: "MiniMax-M3.1-Flash",
-    short: "MiniMax",
-    efforts: ["low", "medium", "high", "xhigh", "max"],
-    defaultEffort: "high",
-  },
-  {
-    id: "thinkingmachines/inkling-2-small",
-    title: "Inkling 2 Small",
-    short: "Inkling",
-    efforts: ["low", "medium", "high", "xhigh", "max"],
-    defaultEffort: "high",
-  },
-  {
     id: "thinkingmachines/inkling-2-mini",
     title: "Inkling 2 Mini",
     short: "Inkling Mini",
     efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
-    defaultEffort: "high",
-  },
-  {
-    id: "moonshotai/kimi-k3.1-pro",
-    title: "Kimi K3.1 Pro",
-    short: "Kimi K3.1",
-    efforts: ["low", "medium", "high", "xhigh", "max"],
     defaultEffort: "high",
   },
   {
@@ -84,6 +63,13 @@ export function loadSelection() {
 export function saveSelection(model, effort) {
   try {
     localStorage.setItem(SELECT_KEY, JSON.stringify({ model, effort }));
+  } catch (_) {}
+}
+
+// Сброс сохранённого выбора — модель удалена из списка (см. App.jsx).
+export function clearSelection() {
+  try {
+    localStorage.removeItem(SELECT_KEY);
   } catch (_) {}
 }
 

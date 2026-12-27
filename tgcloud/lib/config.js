@@ -36,7 +36,7 @@ export const THINKING_EFFORT = "high";
 // Модели, доступные в Mini App (значок «S» слева от «+» в композере).
 // Источник значений reasoning_effort — API reference на build.nvidia.com:
 // у GLM только low/high/max (medium и xhigh эндпоинт не принимает),
-// у MiniMax и Inkling — low/medium/high/xhigh/max,
+// у Inkling — none/minimal/low/medium/high/xhigh/max (полный enum),
 // у Nemotron 3.5 Super VL — none/low/high (схема ChatRequest).
 // Пользовательский выбор хода валидируется по этому списку (resolveSelection
 // в nvidia.js); произвольные id моделей к телефону не уходят.
@@ -50,36 +50,12 @@ export const MODEL_OPTIONS = [
     contextWindow: 1e6,
   },
   {
-    id: "minimaxai/minimax-m3.1-flash",
-    title: "MiniMax-M3.1-Flash",
-    short: "MiniMax",
-    efforts: ["low", "medium", "high", "xhigh", "max"],
-    defaultEffort: "high",
-    contextWindow: 1e6,
-  },
-  {
-    id: "thinkingmachines/inkling-2-small",
-    title: "Inkling 2 Small",
-    short: "Inkling",
-    efforts: ["low", "medium", "high", "xhigh", "max"],
-    defaultEffort: "high",
-    contextWindow: 1e6,
-  },
-  {
     // build.nvidia.com/thinkingmachines/inkling-2-mini: полный enum
     // reasoning_effort из API reference (none…max), дефолт схемы high.
     id: "thinkingmachines/inkling-2-mini",
     title: "Inkling 2 Mini",
     short: "Inkling Mini",
     efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
-    defaultEffort: "high",
-    contextWindow: 1e6,
-  },
-  {
-    id: "moonshotai/kimi-k3.1-pro",
-    title: "Kimi K3.1 Pro",
-    short: "Kimi K3.1",
-    efforts: ["low", "medium", "high", "xhigh", "max"],
     defaultEffort: "high",
     contextWindow: 1e6,
   },
