@@ -65,7 +65,7 @@
 }
 .si-frame {
   --fw: var(--si-fw, min(100vw, calc(100vh * 1440 / 2552)));
-  --brand-top: 8.2%;
+  --brand-top: 7.38%; /* поднят на 10% выше от исходных 8.2% */
   --brand-size: calc(var(--fw) * 0.18);
   position: absolute;
   left: 50%;
@@ -87,11 +87,11 @@
   text-transform: uppercase;
   text-align: center;
 }
-/* SAWAP — над глазами совы (зона 8–17% кадра: чистая чернота во всех кадрах,
+/* SAWAP — над глазами совы (зона 7.4–17% кадра: чистая чернота во всех кадрах,
    свечение/глаза начинаются не выше 23.9% высоты кадра). Жирное начертание
-   800; буквы — отдельные span: по слову слева направо проходит луч и зажигает
-   их по очереди (тайминги и траектории — в Intro.jsx). Финальный трекинг
-   собран через flex-gap. */
+   800; буквы — отдельные span: по слову слева направо проносится синий
+   луч-комета и зажигает их по очереди (тайминги и траектории — в Intro.jsx).
+   Финальный трекинг собран через flex-gap. */
 .si-brand {
   position: absolute;
   top: var(--brand-top);
@@ -114,26 +114,80 @@
     0 0 2px rgba(255, 255, 255, 0.28);
   will-change: transform, opacity;
 }
-/* Световой луч, который проносится по SAWAP и «пишет» название: яркая голова
-   справа, тающий шлейф слева. Позицию и прозрачность ведёт Intro.jsx. */
+/* Световой луч-комета, который проносится по SAWAP и «пишет» название:
+   синяя комета — тонкое яркое ядро, мягкий тающий хвост-аура слева и
+   пульсирующее голубое свечение у головы. Позицию и прозрачность ведёт
+   Intro.jsx; голова сидит на 92% полосы (BEAM_HEAD в Intro.jsx). */
 .si-beam {
   position: absolute;
   top: calc(var(--brand-top) + var(--brand-size) * 0.5);
   left: 0;
   width: calc(var(--fw) * 0.34);
-  height: max(1.5px, calc(var(--fw) * 0.004));
+  height: max(2px, calc(var(--fw) * 0.0032));
   border-radius: 999px;
+  /* Ядро кометы — яркая сине-белая линия, без blur, даёт лучу «стержень». */
   background: linear-gradient(
     90deg,
-    rgba(92, 122, 255, 0) 0%,
-    rgba(110, 140, 255, 0.28) 45%,
-    rgba(176, 196, 255, 0.82) 82%,
-    rgba(255, 255, 255, 0.96) 100%
+    rgba(120, 160, 255, 0) 0%,
+    rgba(128, 168, 255, 0.4) 38%,
+    rgba(158, 194, 255, 0.82) 72%,
+    rgba(210, 231, 255, 1) 92%,
+    rgba(226, 240, 255, 0.85) 100%
   );
-  filter: blur(calc(var(--fw) * 0.007));
   opacity: 0;
   pointer-events: none;
   will-change: transform, opacity;
+}
+/* Аура-хвост: широкая синяя полоса позади ядра, растворяется влево. */
+.si-beam::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--fw) * -0.0042);
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgba(47, 84, 235, 0) 0%,
+    rgba(56, 98, 244, 0.24) 38%,
+    rgba(84, 130, 255, 0.58) 72%,
+    rgba(116, 160, 255, 0.92) 100%
+  );
+  filter: blur(max(2px, calc(var(--fw) * 0.004)));
+  box-shadow:
+    0 0 max(8px, calc(var(--fw) * 0.02)) rgba(64, 110, 255, 0.45),
+    0 0 max(20px, calc(var(--fw) * 0.05)) rgba(64, 110, 255, 0.2);
+}
+/* Голова кометы: голубое ядро со свечением, дышит лёгким пульсом. */
+.si-beam::after {
+  content: "";
+  position: absolute;
+  right: 8%; /* 1 - BEAM_HEAD: центр свечения на 92% полосы луча */
+  top: 50%;
+  width: max(7px, calc(var(--fw) * 0.016));
+  height: max(7px, calc(var(--fw) * 0.016));
+  transform: translate(50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(226, 240, 255, 0.95) 0%,
+    rgba(150, 190, 255, 0.6) 34%,
+    rgba(80, 124, 255, 0.26) 60%,
+    rgba(80, 124, 255, 0) 78%
+  );
+}
+@media (prefers-reduced-motion: no-preference) {
+  .intro-si:not(.intro-si--frozen) .si-beam::after {
+    animation: si-beam-pulse 0.9s ease-in-out infinite alternate;
+  }
+}
+@keyframes si-beam-pulse {
+  from {
+    transform: translate(50%, -50%) scale(0.86);
+    opacity: 0.8;
+  }
+  to {
+    transform: translate(50%, -50%) scale(1.14);
+    opacity: 1;
+  }
 }
 /* Тонкая светящаяся линейка под названием: раскрывается из центра после
    прохода луча и отделяет SAWAP от совы. */
@@ -158,9 +212,10 @@
   will-change: transform, opacity;
 }
 /* ТВОЙ / БЕСПЛАТНЫЙ / АГЕНТ — под глазами (65.5–85.1% кадра: чистая чернота,
-   свечение/глаза заканчиваются не ниже 48.6% высоты кадра). Тонкое начертание
-   300 с широким трекингом; каждое слово поднимается из-под своей маски:
-   внешний span с overflow: hidden, внутренний сдвигается по Y (Intro.jsx). */
+   свечение/глаза заканчиваются не ниже 48.6% высоты кадра). Тот же Inter
+   Tight, что у SAWAP, но легче: среднее начертание 500 с широким трекингом;
+   каждое слово поднимается из-под своей маски: внешний span с overflow:
+   hidden, внутренний сдвигается по Y (Intro.jsx). */
 .si-tagline {
   position: absolute;
   top: 65.5%;
@@ -170,7 +225,7 @@
   flex-direction: column;
   align-items: center;
   font-size: calc(var(--fw) * 0.088);
-  font-weight: 300;
+  font-weight: 500;
   line-height: 1.24;
   letter-spacing: 0.16em;
   color: #dfe6fb;

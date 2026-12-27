@@ -50,7 +50,7 @@ const FALLBACK_TIMEOUT = 5000;
 const FALLBACK_RETRIES = 2;
 
 // Вход надписей идёт от того же таймлайна, что и сова (0 → 3.0 с).
-// Сценарий: по SAWAP слева направо проносится световой луч и по очереди
+// Сценарий: по SAWAP слева направо проносится синий луч-комета и по очереди
 // зажигает буквы (подъём + масштаб + вспышка свечения; трекинг в этот момент
 // стягивается из разряженного в финальный), под названием раскрывается тонкая
 // светящаяся линейка, из-под масок поднимаются слова слогана. На вспышке глаз
@@ -468,14 +468,14 @@ export default function Intro({
     if (frozen != null) applyFrame(frozen);
   }, [applyFrame, frozen]);
 
-  // Шрифт заставки (локальный Inter Tight: 800 для SAWAP, 300 для слогана)
+  // Шрифт заставки (локальный Inter Tight: 800 для SAWAP, 500 для слогана)
   // греем при монтировании; после загрузки пересчитываем геометрию для луча
   // и, если это стоп-кадр, перерисовываем его уже в финальном шрифте.
   useEffect(() => {
     if (typeof document !== "undefined" && document.fonts?.load) {
       Promise.all([
         document.fonts.load('800 40px "Inter Tight"', "SAWAP"),
-        document.fonts.load('300 40px "Inter Tight"', "ТВОЙ БЕСПЛАТНЫЙ АГЕНТ"),
+        document.fonts.load('500 40px "Inter Tight"', "ТВОЙ БЕСПЛАТНЫЙ АГЕНТ"),
       ])
         .then(() => {
           measure();
@@ -785,7 +785,7 @@ export default function Intro({
                 Promise.all([
                   document.fonts.load('800 40px "Inter Tight"', "SAWAP"),
                   document.fonts.load(
-                    '300 40px "Inter Tight"',
+                    '500 40px "Inter Tight"',
                     "ТВОЙ БЕСПЛАТНЫЙ АГЕНТ",
                   ),
                 ]),

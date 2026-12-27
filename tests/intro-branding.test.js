@@ -1,7 +1,8 @@
 // Заставка: крупное SAWAP (над глазами совы) и ТВОЙ / БЕСПЛАТНЫЙ / АГЕНТ
 // (под глазами, каждое слово отдельной строкой по центру). Проверяем разметку
 // компонента и ключевые правила стилей: жирное название 800-м начертанием,
-// тонкий слоган 300-м, слова в масках для подъёма, луч и линейка для входа;
+// слоган 500-м (тот же Inter Tight, легче названия), слова в масках для
+// подъёма, луч и линейка для входа;
 // шрифты заставки собраны локально (Inter Tight для заголовков, Manrope для
 // интерфейса) и не зависят от внешних Google Fonts.
 import test from "node:test";
@@ -81,11 +82,11 @@ test("заставка показывает SAWAP над глазами и тр�
   }
 });
 
-test("стили надписей: Inter Tight, жирное SAWAP 800 и тонкий слоган 300", () => {
+test("стили надписей: Inter Tight, SAWAP 800 и слоган 500 тем же шрифтом", () => {
   const frame = block(".si-frame");
   assert.match(frame, /font-family:[^;]*Inter Tight/);
   assert.match(frame, /font-family:[^;]*sans-serif/);
-  assert.match(frame, /--brand-top:\s*8\.2%/);
+  assert.match(frame, /--brand-top:\s*7\.38%/);
   assert.match(frame, /--brand-size:\s*calc\(var\(--fw\) \* 0\.18\)/);
   assert.match(frame, /text-transform:\s*uppercase/);
   assert.match(frame, /text-align:\s*center/);
@@ -119,7 +120,7 @@ test("стили надписей: Inter Tight, жирное SAWAP 800 и тон
   assert.match(tagline, /flex-direction:\s*column/);
   assert.match(tagline, /align-items:\s*center/);
   assert.match(tagline, /font-size:\s*calc\(var\(--fw\) \* 0\.088\)/);
-  assert.match(tagline, /font-weight:\s*300/);
+  assert.match(tagline, /font-weight:\s*500/);
   assert.match(tagline, /letter-spacing:\s*0\.16em/);
 
   // Слова скрыты под маской (overflow: hidden), внутренний span поднимается.
