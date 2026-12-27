@@ -1358,7 +1358,6 @@ export default function Chat({
   useEffect(() => {
     if (sending) {
       pinnedRef.current = true;
-      setShowJump(false);
     }
   }, [sending]);
 
@@ -1426,7 +1425,6 @@ export default function Chat({
     setMenuOpen(false);
     requestAnimationFrame(autosize);
     pinnedRef.current = true;
-    setShowJump(false);
     onSend(t, atts.length ? atts : null);
   };
   const addFiles = async (fileList) => {
