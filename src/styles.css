@@ -477,15 +477,65 @@ button {
   z-index: 30;
   pointer-events: none;
 }
-/* Строки выкатываются из-за правого края экрана влево за 0.4с; при
-   закрытии уезжают обратно вправо (класс closing держит меню в DOM). */
+/* Строки выкатываются из-за правого края экрана влево по очереди снизу
+   вверх: каждая едет 0.3с, нижняя стартует сразу (финиш на 0.3с),
+   верхняя — с задержкой 0.2с (финиш на 0.5с). При закрытии уезжают
+   обратно вправо в обратном порядке; вся анимация тоже 0.5с. */
 .attach-menu > * {
   pointer-events: auto;
-  animation: attach-row-in 0.4s var(--ease-out) both;
+  animation: attach-row-in 0.3s var(--ease-out) both;
+}
+.attach-menu > :nth-last-child(1) {
+  animation-delay: 0s;
+}
+.attach-menu > :nth-last-child(2) {
+  animation-delay: 0.0286s;
+}
+.attach-menu > :nth-last-child(3) {
+  animation-delay: 0.0571s;
+}
+.attach-menu > :nth-last-child(4) {
+  animation-delay: 0.0857s;
+}
+.attach-menu > :nth-last-child(5) {
+  animation-delay: 0.1143s;
+}
+.attach-menu > :nth-last-child(6) {
+  animation-delay: 0.1429s;
+}
+.attach-menu > :nth-last-child(7) {
+  animation-delay: 0.1714s;
+}
+.attach-menu > :nth-last-child(8) {
+  animation-delay: 0.2s;
 }
 .attach-menu.closing > * {
   pointer-events: none;
-  animation: attach-row-out 0.4s var(--ease-out) both;
+  animation: attach-row-out 0.3s var(--ease-out) both;
+}
+.attach-menu.closing > :nth-child(1) {
+  animation-delay: 0s;
+}
+.attach-menu.closing > :nth-child(2) {
+  animation-delay: 0.0286s;
+}
+.attach-menu.closing > :nth-child(3) {
+  animation-delay: 0.0571s;
+}
+.attach-menu.closing > :nth-child(4) {
+  animation-delay: 0.0857s;
+}
+.attach-menu.closing > :nth-child(5) {
+  animation-delay: 0.1143s;
+}
+.attach-menu.closing > :nth-child(6) {
+  animation-delay: 0.1429s;
+}
+.attach-menu.closing > :nth-child(7) {
+  animation-delay: 0.1714s;
+}
+.attach-menu.closing > :nth-child(8) {
+  animation-delay: 0.2s;
 }
 @keyframes attach-row-in {
   from {

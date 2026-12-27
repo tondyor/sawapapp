@@ -1223,7 +1223,7 @@ export default function Chat({
   const [text, setText] = useState("");
   const [pending, setPending] = useState([]);
   const [menuOpen, setMenuOpen] = useState(false);
-  // Меню «+» остаётся в DOM ещё 0.4с после закрытия — доигрывает выезд вправо.
+  // Меню «+» остаётся в DOM ещё 0.5с после закрытия — доигрывает выезд вправо.
   const [menuMounted, setMenuMounted] = useState(false);
   // Плагины: заметка о результате (транзиентная) и флаг запроса сжатия.
   const [pluginNote, setPluginNote] = useState("");
@@ -1272,14 +1272,14 @@ export default function Chat({
     openLink(a.getAttribute("href"));
   };
 
-  // Держим меню смонтированным на время анимации закрытия (0.4с).
+  // Держим меню смонтированным на время анимации закрытия (0.5с).
   useEffect(() => {
     if (menuOpen) {
       setMenuMounted(true);
       return;
     }
     if (!menuMounted) return;
-    const t = setTimeout(() => setMenuMounted(false), 400);
+    const t = setTimeout(() => setMenuMounted(false), 500);
     return () => clearTimeout(t);
   }, [menuOpen, menuMounted]);
   // Клик/тап вне меню плюсика закрывает его. Слушатель на document, потому
