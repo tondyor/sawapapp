@@ -14,9 +14,8 @@ import {
   IconPlusGlyph,
   IconSawapS,
   IconChevron,
-  IconArrowDown,
 } from "./icons.jsx";
-import { markdownToHtml } from "../lib/format.js";
+import { markdownToHtml, splitLinks } from "../lib/format.js";
 import { haptic } from "../lib/tg.js";
 import {
   DOC_ACCEPT,
@@ -44,6 +43,49 @@ const TOOL_TITLE = {
   file_inspect: "Файл",
   ask_user: "Вопрос",
 };
+
+// Открыть ссылку вне Mini App: в Telegram — штатный openLink (внешний
+// браузер), вне Telegram — обычное window.open.
+export function openLink(url) {
+  try {
+    const tgw = window.Telegram?.WebApp;
+    if (tgw?.openLink) {
+      tgw.openLink(url);
+      return;
+    }
+  } catch (_) {}
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+// Плоский текст с кликабельными URL — для сообщений пользователя и
+// размышлений (там нет markdown-рендера). Ссылки открываются через openLink.
+function LinkedText({ text }) {
+  const parts = useMemo(() => splitLinks(text), [text]);
+  return (
+    <>
+      {parts.map((p, i) =>
+        typeof p === "string" ? (
+          p
+        ) : (
+          <a
+            key={i}
+            className="chat-link"
+            href={p.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => {
+              e.preventDefault();
+              haptic();
+              openLink(p.url);
+            }}
+          >
+            {p.text}
+          </a>
+        ),
+      )}
+    </>
+  );
+}
 
 function timeHM(value) {
   if (!value) return "";
@@ -450,7 +492,9 @@ function ThinkingBlock({
                     : (TOOL_TITLE[s.tool] ?? s.tool)}
                 </span>
               )}
-              <span className="trail-text">{s.text}</span>
+              <span className="trail-text">
+                <LinkedText text={s.text} />
+              </span>
             </li>
           ))}
           {hasAsk && (
@@ -583,7 +627,9 @@ export function Message({
       <div className={"msg-user" + (fresh ? " enter" : "")}>
         <div className="msg-user-col">
           <Attachments items={atts} />
-          <div className="bubble user">{m.content}</div>
+          <div className="bubble user">
+            <LinkedText text={m.content} />
+          </div>
           <div className="msg-user-meta">
             {failed ? (
               <span className="msg-fail" title={m.meta?.failReason ?? ""}>
@@ -1235,21 +1281,20 @@ export default function Chat({
   // Лента не выдёргивает пользователя из истории: автопрокрутка работает,
   // только пока он у нижнего края. Иначе появляется чип «вниз».
   const pinnedRef = useRef(true);
-  const [showJump, setShowJump] = useState(false);
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const pinned = gap < 96;
-    pinnedRef.current = pinned;
-    setShowJump(!pinned);
+    pinnedRef.current = gap < 96;
   };
-  const jumpToBottom = () => {
+  // Ссылки в ответах агента приходят готовым HTML (markdown-рендер): клики
+  // ловим делегированием и открываем через openLink, как в LinkedText.
+  const onFeedClick = (e) => {
+    const a = e.target?.closest?.("a[href]");
+    if (!a) return;
+    e.preventDefault();
     haptic();
-    const el = scrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    pinnedRef.current = true;
-    setShowJump(false);
+    openLink(a.getAttribute("href"));
   };
 
   // Клик/тап вне меню плюсика закрывает его. Слушатель на document, потому
@@ -1448,6 +1493,7 @@ export default function Chat({
         className="chat-scroll"
         ref={scrollRef}
         onScroll={onScroll}
+        onClick={onFeedClick}
         role="log"
         aria-label="Диалог"
       >
@@ -1495,14 +1541,6 @@ export default function Chat({
       </div>
 
       <div className="composer-stack" style={{ "--accent": ACCENT }}>
-        <button
-          className={"jump-chip" + (showJump ? " show" : "")}
-          onClick={jumpToBottom}
-          aria-label="К последнему сообщению"
-        >
-          <IconArrowDown size={14} />
-          {sending ? "Новый текст" : "Вниз"}
-        </button>
         {(attachError || pluginNote) && (
           <div className="attach-error">{attachError || pluginNote}</div>
         )}

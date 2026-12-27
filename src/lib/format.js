@@ -5,16 +5,62 @@ function escapeHtml(s) {
     .replace(/>/g, ">")
     .replace(/"/g, '"');
 }
+function linkHtml(url, label) {
+  return (
+    '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + "</a>"
+  );
+}
+
 function renderInline(text) {
   let out = escapeHtml(text);
+  // Ссылки собираются в стэш под плейсхолдер, чтобы последующие замены
+  // (автолинк, code, bold) не трогали URL внутри уже готового <a>.
+  const stash = [];
+  const keep = (html) => {
+    stash.push(html);
+    return "\u0001" + (stash.length - 1) + "\u0001";
+  };
+  out = out.replace(
+    /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+    (_, label, url) => keep(linkHtml(url, label)),
+  );
+  // Голые URL: последний символ не пунктуация (кроме закрывающей скобки URL
+  // вида …/path) — иначе в ссылку попадают точки и запятые из конца фразы.
+  out = out.replace(
+    /https?:\/\/[^\s<>"]+/g,
+    (m) => {
+      let url = m;
+      while (/[.,;:!?)\]]$/.test(url) && url.length > 8) url = url.slice(0, -1);
+      const tail = m.slice(url.length);
+      return keep(linkHtml(url, url)) + tail;
+    },
+  );
   out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
   out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   out = out.replace(/(^|\W)\*([^*\n]+)\*(?=\W|$)/g, "$1<em>$2</em>");
-  out = out.replace(
-    /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
-    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>',
-  );
-  return out;
+  return out.replace(/\u0001(\d+)\u0001/g, (_, i) => stash[Number(i)]);
+}
+
+// Плоский текст → части для рендера с кликабельными ссылками (React-сторона:
+// сообщения пользователя, размышления). Строка — обычный текст, объект — ссылка.
+export function splitLinks(text) {
+  const s = String(text ?? "");
+  const parts = [];
+  const re = /https?:\/\/[^\s<>"']+/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(s))) {
+    let url = m[0];
+    while (/[.,;:!?)\]]$/.test(url) && url.length > 8) url = url.slice(0, -1);
+    const start = m.index;
+    const end = start + url.length;
+    if (start > last) parts.push(s.slice(last, start));
+    parts.push({ url, text: url });
+    last = end;
+    re.lastIndex = end;
+  }
+  if (last < s.length) parts.push(s.slice(last));
+  return parts;
 }
 function deLatexExpr(s) {
   let out = s;
