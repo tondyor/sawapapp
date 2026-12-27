@@ -209,8 +209,7 @@ input:focus-visible {
 /* ---------- Пост ответа ---------- */
 .post {
   position: relative;
-  padding: 14px 16px 8px;
-  border-bottom: 1px solid var(--line);
+  padding: 14px 16px 0;
 }
 .post--enter {
   animation: post-in 260ms var(--ease-out) both;
