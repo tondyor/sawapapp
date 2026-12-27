@@ -33,30 +33,21 @@ export const TEMPERATURE = 0.7;
 // По умолчанию high; меняется настройкой THINKING_EFFORT без деплоя.
 export const THINKING_EFFORT = "high";
 
-// Модели, доступные в Mini App (значок «S» слева от «+» в композере).
+// Модели, доступные в Mini App (меню «+» → «Модели» в композере).
 // Источник значений reasoning_effort — API reference на build.nvidia.com:
 // у GLM только low/high/max (medium и xhigh эндпоинт не принимает),
 // у Inkling — none/minimal/low/medium/high/xhigh/max (полный enum),
 // у Nemotron 3.5 Super VL — none/low/high (схема ChatRequest).
+// В интерфейсе три уровня называются одинаково — mini / medium / max
+// (по порядку efforts модели); в API значения уходят как есть.
 // Пользовательский выбор хода валидируется по этому списку (resolveSelection
 // в nvidia.js); произвольные id моделей к телефону не уходят.
 export const MODEL_OPTIONS = [
   {
     id: "z-ai/glm-5.3-flash",
-    title: "GLM-5.3-Flash",
-    short: "GLM-5.3",
+    title: "Optima 1.0.1",
+    short: "Optima 1.0.1",
     efforts: ["low", "high", "max"],
-    defaultEffort: "high",
-    contextWindow: 1e6,
-  },
-  {
-    // build.nvidia.com/thinkingmachines/inkling-2-mini: у модели 7 уровней
-    // (none…max), в UI показываем три — minimal/high/max (решение владельца).
-    // Дефолт схемы API — high.
-    id: "thinkingmachines/inkling-2-mini",
-    title: "Inkling 2 Mini",
-    short: "Inkling Mini",
-    efforts: ["minimal", "high", "max"],
     defaultEffort: "high",
     contextWindow: 1e6,
   },
@@ -65,11 +56,22 @@ export const MODEL_OPTIONS = [
     // из схемы ChatRequest API reference. VL-модель: читает картинки
     // (image_url). Хостед-деплой — 262 144 токена контекста (у весов до 1M).
     id: "nvidia/nemotron-3.5-super-vl-120b-a12b",
-    title: "Nemotron 3.5 Super VL",
-    short: "Nemotron",
+    title: "Service 1.0.1",
+    short: "Service 1.0.1",
     efforts: ["none", "low", "high"],
     defaultEffort: "high",
     contextWindow: 262144,
+  },
+  {
+    // build.nvidia.com/thinkingmachines/inkling-2-mini: у модели 7 уровней
+    // (none…max), в UI показываем три — minimal/high/max (решение владельца).
+    // Дефолт схемы API — high.
+    id: "thinkingmachines/inkling-2-mini",
+    title: "Base 1.0.1",
+    short: "Base 1.0.1",
+    efforts: ["minimal", "high", "max"],
+    defaultEffort: "high",
+    contextWindow: 1e6,
   },
 ];
 

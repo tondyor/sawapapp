@@ -1,35 +1,55 @@
-// Выбор модели и уровня рассуждений (значок «S» слева от «+» в композере).
+// Выбор модели и уровня рассуждений (меню «+» → «Модели» в композере).
 // Список моделей живёт на сервере (endpoints/modelOptions) и кэшируется в
-// localStorage; фолбэк — вшитая копия, чтобы шторка работала и без связи.
+// localStorage; фолбэк — вшитая копия, чтобы меню работало и без связи.
 import { fetchModelOptions } from "./api.js";
 
-const OPTIONS_KEY = "sawap.modelOptions.v1";
+// v2: изменились названия/порядок моделей — старый кэш сбрасываем.
+const OPTIONS_KEY = "sawap.modelOptions.v2";
 const SELECT_KEY = "sawap.modelSelect.v1";
+
+// Подписи уровней рассуждений: одинаковые для всех моделей, по порядку
+// значений efforts (сами значения для reasoning_effort в API не меняются).
+export const EFFORT_LABELS = ["mini", "medium", "max"];
 
 export const FALLBACK_OPTIONS = [
   {
     id: "z-ai/glm-5.3-flash",
-    title: "GLM-5.3-Flash",
-    short: "GLM-5.3",
+    title: "Optima 1.0.1",
+    short: "Optima 1.0.1",
     efforts: ["low", "high", "max"],
     defaultEffort: "high",
   },
   {
-    id: "thinkingmachines/inkling-2-mini",
-    title: "Inkling 2 Mini",
-    short: "Inkling Mini",
-    efforts: ["minimal", "high", "max"],
-    defaultEffort: "high",
-  },
-  {
     id: "nvidia/nemotron-3.5-super-vl-120b-a12b",
-    title: "Nemotron 3.5 Super VL",
-    short: "Nemotron",
+    title: "Service 1.0.1",
+    short: "Service 1.0.1",
     efforts: ["none", "low", "high"],
     defaultEffort: "high",
     contextWindow: 262144,
   },
+  {
+    id: "thinkingmachines/inkling-2-mini",
+    title: "Base 1.0.1",
+    short: "Base 1.0.1",
+    efforts: ["minimal", "high", "max"],
+    defaultEffort: "high",
+  },
 ];
+
+// Отображаемое название уровня по его значению в efforts модели.
+export function effortLabel(efforts, effort) {
+  const i = Array.isArray(efforts) ? efforts.indexOf(effort) : -1;
+  return i >= 0 ? EFFORT_LABELS[i] ?? effort : effort;
+}
+
+// То же по id модели (для подписи под ответом).
+export function effortLabelForModel(options, modelId, effort) {
+  if (!effort) return null;
+  const opt =
+    (options ?? []).find((m) => m.id === modelId) ??
+    FALLBACK_OPTIONS.find((m) => m.id === modelId);
+  return opt ? effortLabel(opt.efforts, effort) : effort;
+}
 
 export function loadCachedOptions() {
   try {

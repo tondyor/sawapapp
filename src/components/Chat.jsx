@@ -23,7 +23,11 @@ import {
   toAttachment,
   totalAttachmentChars,
 } from "../lib/attach.js";
-import { shortModelName } from "../lib/models.js";
+import {
+  effortLabel,
+  effortLabelForModel,
+  shortModelName,
+} from "../lib/models.js";
 import { compactConversation, errorText } from "../lib/api.js";
 
 const ACCENT = "#7C8CF8";
@@ -327,7 +331,7 @@ function ModelList({ options, model, effort, onPick }) {
                             ? " active"
                             : "")
                         }
-                        title={e}
+                        title={effortLabel(m.efforts, e)}
                         onClick={() => {
                           haptic();
                           // Уровень приводится к набору выбранной модели.
@@ -337,7 +341,7 @@ function ModelList({ options, model, effort, onPick }) {
                           onPick(m.id, eff);
                         }}
                       >
-                        {e}
+                        {effortLabel(m.efforts, e)}
                       </button>
                     ))}
                   </div>
@@ -669,7 +673,11 @@ export function Message({
   const hasContent = html.replace(/<[^>]*>/g, " ").trim().length > 0;
   const metaBits = [
     shortModelName(modelOptions, m.meta?.model),
-    m.meta?.reasoningEffort ?? null,
+    effortLabelForModel(
+      modelOptions,
+      m.meta?.model,
+      m.meta?.reasoningEffort,
+    ),
     timeHM(m.createdAt),
   ].filter(Boolean);
   return (
