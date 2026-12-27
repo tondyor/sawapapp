@@ -969,9 +969,6 @@ input:focus-visible {
 .stop-send:active {
   transform: scale(0.92);
 }
-.model-btn:active {
-  transform: scale(0.9);
-}
 
 /* ---------- Уменьшенное движение ---------- */
 /* Ядро и полоса хода не глушатся никогда: это главный индикатор жизни

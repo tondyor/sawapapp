@@ -477,15 +477,15 @@ button {
   z-index: 30;
   pointer-events: none;
 }
-/* Строки выкатываются из-за правого края экрана влево за 0.1с; при
+/* Строки выкатываются из-за правого края экрана влево за 0.4с; при
    закрытии уезжают обратно вправо (класс closing держит меню в DOM). */
 .attach-menu > * {
   pointer-events: auto;
-  animation: attach-row-in 0.1s var(--ease-out) both;
+  animation: attach-row-in 0.4s var(--ease-out) both;
 }
 .attach-menu.closing > * {
   pointer-events: none;
-  animation: attach-row-out 0.1s var(--ease-out) both;
+  animation: attach-row-out 0.4s var(--ease-out) both;
 }
 @keyframes attach-row-in {
   from {
@@ -510,7 +510,7 @@ button {
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  min-height: 36px;
+  min-height: 32.4px; /* на 10% ниже поля ввода (36px) */
   background: #1a2030;
   border: none;
   border-radius: 25px 0 0 25px;
@@ -525,6 +525,21 @@ button {
 .attach-menu .mcp-item.open .mcp-item-btn,
 .attach-menu .mcp-item-btn:active {
   background: #232b40;
+}
+/* «Скоро»-строки: некликабельные, с полупрозрачной зелёной пометкой справа. */
+.attach-menu > button:disabled,
+.attach-menu > button:disabled:hover {
+  background: #1a2030;
+  cursor: default;
+}
+.attach-menu > button:disabled:active {
+  scale: 1;
+}
+.attach-soon {
+  color: rgba(52, 211, 153, 0.55);
+  font-size: 13px;
+  flex: 0 0 auto;
+  margin-left: auto;
 }
 /* Оверлей камеры рендерится порталом в body — fixed от экрана, а не от
    композера (backdrop-filter композера иного сделал бы содержащим блоком). */
@@ -982,24 +997,6 @@ button {
   width: 38px;
   height: 38px;
 }
-/* Значок «S»: выбор модели и уровня рассуждений. Простой глиф без
-   подложки — стоит в левом капе пилюли, непосредственно перед «+». */
-.model-btn {
-  width: 28px;
-  height: 28px;
-  border: none;
-  background: transparent;
-  color: var(--text); /* белый, как «+» */
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  flex: 0 0 auto;
-  margin-right: -8px; /* добирают gap композера: зазор между иконками 4px */
-  padding: 0;
-}
-.composer.open .model-btn {
-  height: 28px;
-}
 /* Мелкая подпись модели и уровня под ответом ассистента. */
 .model-label {
   margin-top: 4px;
@@ -1018,26 +1015,6 @@ button {
   display: flex;
   align-items: flex-end;
   justify-content: center;
-}
-/* Меню «S» — попап у своей кнопки, как меню «+» у плюса. */
-.model-wrap {
-  position: relative;
-  flex: 0 0 auto;
-}
-.model-pop {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  min-width: 236px;
-  max-height: 60vh;
-  overflow-y: auto;
-  background: #141a2c;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-  z-index: 31;
-  display: flex;
-  flex-direction: column;
 }
 /* Шторки и вложенные меню повторяют поверхность меню «+»:
    тот же фон, рамка, радиус 14 и нулевые отступы (строки сами дают padding). */
@@ -1420,6 +1397,10 @@ button {
   z-index: 31;
   display: flex;
   flex-direction: column;
+}
+.mcp-pop.models-pop {
+  max-height: 60vh;
+  overflow-y: auto;
 }
 /* Мостик через 6px-зазор между пунктом и попапом: курсор остаётся внутри
    поддерева .mcp-item, pointerLeave не срабатывает на пути к попапу. */

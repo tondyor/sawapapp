@@ -12,7 +12,6 @@ import {
   IconPencil,
   IconRefresh,
   IconPlusGlyph,
-  IconSawapS,
   IconChevron,
 } from "./icons.jsx";
 import { markdownToHtml, splitLinks } from "../lib/format.js";
@@ -288,45 +287,16 @@ function CameraCapture({ onShot, onClose }) {
   );
 }
 
-// Меню выбора модели и уровня рассуждений: обычный попап у кнопки «S»,
-// как меню «+» у плюса (absolute внутри .model-wrap, без оверлея).
-function ModelSheet({ options, model, effort, onPick }) {
+// Список моделей и уровней рассуждений для пункта «Модели» в меню «+».
+function ModelList({ options, model, effort, onPick }) {
   const current = options.find((m) => m.id === model) ?? options[0] ?? null;
   // Пока пользователь не выбрал уровень — подсвечиваем дефолт модели
   // (сервер применит его же: resolveSelection -> defaultEffort).
   const activeEffort = effort ?? current?.defaultEffort ?? null;
-  const [view, setView] = useState("root");
   // Отдельное меню на каждую модель: тап по модели раскрывает её уровни.
   const [expanded, setExpanded] = useState(current?.id ?? null);
-  const AGENTS = ["Помощник", "Дизайнер", "Маркетолог", "Программист"];
   return (
-    <div className="model-pop" onClick={(e) => e.stopPropagation()}>
-      {view === "root" && (
-        <div className="sheet-root">
-          <button
-            className="sheet-root-btn"
-            onClick={() => {
-              haptic();
-              setView("models");
-            }}
-          >
-            <span>Модели</span>
-            <span className="sheet-root-hint">›</span>
-          </button>
-          <button
-            className="sheet-root-btn"
-            onClick={() => {
-              haptic();
-              setView("agents");
-            }}
-          >
-            <span>Агенты</span>
-            <span className="sheet-root-hint">›</span>
-          </button>
-        </div>
-      )}
-      {view === "models" && (
-        <div className="model-list">
+    <div className="model-list">
           {options.map((m) => {
             const isExpanded = expanded === m.id;
             return (
@@ -375,17 +345,20 @@ function ModelSheet({ options, model, effort, onPick }) {
               </div>
             );
           })}
-        </div>
-      )}
-      {view === "agents" && (
-        <div className="agents-row">
-          {AGENTS.map((a) => (
-            <button key={a} className="agent-dummy" type="button">
-              {a}
-            </button>
-          ))}
-        </div>
-      )}
+    </div>
+  );
+}
+
+// Список агентов для пункта «Агенты» в меню «+».
+function AgentsList() {
+  const AGENTS = ["Помощник", "Дизайнер", "Маркетолог", "Программист"];
+  return (
+    <div className="agents-row">
+      {AGENTS.map((a) => (
+        <button key={a} className="agent-dummy" type="button">
+          {a}
+        </button>
+      ))}
     </div>
   );
 }
@@ -1250,7 +1223,7 @@ export default function Chat({
   const [text, setText] = useState("");
   const [pending, setPending] = useState([]);
   const [menuOpen, setMenuOpen] = useState(false);
-  // Меню «+» остаётся в DOM ещё 0.1с после закрытия — доигрывает выезд вправо.
+  // Меню «+» остаётся в DOM ещё 0.4с после закрытия — доигрывает выезд вправо.
   const [menuMounted, setMenuMounted] = useState(false);
   // Плагины: заметка о результате (транзиентная) и флаг запроса сжатия.
   const [pluginNote, setPluginNote] = useState("");
@@ -1262,11 +1235,12 @@ export default function Chat({
   const [toolsOpen, setToolsOpen] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [pluginsOpen, setPluginsOpen] = useState(false);
+  const [modelsOpen, setModelsOpen] = useState(false);
+  const [agentsOpen, setAgentsOpen] = useState(false);
   const [attachBusy, setAttachBusy] = useState(false);
 
   const [attachError, setAttachError] = useState("");
   const [cameraOpen, setCameraOpen] = useState(false);
-  const [sheetOpen, setSheetOpen] = useState(false);
   // Заметка плагина гаснет сама — это не ошибка, а статус.
   useEffect(() => {
     if (!pluginNote) return;
@@ -1278,7 +1252,6 @@ export default function Chat({
   const cameraInputRef = useRef(null);
   const fileInputRef = useRef(null);
   const attachWrapRef = useRef(null);
-  const modelWrapRef = useRef(null);
 
   // Лента не выдёргивает пользователя из истории: автопрокрутка работает,
   // только пока он у нижнего края. Иначе появляется чип «вниз».
@@ -1299,14 +1272,14 @@ export default function Chat({
     openLink(a.getAttribute("href"));
   };
 
-  // Держим меню смонтированным на время анимации закрытия (0.1с).
+  // Держим меню смонтированным на время анимации закрытия (0.4с).
   useEffect(() => {
     if (menuOpen) {
       setMenuMounted(true);
       return;
     }
     if (!menuMounted) return;
-    const t = setTimeout(() => setMenuMounted(false), 100);
+    const t = setTimeout(() => setMenuMounted(false), 400);
     return () => clearTimeout(t);
   }, [menuOpen, menuMounted]);
   // Клик/тап вне меню плюсика закрывает его. Слушатель на document, потому
@@ -1320,15 +1293,6 @@ export default function Chat({
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
   }, [menuOpen]);
-  // Меню «S» закрывается тапом вне него — как меню «+».
-  useEffect(() => {
-    if (!sheetOpen) return;
-    const onDown = (e) => {
-      if (!modelWrapRef.current?.contains(e.target)) setSheetOpen(false);
-    };
-    document.addEventListener("pointerdown", onDown);
-    return () => document.removeEventListener("pointerdown", onDown);
-  }, [sheetOpen]);
   // При закрытии меню «+» — закрываем и вложенные попапы.
   useEffect(() => {
     if (!menuOpen) {
@@ -1336,6 +1300,8 @@ export default function Chat({
       setToolsOpen(false);
       setSkillsOpen(false);
       setPluginsOpen(false);
+      setModelsOpen(false);
+      setAgentsOpen(false);
     }
   }, [menuOpen]);
 
@@ -1599,27 +1565,6 @@ export default function Chat({
           />
         ) : null}
         <div className={"composer" + (expanded ? " open" : "")}>
-          <div className="model-wrap" ref={modelWrapRef}>
-            <button
-              className="model-btn"
-              onClick={() => {
-                haptic();
-                setSheetOpen((v) => !v);
-              }}
-              aria-label="Модель и уровень рассуждений"
-              title="Модель и уровень рассуждений"
-            >
-              <IconSawapS size={20} />
-            </button>
-            {sheetOpen && (
-              <ModelSheet
-                options={modelOptions}
-                model={modelSel?.model}
-                effort={modelSel?.effort}
-                onPick={onPickModel}
-              />
-            )}
-          </div>
           <div className="attach-wrap" ref={attachWrapRef}>
             <button
               className="plus"
@@ -1632,21 +1577,13 @@ export default function Chat({
             </button>
             {menuMounted && (
               <div className={"attach-menu" + (menuOpen ? "" : " closing")}>
-                <button
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setCameraOpen(true);
-                  }}
-                >
-                  Сделать фото
+                <button type="button" disabled>
+                  <span>Сделать фото</span>
+                  <span className="attach-soon">скоро</span>
                 </button>
-                <button
-                  onClick={() => {
-                    setMenuOpen(false);
-                    fileInputRef.current?.click();
-                  }}
-                >
-                  Изображения и файлы
+                <button type="button" disabled>
+                  <span>Изображения и файлы</span>
+                  <span className="attach-soon">скоро</span>
                 </button>
                 <div className={"mcp-item" + (mcpOpen ? " open" : "")}>
                   <button
@@ -1655,6 +1592,8 @@ export default function Chat({
                     onClick={() => {
                       setSkillsOpen(false);
                       setToolsOpen(false);
+                      setModelsOpen(false);
+                      setAgentsOpen(false);
                       setMcpOpen((v) => !v);
                     }}
                   >
@@ -1674,6 +1613,8 @@ export default function Chat({
                     onClick={() => {
                       setMcpOpen(false);
                       setSkillsOpen(false);
+                      setModelsOpen(false);
+                      setAgentsOpen(false);
                       setToolsOpen((v) => !v);
                     }}
                   >
@@ -1706,6 +1647,8 @@ export default function Chat({
                     onClick={() => {
                       setMcpOpen(false);
                       setToolsOpen(false);
+                      setModelsOpen(false);
+                      setAgentsOpen(false);
                       setSkillsOpen((v) => !v);
                     }}
                   >
@@ -1726,6 +1669,8 @@ export default function Chat({
                       setMcpOpen(false);
                       setToolsOpen(false);
                       setSkillsOpen(false);
+                      setModelsOpen(false);
+                      setAgentsOpen(false);
                       setPluginsOpen((v) => !v);
                     }}
                   >
@@ -1743,6 +1688,58 @@ export default function Chat({
                           <span className="mcp-row-title">Сжать диалог</span>
                         </span>
                       </button>
+                    </div>
+                  )}
+                </div>
+                <div className={"mcp-item" + (modelsOpen ? " open" : "")}>
+                  <button
+                    className="mcp-item-btn"
+                    aria-expanded={modelsOpen}
+                    onClick={() => {
+                      setMcpOpen(false);
+                      setToolsOpen(false);
+                      setSkillsOpen(false);
+                      setPluginsOpen(false);
+                      setAgentsOpen(false);
+                      setModelsOpen((v) => !v);
+                    }}
+                  >
+                    Модели
+                    <span className="mcp-item-hint">›</span>
+                  </button>
+                  {modelsOpen && (
+                    <div
+                      className="mcp-pop models-pop"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <ModelList
+                        options={modelOptions}
+                        model={modelSel?.model}
+                        effort={modelSel?.effort}
+                        onPick={onPickModel}
+                      />
+                    </div>
+                  )}
+                </div>
+                <div className={"mcp-item" + (agentsOpen ? " open" : "")}>
+                  <button
+                    className="mcp-item-btn"
+                    aria-expanded={agentsOpen}
+                    onClick={() => {
+                      setMcpOpen(false);
+                      setToolsOpen(false);
+                      setSkillsOpen(false);
+                      setPluginsOpen(false);
+                      setModelsOpen(false);
+                      setAgentsOpen((v) => !v);
+                    }}
+                  >
+                    Агенты
+                    <span className="mcp-item-hint">›</span>
+                  </button>
+                  {agentsOpen && (
+                    <div className="mcp-pop" onClick={(e) => e.stopPropagation()}>
+                      <AgentsList />
                     </div>
                   )}
                 </div>
