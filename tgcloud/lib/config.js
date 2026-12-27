@@ -50,12 +50,13 @@ export const MODEL_OPTIONS = [
     contextWindow: 1e6,
   },
   {
-    // build.nvidia.com/thinkingmachines/inkling-2-mini: полный enum
-    // reasoning_effort из API reference (none…max), дефолт схемы high.
+    // build.nvidia.com/thinkingmachines/inkling-2-mini: у модели 7 уровней
+    // (none…max), в UI показываем три — minimal/high/max (решение владельца).
+    // Дефолт схемы API — high.
     id: "thinkingmachines/inkling-2-mini",
     title: "Inkling 2 Mini",
     short: "Inkling Mini",
-    efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+    efforts: ["minimal", "high", "max"],
     defaultEffort: "high",
     contextWindow: 1e6,
   },

@@ -18,7 +18,7 @@ export const FALLBACK_OPTIONS = [
     id: "thinkingmachines/inkling-2-mini",
     title: "Inkling 2 Mini",
     short: "Inkling Mini",
-    efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+    efforts: ["minimal", "high", "max"],
     defaultEffort: "high",
   },
   {
