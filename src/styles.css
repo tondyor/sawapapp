@@ -441,7 +441,6 @@ button {
   cursor: pointer;
 }
 .attach-wrap {
-  position: relative;
   display: flex;
   align-items: flex-end;
 }
@@ -460,18 +459,52 @@ button {
   opacity: 0.45;
 }
 .attach-menu {
+  /* Во всю ширину поля ввода, вплотную к его верхней грани (без зазора). */
   position: absolute;
-  bottom: 46px;
+  bottom: 100%;
   left: 0;
+  right: 0;
   background: #141a2c;
   border: 1px solid var(--border);
   border-radius: 14px;
   padding: 0;
   display: flex;
   flex-direction: column;
-  min-width: 190px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
   z-index: 30;
+}
+/* Строки меню выезжают снизу по одной: каждая 0.3с, нижняя (последняя в
+   DOM) — сразу после нажатия, верхняя — с задержкой 0.07с. */
+.attach-menu > * {
+  animation: attach-row-in 0.3s var(--ease-out) both;
+}
+.attach-menu > :nth-last-child(1) {
+  animation-delay: 0s;
+}
+.attach-menu > :nth-last-child(2) {
+  animation-delay: 0.014s;
+}
+.attach-menu > :nth-last-child(3) {
+  animation-delay: 0.028s;
+}
+.attach-menu > :nth-last-child(4) {
+  animation-delay: 0.042s;
+}
+.attach-menu > :nth-last-child(5) {
+  animation-delay: 0.056s;
+}
+.attach-menu > :nth-last-child(6) {
+  animation-delay: 0.07s;
+}
+@keyframes attach-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 .attach-menu button {
   background: none;
@@ -917,6 +950,7 @@ button {
    слева полный кап, справа без скругления. Без рамки. Пока поле пустое —
    одна строка; при вводе текст поднимается наверх, внизу «+» и отправка. */
 .composer {
+  position: relative; /* якорь для меню «+»: оно ложится на верхнюю грань поля */
   display: flex;
   align-items: center;
   gap: 4px;
