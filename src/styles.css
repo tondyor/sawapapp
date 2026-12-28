@@ -1319,6 +1319,10 @@ button {
   flex-direction: column;
 }
 .agent-dummy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
   border: none;
   background: none;
   color: var(--muted);
@@ -1328,6 +1332,19 @@ button {
   font-family: inherit;
   text-align: left;
   cursor: default;
+}
+.agent-dummy.active {
+  color: var(--text);
+}
+.agent-dummy:disabled,
+.agent-dummy:disabled:hover {
+  color: var(--muted);
+  cursor: default;
+}
+.agent-check {
+  margin-left: auto;
+  color: var(--accent);
+  font-weight: 700;
 }
 .model-item-check {
   color: var(--accent);

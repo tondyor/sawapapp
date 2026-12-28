@@ -354,14 +354,28 @@ function ModelList({ options, model, effort, onPick }) {
   );
 }
 
-// Список агентов для пункта «Агенты» в меню «+».
+// Список агентов для пункта «Агенты» в меню «+». Пока доступен только
+// «Помощник» — он выбран по умолчанию, остальные помечены как «скоро».
 function AgentsList() {
-  const AGENTS = ["Помощник", "Дизайнер", "Маркетолог", "Программист"];
+  const AGENTS = [
+    { name: "Помощник", active: true },
+    { name: "Дизайнер", soon: true },
+    { name: "Маркетолог", soon: true },
+    { name: "Программист", soon: true },
+  ];
   return (
     <div className="agents-row">
       {AGENTS.map((a) => (
-        <button key={a} className="agent-dummy" type="button">
-          {a}
+        <button
+          key={a.name}
+          className={"agent-dummy" + (a.active ? " active" : "")}
+          type="button"
+          disabled={a.soon}
+          aria-current={a.active ? "true" : undefined}
+        >
+          <span>{a.name}</span>
+          {a.soon ? <span className="attach-soon">скоро</span> : null}
+          {a.active ? <span className="agent-check">✓</span> : null}
         </button>
       ))}
     </div>
@@ -1622,6 +1636,7 @@ export default function Chat({
                     }}
                   >
                     MCP
+                    <span className="attach-soon">скоро</span>
                     <span className="mcp-item-hint">›</span>
                   </button>
                   {mcpOpen && (
@@ -1687,9 +1702,6 @@ export default function Chat({
                           <div className="mcp-row" key={s.slug}>
                             <span className="mcp-row-text">
                               <span className="mcp-row-title">{s.name}</span>
-                              {s.description ? (
-                                <span className="mcp-row-desc">{s.description}</span>
-                              ) : null}
                             </span>
                           </div>
                         ))
