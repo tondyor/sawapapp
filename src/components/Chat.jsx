@@ -1254,7 +1254,6 @@ export default function Chat({
   // Попап настроек MCP-инструментов (меню «+»): открывается и закрывается
   // ТОЛЬКО явным кликом/тапом по пункту — hover-логика на мобильных
   // схлопывала попап сразу после тапа (pointerleave после pointerup).
-  const [mcpOpen, setMcpOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [skills, setSkills] = useState([]);
@@ -1334,7 +1333,7 @@ export default function Chat({
   // При закрытии меню «+» — закрываем и вложенные попапы.
   useEffect(() => {
     if (!menuOpen) {
-      setMcpOpen(false);
+
       setToolsOpen(false);
       setSkillsOpen(false);
       setPluginsOpen(false);
@@ -1623,34 +1622,19 @@ export default function Chat({
                   <span>Изображения и файлы</span>
                   <span className="attach-soon">скоро</span>
                 </button>
-                <div className={"mcp-item" + (mcpOpen ? " open" : "")}>
-                  <button
-                    className="mcp-item-btn"
-                    aria-expanded={mcpOpen}
-                    onClick={() => {
-                      setSkillsOpen(false);
-                      setToolsOpen(false);
-                      setModelsOpen(false);
-                      setAgentsOpen(false);
-                      setMcpOpen((v) => !v);
-                    }}
-                  >
+                <div className="mcp-item">
+                  {/* MCP пока пуст: без доступных инструментов пункт некликабелен. */}
+                  <button className="mcp-item-btn" type="button" disabled>
                     MCP
                     <span className="attach-soon">скоро</span>
-                    <span className="mcp-item-hint">›</span>
                   </button>
-                  {mcpOpen && (
-                    <div className="mcp-pop" onClick={(e) => e.stopPropagation()}>
-                      <div className="mcp-empty">Нет подключенных</div>
-                    </div>
-                  )}
                 </div>
                 <div className={"mcp-item" + (toolsOpen ? " open" : "")}>
                   <button
                     className="mcp-item-btn"
                     aria-expanded={toolsOpen}
                     onClick={() => {
-                      setMcpOpen(false);
+
                       setSkillsOpen(false);
                       setModelsOpen(false);
                       setAgentsOpen(false);
@@ -1685,7 +1669,7 @@ export default function Chat({
                     className="mcp-item-btn"
                     aria-expanded={skillsOpen}
                     onClick={() => {
-                      setMcpOpen(false);
+
                       setToolsOpen(false);
                       setModelsOpen(false);
                       setAgentsOpen(false);
@@ -1716,7 +1700,7 @@ export default function Chat({
                     className="mcp-item-btn"
                     aria-expanded={pluginsOpen}
                     onClick={() => {
-                      setMcpOpen(false);
+
                       setToolsOpen(false);
                       setSkillsOpen(false);
                       setModelsOpen(false);
@@ -1746,7 +1730,7 @@ export default function Chat({
                     className="mcp-item-btn"
                     aria-expanded={modelsOpen}
                     onClick={() => {
-                      setMcpOpen(false);
+
                       setToolsOpen(false);
                       setSkillsOpen(false);
                       setPluginsOpen(false);
@@ -1776,7 +1760,7 @@ export default function Chat({
                     className="mcp-item-btn"
                     aria-expanded={agentsOpen}
                     onClick={() => {
-                      setMcpOpen(false);
+
                       setToolsOpen(false);
                       setSkillsOpen(false);
                       setPluginsOpen(false);

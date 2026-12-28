@@ -1503,6 +1503,14 @@ button {
 .attach-menu .mcp-item-btn:active {
   background: #232b40;
 }
+/* MCP без доступных инструментов — некликабельная строка «скоро». */
+.attach-menu .mcp-item-btn:disabled,
+.attach-menu .mcp-item-btn:disabled:hover,
+.attach-menu .mcp-item-btn:disabled:active {
+  background: #1a2030;
+  cursor: default;
+  scale: 1;
+}
 .mcp-item-hint {
   color: var(--muted);
   font-size: 15px;
