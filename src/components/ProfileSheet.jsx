@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { saveUserSettings } from "../lib/api.js";
+import Avatar from "./Avatar.jsx";
 
 // Инициалы для фолбэка, когда фото нет или не загрузилось.
 export function userInitials(user) {
@@ -131,22 +132,13 @@ export default function ProfileSheet({ user, onSaved, onClose }) {
     <div className="model-sheet-overlay" onClick={onClose}>
       <div className="model-sheet profile-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="profile-head">
-          {user?.photoUrl ? (
-            <img
-              className="profile-avatar"
-              src={user.photoUrl}
-              alt=""
-              onError={(e) => {
-                e.currentTarget.style.display = "none";
-                const f = document.createElement("div");
-                f.className = "profile-avatar-fallback";
-                f.textContent = userInitials(user);
-                e.currentTarget.after(f);
-              }}
-            />
-          ) : (
-            <div className="profile-avatar-fallback">{userInitials(user)}</div>
-          )}
+          <Avatar
+            url={user?.photoUrl ?? null}
+            initials={userInitials(user)}
+            imgClass="profile-avatar"
+            fallbackClass="profile-avatar-fallback"
+            fallbackTag="div"
+          />
           <div className="profile-info">
             <div className="profile-name">
               <span>

@@ -26,6 +26,7 @@ import {
 } from "./lib/models.js";
 import Drawer from "./components/Drawer.jsx";
 import ProfileSheet, { userInitials } from "./components/ProfileSheet.jsx";
+import Avatar from "./components/Avatar.jsx";
 import {
   startTurn as apiStartTurn,
   regenerateFrom as apiRegenerateFrom,
@@ -1089,11 +1090,12 @@ export default function App() {
               }}
               aria-label="Профиль"
             >
-              {me?.photoUrl ? (
-                <img className="avatar-img" src={me.photoUrl} alt="" />
-              ) : (
-                <span className="avatar-fallback">{userInitials(me)}</span>
-              )}
+              <Avatar
+                url={me?.photoUrl ?? null}
+                initials={userInitials(me)}
+                imgClass="avatar-img"
+                fallbackClass="avatar-fallback"
+              />
             </button>
           </div>
         </header>
