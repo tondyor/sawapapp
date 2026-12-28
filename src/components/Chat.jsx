@@ -44,7 +44,7 @@ const TOOL_TITLE = {
   calculator: "Счёт",
   datetime: "Время",
   file_inspect: "Файл",
-  read_skill: "Скилл",
+  read_skill: "Изучить навык",
   ask_user: "Вопрос",
 };
 
@@ -1653,6 +1653,7 @@ export default function Chat({
                         "Калькулятор",
                         "Дата и время",
                         "Файлы",
+                        "Изучить навык",
                         "Вопросы",
                       ].map((title) => (
                         <div className="mcp-row" key={title}>
