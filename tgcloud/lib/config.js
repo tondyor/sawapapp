@@ -29,6 +29,29 @@ export const MAX_MESSAGE_CHARS = 6e3;
 export const MAX_OUTPUT_TOKENS = 8192;
 export const TEMPERATURE = 0.7;
 
+// Параметры генерации по уровню рассуждений (позиция в efforts модели):
+// выше уровень — ниже температура (точнее/детерминированнее) и больше
+// бюджет токенов (reasoning-токены делят его с ответом). Значения задал
+// владелец (28.12.2026). Потолок 131072 — лимит Nemotron на хостеде; у GLM
+// это предел модели (хостед верхнюю границу в схеме не задаёт), у Inkling
+// потолок хостеда не документирован — при отказе API ход честно падает
+// с ошибкой. MAX_OUTPUT_TOKENS/TEMPERATURE выше — фолбэк для служебных
+// ходов и случаев, когда профиль не найден.
+export const EFFORT_PARAMS = [
+  { temperature: 0.9, maxTokens: 8192 }, // mini
+  { temperature: 0.6, maxTokens: 24576 }, // medium
+  { temperature: 0.4, maxTokens: 131072 }, // max
+];
+
+// Профиль (model, effort) → EFFORT_PARAMS по позиции effort в наборе
+// модели. Неизвестная модель или уровень вне её набора — null.
+export function effortParamsFor(modelId, effort) {
+  const option = MODEL_OPTIONS.find((m) => m.id === String(modelId ?? ""));
+  if (!option) return null;
+  const idx = option.efforts.indexOf(String(effort ?? ""));
+  return idx >= 0 ? (EFFORT_PARAMS[idx] ?? null) : null;
+}
+
 // Бюджет размышлений (reasoning_effort), если пользователь не выбрал своё.
 // По умолчанию high; меняется настройкой THINKING_EFFORT без деплоя.
 export const THINKING_EFFORT = "high";

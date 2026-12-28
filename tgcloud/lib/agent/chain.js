@@ -18,7 +18,11 @@ import {
 import { sendFinal } from "../chatDraft.js";
 import { resolveSelection } from "../nvidia.js";
 import { humanizeResultError } from "../agentErrors.js";
-import { MAX_OUTPUT_TOKENS, TEMPERATURE } from "../config.js";
+import {
+  effortParamsFor,
+  MAX_OUTPUT_TOKENS,
+  TEMPERATURE,
+} from "../config.js";
 
 function genNonce() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -150,6 +154,10 @@ async function chatTask(ctx) {
       ? { dataUrl: a.dataUrl }
       : {}),
   }));
+  // Параметры генерации по уровню рассуждений (EFFORT_PARAMS): профиль
+  // берётся по позиции effort в наборе выбранной модели; не найден —
+  // глобальные TEMPERATURE/MAX_OUTPUT_TOKENS.
+  const params = effortParamsFor(model, reasoningEffort);
   return {
     kind: "chat",
     model,
@@ -162,8 +170,8 @@ async function chatTask(ctx) {
     // Скиллы уходят в задание: телефон строит read_skill и системную заметку.
     skills: await enabledSkills(),
     opts: {
-      temperature: TEMPERATURE,
-      maxTokens: MAX_OUTPUT_TOKENS,
+      temperature: params?.temperature ?? TEMPERATURE,
+      maxTokens: params?.maxTokens ?? MAX_OUTPUT_TOKENS,
       reasoningEffort,
     },
   };
