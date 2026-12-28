@@ -28,7 +28,7 @@ import {
   effortLabelForModel,
   shortModelName,
 } from "../lib/models.js";
-import { compactConversation, errorText } from "../lib/api.js";
+import { compactConversation, errorText, fetchSkills } from "../lib/api.js";
 
 const ACCENT = "#7C8CF8";
 
@@ -44,6 +44,7 @@ const TOOL_TITLE = {
   calculator: "Счёт",
   datetime: "Время",
   file_inspect: "Файл",
+  read_skill: "Скилл",
   ask_user: "Вопрос",
 };
 
@@ -372,7 +373,7 @@ function AgentsList() {
 // сохранённых сообщений строка начинается временем "[09:12:01] Ищу…" —
 // время убираем, инструмент определяем по тексту статуса.
 function parseStepLine(line) {
-  const known = /^(web_search|open_url|calculator|datetime|file_inspect|ask_user|compact):\s?/.exec(
+  const known = /^(web_search|open_url|calculator|datetime|file_inspect|read_skill|ask_user|compact):\s?/.exec(
     line,
   );
   if (known) return { tool: known[1], rest: line.slice(known[1].length) };
@@ -1242,6 +1243,7 @@ export default function Chat({
   const [mcpOpen, setMcpOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
+  const [skills, setSkills] = useState([]);
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
@@ -1255,6 +1257,20 @@ export default function Chat({
     const t = setTimeout(() => setPluginNote(""), 3000);
     return () => clearTimeout(t);
   }, [pluginNote]);
+
+  // Скиллы загружаем один раз при открытии композера; ошибки не мешают чату.
+  useEffect(() => {
+    let alive = true;
+    fetchSkills()
+      .then((r) => {
+        if (!alive) return;
+        setSkills(Array.isArray(r?.skills) ? r.skills : []);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
   const taRef = useRef(null);
   const scrollRef = useRef(null);
   const cameraInputRef = useRef(null);
@@ -1665,7 +1681,20 @@ export default function Chat({
                   </button>
                   {skillsOpen && (
                     <div className="mcp-pop" onClick={(e) => e.stopPropagation()}>
-                      <div className="mcp-skills-empty">Пока нет скиллов</div>
+                      {skills.length ? (
+                        skills.map((s) => (
+                          <div className="mcp-row" key={s.slug}>
+                            <span className="mcp-row-text">
+                              <span className="mcp-row-title">{s.name}</span>
+                              {s.description ? (
+                                <span className="mcp-row-desc">{s.description}</span>
+                              ) : null}
+                            </span>
+                          </div>
+                        ))
+                      ) : (
+                        <div className="mcp-skills-empty">Пока нет скиллов</div>
+                      )}
                     </div>
                   )}
                 </div>

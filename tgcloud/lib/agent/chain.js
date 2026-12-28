@@ -5,7 +5,7 @@
 // шагов и «продолжай с места обрыва» не существует.
 import { db } from "sdk";
 import { eq, and, notInArray } from "sdk/db";
-import { turns } from "../../schema.js";
+import { skills, turns } from "../../schema.js";
 import {
   buildLlmMessages,
   finishTurn,
@@ -25,6 +25,26 @@ function genNonce() {
 }
 
 const TERMINAL = ["done", "error", "stopped"];
+
+// Включённые скиллы уходят телефону в задании: так модель видит список и
+// может догрузить полное содержание через read_skill.
+async function enabledSkills() {
+  try {
+    return await db
+      .select({
+        slug: skills.slug,
+        name: skills.name,
+        description: skills.description,
+        content: skills.content,
+      })
+      .from(skills)
+      .where(eq(skills.enabled, true))
+      .orderBy(skills.id);
+  } catch {
+    // Скиллы не критичны для ответа: если таблицы нет/недоступна — работаем без них.
+    return [];
+  }
+}
 
 async function touch(turnId, patch) {
   await db
@@ -78,6 +98,7 @@ async function dispatch(turn, task, extra = {}) {
     // а по messageId достаёт вложения прошлых сообщений через manage/run.
     ...(Array.isArray(task.files) ? { files: task.files } : {}),
     ...(task.messageId ? { messageId: task.messageId } : {}),
+    ...(Array.isArray(task.skills) ? { skills: task.skills } : {}),
   };
 }
 
@@ -138,6 +159,8 @@ async function chatTask(ctx) {
     messages,
     ...(files.length ? { files } : {}),
     ...(lastUser?.id ? { messageId: lastUser.id } : {}),
+    // Скиллы уходят в задание: телефон строит read_skill и системную заметку.
+    skills: await enabledSkills(),
     opts: {
       temperature: TEMPERATURE,
       maxTokens: MAX_OUTPUT_TOKENS,

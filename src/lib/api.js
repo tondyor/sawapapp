@@ -101,6 +101,11 @@ export async function fetchMe() {
   return callEndpoint("me", {});
 }
 
+// Скиллы агента: список для меню «+» → Скиллы.
+export async function fetchSkills() {
+  return callEndpoint("listSkills", {});
+}
+
 // Сохранение личных настроек профиля: { chatStyle, customInstructions }
 // (можно передать оба поля или только одно). Возвращает сохранённое.
 export async function saveUserSettings(patch) {
