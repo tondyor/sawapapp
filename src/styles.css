@@ -76,6 +76,15 @@ button {
   background: rgba(0, 0, 0, 0.45); /* фон видно сквозь шапку */
   backdrop-filter: blur(14px);
 }
+/* Центральная колонка шапки: название диалога сверху, контекст снизу. */
+.header-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
 /* Правая группа шапки: «новый чат» + аватар, прижатые друг к другу. */
 .header-right {
   margin-left: auto;
@@ -83,22 +92,60 @@ button {
   align-items: center;
   gap: 4px;
 }
-/* Шкала контекста в шапке — между бургером и кнопкой «новый диалог». */
+.header-title {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 0 4px;
+}
+.header-title:disabled {
+  color: var(--text);
+  cursor: default;
+}
 .header-ctx {
-  justify-self: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+.ctx-meter-btn {
   display: flex;
   align-items: center;
   min-width: 0;
+  max-width: 100%;
+  color: var(--text);
 }
+.ctx-meter-btn:disabled {
+  cursor: default;
+}
+.compact-header-btn {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  padding: 2px 9px;
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.1);
+  color: rgba(52, 211, 153, 0.85);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.compact-header-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+/* Шкала контекста в шапке — без пилюли: кольцо, токены и процент. */
 .ctx-meter {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 34px;
-  padding: 0 10px 0 7px;
-  border-radius: 999px;
-  background: rgba(124, 140, 248, 0.1);
-  border: 1px solid rgba(124, 140, 248, 0.24);
+  gap: 5px;
+  min-width: 0;
   white-space: nowrap;
   user-select: none;
 }
@@ -134,13 +181,6 @@ button {
   line-height: 1;
   min-width: 0;
 }
-.ctx-meter-title {
-  font-size: 8.5px;
-  font-weight: 700;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
 .ctx-meter-line {
   display: flex;
   align-items: baseline;
@@ -148,10 +188,6 @@ button {
   font-size: 12px;
   font-weight: 700;
   color: var(--text);
-}
-.ctx-meter-window {
-  font-weight: 500;
-  color: var(--muted);
 }
 .ctx-meter-dot {
   font-weight: 500;
@@ -1400,6 +1436,27 @@ button {
   font-size: 15px;
   line-height: 1.45;
   overflow-wrap: anywhere;
+}
+.rename-input {
+  width: 100%;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13.5px;
+  outline: none;
+}
+.rename-input:focus {
+  border-color: rgba(124, 140, 248, 0.55);
+}
+.rename-input::placeholder {
+  color: var(--muted);
+}
+.rename-ok {
+  background: var(--accent);
 }
 .confirm-actions {
   display: flex;

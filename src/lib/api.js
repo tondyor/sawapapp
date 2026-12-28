@@ -76,6 +76,11 @@ export async function deleteConversation(conversationId) {
   return callEndpoint("deleteConversation", { conversationId });
 }
 
+// Ручное переименование диалога из шапки чата.
+export async function renameConversation(conversationId, title) {
+  return callEndpoint("renameConversation", { conversationId, title });
+}
+
 // Плагин «Сжать диалог» (меню «+» → Плагины): ручная компактизация истории.
 export async function compactConversation(conversationId) {
   return callEndpoint(

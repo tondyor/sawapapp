@@ -7,6 +7,8 @@ import {
   fetchHistory,
   fetchConversations,
   deleteConversation,
+  renameConversation,
+  compactConversation,
   editMessage as editMsg,
   errorText,
   fetchUserTools,
@@ -65,8 +67,7 @@ function ChatLoading() {
   );
 }
 
-// Шкала контекста в шапке: кольцо заполнения, токены/окно и процент.
-// Более заметная и информативная замена тонкой полоски над композером.
+// Шкала контекста в шапке: кольцо заполнения, число токенов и процент.
 function CtxMeter({ tokens, windowTokens, pct, estimate }) {
   const safePct = Math.max(0, Math.min(100, Number(pct) || 0));
   const tone = safePct >= 98 ? " crit" : safePct >= 90 ? " warn" : "";
@@ -85,7 +86,7 @@ function CtxMeter({ tokens, windowTokens, pct, estimate }) {
     " токенов, " +
     pctLabel;
   return (
-    <div className="ctx-meter" role="status" aria-label={aria} title={aria}>
+    <span className="ctx-meter" role="status" aria-label={aria} title={aria}>
       <svg className="ctx-meter-ring" viewBox="0 0 24 24" aria-hidden="true">
         <circle className="ctx-meter-track" cx="12" cy="12" r="9" />
         <circle
@@ -99,21 +100,15 @@ function CtxMeter({ tokens, windowTokens, pct, estimate }) {
           }}
         />
       </svg>
-      <span className="ctx-meter-text">
-        <span className="ctx-meter-title">Контекст</span>
-        <span className="ctx-meter-line">
-          <span className="ctx-meter-used">
-            {estimate ? "≈" : ""}
-            {tokensLabel}
-          </span>
-          <span className="ctx-meter-window">/ {windowLabel}</span>
-          <span className="ctx-meter-dot" aria-hidden="true">
-            ·
-          </span>
-          <span className={"ctx-meter-pct" + tone}>{pctLabel}</span>
+      <span className="ctx-meter-line">
+        <span className="ctx-meter-used">
+          {estimate ? "≈" : ""}
+          {tokensLabel}
         </span>
+        <span className="ctx-meter-dot" aria-hidden="true">·</span>
+        <span className={"ctx-meter-pct" + tone}>{pctLabel}</span>
       </span>
-    </div>
+    </span>
   );
 }
 
@@ -161,6 +156,14 @@ export default function App() {
   // Текущий размер контекста открытого диалога: реальный prompt последнего
   // ответа (meta.tokens.prompt) либо серверная оценка (isEstimate).
   const [ctxInfo, setCtxInfo] = useState(null);
+  // Ручное переименование диалога из шапки и плагин «Сжать диалог»:
+  // подтверждение вызывается только после тапа по строке контекста.
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [compactHint, setCompactHint] = useState(false);
+  const [confirmCompact, setConfirmCompact] = useState(false);
+  const [compactBusy, setCompactBusy] = useState(false);
   // Инструменты модели (меню «+» → tools): все включены по умолчанию;
   // сервер хранит per-user выбор, null-колонка = все включены.
   const [userTools, setUserTools] = useState(null);
@@ -518,6 +521,9 @@ export default function App() {
           };
         });
         setConversationId(st.conversationId ?? conversationId);
+        // Новый диалог получает серверное название сразу после первого
+        // сообщения — подтягиваем его в шапку, не дожидаясь финала ответа.
+        refreshConversations();
         setMessages((prev) =>
           prev.map((m) =>
             String(m.id).startsWith("tmp-")
@@ -750,6 +756,53 @@ export default function App() {
     [conversations],
   );
 
+  // Ручное переименование: сохраняем в БД и сразу обновляем шапку/историю.
+  const handleRenameConversation = useCallback(async () => {
+    if (!conversationId || renameBusy) return;
+    const title = renameValue.trim();
+    if (!title) return;
+    setRenameBusy(true);
+    try {
+      const r = await renameConversation(conversationId, title);
+      const saved = String(r?.title ?? title);
+      setConversations((prev) =>
+        prev.map((c) =>
+          String(c.id) === String(conversationId) ? { ...c, title: saved } : c,
+        ),
+      );
+      setRenameOpen(false);
+      setRenameValue("");
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setRenameBusy(false);
+    }
+  }, [conversationId, renameValue, renameBusy]);
+
+  // Ручная компактизация из шапки: сервер ставит фоновую задачу, живой
+  // статус показывает существующий блок «Сжатие сессии».
+  const handleCompactConversation = useCallback(async () => {
+    if (!conversationId || compactBusy) return;
+    setCompactBusy(true);
+    setConfirmCompact(false);
+    setCompactHint(false);
+    try {
+      const r = await compactConversation(conversationId);
+      if (r?.queued) {
+        setCompaction({
+          status: "pending",
+          before: ctxInfo?.tokens ?? Number(r.before) ?? 0,
+          upto: r.upto,
+          at: Date.now(),
+        });
+      }
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setCompactBusy(false);
+    }
+  }, [conversationId, compactBusy, ctxInfo]);
+
   const confirmDeleteConversation = useCallback(async () => {
     const { id } = confirmDelete ?? {};
     if (!id) return;
@@ -923,10 +976,21 @@ export default function App() {
   );
 
   const openTurn = turnMap[conversationId ?? "new"] ?? null;
+  // Название открытого диалога для первой строки шапки.
+  const currentTitle =
+    conversations.find((c) => String(c.id) === String(conversationId))?.title ??
+    (conversationId ? "Диалог" : "Новый диалог");
   // Контекст диалога для шкалы в шапке: использовано / окно модели.
   const ctxWindow = contextWindowOf(modelOptions, modelSel?.model);
   const ctxTokens = ctxInfo?.tokens ?? 0;
   const ctxPct = Math.min(100, (ctxTokens / ctxWindow) * 100);
+  // Смена чата прячет «Сжать диалог» и редактор названия.
+  useEffect(() => {
+    setCompactHint(false);
+    setConfirmCompact(false);
+    setRenameOpen(false);
+    setRenameValue("");
+  }, [conversationId]);
   return (
     <div className="app" style={{ "--accent": "#7C8CF8" }}>
       <>
@@ -954,14 +1018,55 @@ export default function App() {
               />
             </svg>
           </button>
-          <div className="header-ctx">
-            {ctxInfo && (
-              <CtxMeter
-                tokens={ctxTokens}
-                windowTokens={ctxWindow}
-                pct={ctxPct}
-                estimate={Boolean(ctxInfo.isEstimate)}
-              />
+          <div className="header-main">
+            <button
+              className="header-title"
+              disabled={!conversationId}
+              onClick={() => {
+                if (!conversationId) return;
+                haptic();
+                setRenameValue(currentTitle);
+                setRenameOpen(true);
+              }}
+              title={
+                conversationId ? "Переименовать диалог" : "Новый диалог"
+              }
+            >
+              {currentTitle}
+            </button>
+            <div className="header-ctx">
+              {ctxInfo && (
+                <button
+                  className="ctx-meter-btn"
+                  disabled={!conversationId}
+                  aria-expanded={compactHint}
+                  onClick={() => {
+                    if (!conversationId) return;
+                    haptic();
+                    setCompactHint((v) => !v);
+                  }}
+                  title="Заполненность контекста"
+                >
+                  <CtxMeter
+                    tokens={ctxTokens}
+                    windowTokens={ctxWindow}
+                    pct={ctxPct}
+                    estimate={Boolean(ctxInfo.isEstimate)}
+                  />
+                </button>
+              )}
+            </div>
+            {compactHint && conversationId && (
+              <button
+                className="compact-header-btn"
+                disabled={compactBusy}
+                onClick={() => {
+                  haptic();
+                  setConfirmCompact(true);
+                }}
+              >
+                Сжать диалог
+              </button>
             )}
           </div>
           <div className="header-right">
@@ -1085,6 +1190,85 @@ export default function App() {
             onSaved={(patch) => setMe((m) => (m ? { ...m, ...patch } : m))}
             onClose={() => setProfileOpen(false)}
           />
+        )}
+
+        {renameOpen && (
+          <div
+            className="confirm-overlay"
+            onClick={() => {
+              if (!renameBusy) setRenameOpen(false);
+            }}
+          >
+            <div
+              className="confirm-box"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+            >
+              <div className="confirm-text">Название диалога</div>
+              <input
+                className="rename-input"
+                value={renameValue}
+                maxLength={80}
+                autoFocus
+                onChange={(e) => setRenameValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    handleRenameConversation();
+                  }
+                }}
+                placeholder="Введите название"
+              />
+              <div className="confirm-actions">
+                <button
+                  className="confirm-cancel"
+                  disabled={renameBusy}
+                  onClick={() => setRenameOpen(false)}
+                >
+                  Отмена
+                </button>
+                <button
+                  className="confirm-ok rename-ok"
+                  disabled={renameBusy || !renameValue.trim()}
+                  onClick={handleRenameConversation}
+                >
+                  Сохранить
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {confirmCompact && (
+          <div
+            className="confirm-overlay"
+            onClick={() => setConfirmCompact(false)}
+          >
+            <div
+              className="confirm-box"
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+            >
+              <div className="confirm-text">Вы хотите сжать диалог?</div>
+              <div className="confirm-actions">
+                <button
+                  className="confirm-cancel"
+                  onClick={() => setConfirmCompact(false)}
+                >
+                  Назад
+                </button>
+                <button
+                  className="confirm-ok"
+                  disabled={compactBusy}
+                  onClick={handleCompactConversation}
+                >
+                  Да
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
         {confirmDelete && (
