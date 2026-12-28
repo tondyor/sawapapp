@@ -774,8 +774,8 @@ input:focus-visible {
   flex-direction: column;
   gap: 8px;
   margin-bottom: 8px;
-  /* Блок подсказок чуть выше центра: минус 10% собственной высоты. */
-  transform: translateY(-10%);
+  /* Блок подсказок выше центра: суммарно минус 20% собственной высоты. */
+  transform: translateY(-20%);
 }
 .sugg-card {
   display: flex;
