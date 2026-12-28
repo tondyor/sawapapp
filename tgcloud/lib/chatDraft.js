@@ -7,6 +7,41 @@ export function draftIdFor(turnId) {
   }
   return (h % 1e9) + 1;
 }
+// Диаграммы (```diagram ... ```) рендерит только Mini App: в Telegram сырой
+// JSON не показываем. Закрытый блок заменяем коротким маркером, незакрытый
+// хвост (стрим оборван / «Стоп») отбрасываем целиком.
+export function stripDiagramBlocks(text) {
+  const s = String(text ?? "");
+  const fenceRe = /```diagram\s*\r?\n([\s\S]*?)```/g;
+  let out = "";
+  let last = 0;
+  let m;
+  let hadFence = false;
+  while ((m = fenceRe.exec(s)) !== null) {
+    hadFence = true;
+    out += s.slice(last, m.index);
+    let title = "";
+    try {
+      const j = JSON.parse(String(m[1]).trim());
+      if (j && typeof j === "object" && !Array.isArray(j)) {
+        title = String(j.title ?? j.type ?? "").trim();
+      }
+    } catch (_) {}
+    const marker = title
+      ? `[диаграмма: ${title.replace(/\s+/g, " ").slice(0, 120)}]`
+      : "[диаграмма]";
+    const before = out.trimEnd();
+    out = before ? `${before}\n\n${marker}\n` : `${marker}\n`;
+    last = m.index + m[0].length;
+  }
+  if (s.includes("```diagram")) hadFence = true;
+  const tail = s.slice(last);
+  const cut = tail.indexOf("```diagram");
+  out += cut >= 0 ? tail.slice(0, cut) : tail;
+  const stripped = out.replace(/\n{3,}/g, "\n\n").trim();
+  if (stripped) return stripped;
+  return hadFence ? "[диаграмма]" : "—";
+}
 function escapeHtml(text) {
   return String(text ?? "")
     .replace(/&/g, "&amp;")
@@ -56,10 +91,11 @@ export async function sendThinkingDraft({ tgId, turnId, recorder, thinking = "" 
 }
 export async function sendDraft({ tgId, turnId, text, recorder }) {
   const draftId = draftIdFor(turnId);
-  const chars = String(text ?? "").length;
+  const safe = stripDiagramBlocks(text);
+  const chars = String(safe).length;
   for (const payload of [
-    { rich_message: { markdown: richTruncate(text) } },
-    { text: textTruncate(text) },
+    { rich_message: { markdown: richTruncate(safe) } },
+    { text: textTruncate(safe) },
   ]) {
     try {
       if (payload.text !== undefined) {
@@ -87,19 +123,20 @@ export async function sendDraft({ tgId, turnId, text, recorder }) {
   return false;
 }
 export async function sendFinal({ tgId, turnId, text, recorder }) {
-  const chars = String(text ?? "").length;
+  const safe = stripDiagramBlocks(text);
+  const chars = String(safe).length;
   for (const attempt of [
     async () =>
       api
         .sendRichMessage({
           chat_id: tgId,
-          rich_message: { markdown: richTruncate(text) },
+          rich_message: { markdown: richTruncate(safe) },
         })
         .then(() => "rich"),
     async () =>
       api.sendMessage({
         chat_id: tgId,
-        text: textTruncate(text),
+        text: textTruncate(safe),
       }).then(() => "text"),
   ]) {
     try {

@@ -14,7 +14,9 @@ import {
   IconPlusGlyph,
   IconChevron,
 } from "./icons.jsx";
-import { markdownToHtml, splitLinks } from "../lib/format.js";
+import { splitLinks } from "../lib/format.js";
+import { RichText, plainTextFrom } from "./RichText.jsx";
+import { splitDiagramBlocks } from "../diagrams/index.js";
 import { haptic } from "../lib/tg.js";
 import {
   DOC_ACCEPT,
@@ -46,6 +48,7 @@ const TOOL_TITLE = {
   file_inspect: "Файл",
   read_skill: "Изучить навык",
   ask_user: "Вопрос",
+  visualize: "Диаграмма",
 };
 
 // Открыть ссылку вне Mini App: в Telegram — штатный openLink (внешний
@@ -387,7 +390,7 @@ function AgentsList() {
 // сохранённых сообщений строка начинается временем "[09:12:01] Ищу…" —
 // время убираем, инструмент определяем по тексту статуса.
 function parseStepLine(line) {
-  const known = /^(web_search|open_url|calculator|datetime|file_inspect|read_skill|ask_user|compact):\s?/.exec(
+  const known = /^(web_search|open_url|calculator|datetime|file_inspect|read_skill|ask_user|compact|visualize):\s?/.exec(
     line,
   );
   if (known) return { tool: known[1], rest: line.slice(known[1].length) };
@@ -580,10 +583,15 @@ export function Message({
   fresh,
 }) {
   const isUser = m.role === "user";
-  const html = useMemo(
-    () => (isUser ? "" : markdownToHtml(m.content ?? "")),
+  const parts = useMemo(
+    () => (isUser ? [] : splitDiagramBlocks(m.content ?? "")),
     [isUser, m.content],
   );
+  const hasContent =
+    !isUser &&
+    parts.some((p) =>
+      p.kind === "diagram" ? true : p.content.replace(/<[^>]*>/g, " ").trim().length > 0,
+    );
   if (editing) {
     return (
       <div className="edit-wrap">
@@ -612,7 +620,7 @@ export function Message({
   // Одна логика: нажал — текст в буфере (само копирование в onCopy).
   const copy = () => {
     haptic();
-    onCopy(m.content);
+    onCopy(plainTextFrom(m.content ?? ""));
   };
   if (isUser) {
     return (
@@ -685,7 +693,6 @@ export function Message({
     );
   }
   const hasAsk = Boolean(m.meta?.ask?.questions?.length);
-  const hasContent = html.replace(/<[^>]*>/g, " ").trim().length > 0;
   const metaBits = [
     shortModelName(modelOptions, m.meta?.model),
     effortLabelForModel(
@@ -714,10 +721,7 @@ export function Message({
         />
       ) : null}
       {hasContent ? (
-        <div
-          className="post-body md"
-          dangerouslySetInnerHTML={{ __html: html }}
-        />
+        <RichText text={m.content ?? ""} className="post-body md" />
       ) : m.meta?.trace && !hasAsk ? (
         <div className="trace-note">{m.meta?.error || "Ход не завершён."}</div>
       ) : null}
@@ -829,10 +833,6 @@ export function TurnStage({ turn, stage, shown, elapsed, busy, onStop }) {
   useEffect(() => {
     if (started) setOpen(false);
   }, [started]);
-  const html = useMemo(
-    () => markdownToHtml(text.slice(0, shown)),
-    [text, shown],
-  );
   return (
     <article className={"post post--live" + (busy ? " is-busy" : "")}>
       <header className="post-head">
@@ -870,9 +870,7 @@ export function TurnStage({ turn, stage, shown, elapsed, busy, onStop }) {
         />
       )}
       {started ? (
-        <div className="post-body md live-md" aria-busy="true">
-          <div dangerouslySetInnerHTML={{ __html: html }} />
-        </div>
+        <RichText text={text.slice(0, shown)} className="post-body md live-md" />
       ) : stage.hint ? (
         <p className="wait-hint">{stage.hint}</p>
       ) : null}

@@ -12,6 +12,7 @@ const ALLOWED = [
   "datetime",
   "file_inspect",
   "ask_user",
+  "visualize",
 ];
 const DEFAULTS = {
   web_search: true,
@@ -20,6 +21,7 @@ const DEFAULTS = {
   datetime: true,
   file_inspect: true,
   ask_user: true,
+  visualize: true,
 };
 
 function normalizeTools(raw) {

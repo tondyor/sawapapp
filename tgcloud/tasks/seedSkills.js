@@ -4,8 +4,9 @@ import { db } from "sdk";
 import { eq } from "sdk/db";
 import { skills } from "../schema.js";
 import * as cryptoMarketAnalysis from "../lib/skills/cryptoMarketAnalysis.js";
+import * as diagrams from "../lib/skills/diagrams.js";
 
-const SKILLS = [cryptoMarketAnalysis];
+const SKILLS = [cryptoMarketAnalysis, diagrams];
 // Прежние slug'и, которые переименованы: после сида удаляем, чтобы не
 // оставалось дубля включённого скилла под старым именем.
 const LEGACY_SLUGS = ["crypto-market-analysis"];
