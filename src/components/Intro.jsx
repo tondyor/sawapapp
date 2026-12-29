@@ -66,7 +66,6 @@ const BRAND = {
   spread: 0.16, // насколько буквы раздвинуты на старте (доля от offset от центра)
   spreadSettle: 900, // мс: стягивание трекинга
 };
-const RULE = { t0: 760, dur: 460 };
 const WORDS = { t0: 800, stagger: 105, dur: 520 };
 const BLOOM = { t0: 930, attack: 180, release: 640 }; // синхронно с глазами совы
 const GLINT = { t0: 1560, dur: 640, amp: 0.4 };
@@ -276,18 +275,6 @@ export default function Intro({
           els.beam.style.transform = `translate3d(${xLeft.toFixed(1)}px, -50%, 0)`;
         }
 
-        // Линейка под названием: раскрывается из центра, светится на вспышке.
-        if (els.rule) {
-          const rp = clamp01((tMs - RULE.t0) / RULE.dur);
-          els.rule.style.opacity = String(
-            easeOutCubic(clamp01(rp / 0.25)) * (0.85 + 0.15 * bloom),
-          );
-          els.rule.style.transform = `translateX(-50%) scaleX(${easeOutQuart(rp).toFixed(4)})`;
-          const rr = (g.fwPx * (0.02 + bloom * 0.03)).toFixed(1);
-          const ra = (0.35 + bloom * 0.4).toFixed(3);
-          els.rule.style.boxShadow = `0 0 ${rr}px rgba(120,146,255,${ra})`;
-        }
-
         // Слоган: слова поднимаются из-под масок, мягко светясь на подъёме.
         for (let i = 0; i < els.words.length; i++) {
           const wrap = els.words[i];
@@ -460,7 +447,6 @@ export default function Intro({
         ? Array.from(frame.querySelectorAll(".si-word-i"))
         : [],
       beam: frame ? frame.querySelector(".si-beam") : null,
-      rule: frame ? frame.querySelector(".si-rule") : null,
       // В стоп-кадре (?introAt=) рисуем ровно запрошенный момент таймлайна
       // даже при системном «уменьшить движение» — иначе кадр не проверить.
       reduced: frozen == null && reducedRef.current,
@@ -506,7 +492,6 @@ export default function Intro({
           ...els.words,
           ...els.wordInners,
           els.beam,
-          els.rule,
         ]) {
           if (!el) continue;
           el.style.opacity = "";
@@ -975,7 +960,6 @@ export default function Intro({
             ))}
           </div>
           <span className="si-beam" aria-hidden="true" />
-          <span className="si-rule" aria-hidden="true" />
           <div className="si-tagline" aria-label="ТВОЙ БЕСПЛАТНЫЙ АГЕНТ">
             {["ТВОЙ", "БЕСПЛАТНЫЙ", "АГЕНТ"].map((word, i) => (
               <span key={i} className="si-word" aria-hidden="true">

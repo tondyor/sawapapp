@@ -189,28 +189,6 @@
     opacity: 1;
   }
 }
-/* Тонкая светящаяся линейка под названием: раскрывается из центра после
-   прохода луча и отделяет SAWAP от совы. */
-.si-rule {
-  position: absolute;
-  top: calc(var(--brand-top) + var(--brand-size) * 1.26);
-  left: 50%;
-  width: 54%;
-  height: max(1px, calc(var(--fw) * 0.003));
-  border-radius: 999px;
-  background: linear-gradient(
-    90deg,
-    rgba(120, 144, 255, 0) 0%,
-    rgba(150, 172, 255, 0.55) 16%,
-    rgba(228, 235, 255, 0.95) 50%,
-    rgba(150, 172, 255, 0.55) 84%,
-    rgba(120, 144, 255, 0) 100%
-  );
-  opacity: 0;
-  transform: translateX(-50%) scaleX(0);
-  pointer-events: none;
-  will-change: transform, opacity;
-}
 /* ТВОЙ / БЕСПЛАТНЫЙ / АГЕНТ — под глазами (65.5–85.1% кадра: чистая чернота,
    свечение/глаза заканчиваются не ниже 48.6% высоты кадра). Тот же Inter
    Tight, что у SAWAP, но легче: среднее начертание 500 с широким трекингом;
@@ -259,11 +237,6 @@
      просит уменьшить движение. */
   .intro-si--frozen .si-beam {
     display: block;
-  }
-  .si-rule {
-    opacity: 0.85;
-    transform: translateX(-50%) scaleX(1);
-    will-change: auto;
   }
   .si-word {
     opacity: 1;
