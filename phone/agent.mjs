@@ -28,6 +28,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { cpus, freemem, totalmem, loadavg } from "node:os";
+import * as os from "node:os";
 import { fileURLToPath } from "node:url";
 import { deflateSync, inflateRawSync, inflateSync } from "node:zlib";
 
@@ -119,7 +120,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v42";
+export const AGENT_VERSION = "sawap-agent-v43";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -3341,10 +3342,51 @@ export function availableJobSlots({ maxJobs, occupied, freeBytes, totalBytes, cp
   else if (freeBytes < 1536 * 1024 * 1024 || load1 / cpuCount >= 0.7) limit = Math.min(limit, 2);
   return Math.max(0, limit - occupied);
 }
-function currentResourceSnapshot() {
-  return { freeBytes: freemem(), totalBytes: totalmem(), cpuCount: Math.max(1, cpus().length), load1: loadavg()[0] };
+export function currentResourceSnapshot() {
+  const read = fn => { try { return fn(); } catch (_) { return null; } };
+  const total = read(totalmem);
+  const totalBytes = Number.isSafeInteger(total) && total > 0 ? total : null;
+  let freeBytes = null;
+  if (["linux", "android"].includes(process.platform)) {
+    const meminfo = read(() => readFileSync("/proc/meminfo", "utf8"));
+    const match = typeof meminfo === "string" && /^MemAvailable:\s+(\d+)\s+kB\s*$/m.exec(meminfo);
+    const bytes = match ? Number(match[1]) * 1024 : NaN;
+    if (Number.isSafeInteger(bytes) && bytes >= 0 && (totalBytes == null || bytes <= totalBytes)) freeBytes = bytes;
+  }
+  if (freeBytes == null) {
+    const value = read(freemem);
+    if (Number.isSafeInteger(value) && value >= 0 && (totalBytes == null || value <= totalBytes)) freeBytes = value;
+  }
+  let cpuCount = read(() => os.availableParallelism?.());
+  if (!Number.isSafeInteger(cpuCount) || cpuCount < 1) cpuCount = read(() => cpus().length);
+  if (!Number.isSafeInteger(cpuCount) || cpuCount < 1 || cpuCount > 65536) cpuCount = null;
+  const load = read(() => loadavg()[0]);
+  const load1 = Number.isFinite(load) && load >= 0 ? load : null;
+  const android = process.platform === "android" || /\/com\.termux\//.test(process.env.PREFIX || "");
+  return { freeBytes, totalBytes, cpuCount, load1, android };
 }
-export function createJobRuntime({ store, journal, run = runTask, send = events => manageRun("endpoints/jobIngest", JOB_INGEST_MODULE, { events }), check = job => manageRun("endpoints/jobStatus", JOB_STATUS_MODULE, { jobId: job.jobId, tgId: job.tgId, conversationId: job.conversationId, attemptId: job.attemptId }), resources = currentResourceSnapshot, maxBatchBytes = 1200 * 1024 }) {
+
+// При отсутствии метрик остаётся один ограниченный слот, но известное
+// критическое давление памяти или процессора по-прежнему запрещает приём.
+export function jobCapacityDecision({ maxJobs, occupied, freeBytes, totalBytes, cpuCount, load1, android = false }) {
+  if (!Number.isSafeInteger(maxJobs) || maxJobs < 1 || !Number.isSafeInteger(occupied) || occupied < 0) return { freeSlots: 0, reason: "limits" };
+  if (occupied >= maxJobs) return { freeSlots: 0, reason: "occupied" };
+  const freeKnown = Number.isFinite(freeBytes) && freeBytes >= 0;
+  const totalKnown = Number.isFinite(totalBytes) && totalBytes > 0;
+  const cpuKnown = Number.isFinite(cpuCount) && cpuCount >= 1;
+  const loadKnown = Number.isFinite(load1) && load1 >= 0;
+  if (freeKnown && (freeBytes < 256 * 1024 ** 2 || (totalKnown && freeBytes / totalBytes < 0.06))) return { freeSlots: 0, reason: "memory" };
+  if (!android && cpuKnown && loadKnown && load1 / cpuCount >= 1.5) return { freeSlots: 0, reason: "cpu" };
+  if (!freeKnown || !totalKnown || !cpuKnown || !loadKnown || freeBytes > totalBytes) {
+    return { freeSlots: occupied === 0 ? 1 : 0, reason: occupied === 0 ? null : "metrics", limited: true };
+  }
+  // Android включает ожидающие I/O процессы в loadavg; сама по себе высокая
+  // нагрузка ограничивает параллелизм, но не блокирует пустую очередь.
+  const effectiveLoad = android ? Math.min(load1, cpuCount) : load1;
+  const freeSlots = availableJobSlots({ maxJobs, occupied, freeBytes, totalBytes, cpuCount, load1: effectiveLoad });
+  return { freeSlots, reason: freeSlots ? null : "occupied" };
+}
+export function createJobRuntime({ store, journal, run = runTask, send = events => manageRun("endpoints/jobIngest", JOB_INGEST_MODULE, { events }), check = job => manageRun("endpoints/jobStatus", JOB_STATUS_MODULE, { jobId: job.jobId, tgId: job.tgId, conversationId: job.conversationId, attemptId: job.attemptId }), resources = currentResourceSnapshot, ready = () => true, maxBatchBytes = 1200 * 1024 }) {
   const running = new Map();
   let sending = false;
   let timer = null;
@@ -3403,7 +3445,11 @@ export function createJobRuntime({ store, journal, run = runTask, send = events 
       if (prior && (prior.jobId !== String(job.jobId) || prior.tgId !== String(job.tgId) || prior.conversationId !== String(job.conversationId))) throw new Error("attempt identity conflict");
       if (prior?.terminal && !store.list().some(j => j.attemptId === job.attemptId)) return false;
       const alreadyStored = store.list().some(j => j.attemptId === job.attemptId);
-      if (!alreadyStored && availableJobSlots({ maxJobs: store.maxJobs, occupied: store.count(), ...resources() }) < 1) throw new Error("job capacity reached");
+      if (!alreadyStored) {
+        const decision = jobCapacityDecision({ ...resources(), maxJobs: store.maxJobs, occupied: store.count() });
+        if (!ready() || decision.freeSlots < 1) throw new Error("job capacity reached");
+        if (decision.limited && Buffer.byteLength(JSON.stringify(job)) > 1024 * 1024) throw new Error("job too large for available metrics");
+      }
       const added = store.accept(job); start(job); return added;
     },
     recover() {
@@ -3472,7 +3518,15 @@ export function createJobRuntime({ store, journal, run = runTask, send = events 
     },
     flush,
     busy() { return store.count() > 0 || journal.events.length > 0; },
-    capacity() { return { freeSlots: availableJobSlots({ maxJobs: store.maxJobs, occupied: store.count(), ...resources() }), maxBatchBytes }; },
+    capacity() {
+      const snapshot = resources();
+      const occupied = store.count();
+      const isReady = Boolean(ready());
+      const decision = jobCapacityDecision({ ...snapshot, maxJobs: store.maxJobs, occupied });
+      const freeSlots = isReady ? decision.freeSlots : 0;
+      const metric = n => Number.isFinite(n) && n >= 0 ? n : 0;
+      return { freeSlots, maxBatchBytes, freeMiB: Math.floor(metric(snapshot.freeBytes) / 1024 ** 2), totalMiB: Math.floor(metric(snapshot.totalBytes) / 1024 ** 2), cpuCount: metric(snapshot.cpuCount), load1: metric(snapshot.load1), occupied, ready: Number(isReady), ...(!freeSlots ? { reason: isReady ? decision.reason : "secret" } : {}) };
+    },
   };
 }
 
@@ -4322,7 +4376,7 @@ function main() {
   }
   try {
     const dir = path.join(HOME, ".sawap", "queue");
-    jobRuntime = createJobRuntime({ store: new DurableJobStore(path.join(dir, "jobs")), journal: new EventJournal(path.join(dir, "events")) });
+    jobRuntime = createJobRuntime({ store: new DurableJobStore(path.join(dir, "jobs")), journal: new EventJournal(path.join(dir, "events")), ready: () => /^[0-9a-f]{64}$/.test(cfg?.relaySecret ?? cfg?.RELAY_SECRET ?? "") });
     jobRuntime.recover();
   } catch (e) {
     log("FATAL: повреждена или недоступна очередь заданий", String(e?.message ?? e).slice(0, 120));

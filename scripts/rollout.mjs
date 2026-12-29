@@ -32,26 +32,33 @@ export default async function(input) {
   const has = await all("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='jobs'");
   const hasJobs = Number(has[0]?.n) === 1;
   if (input.mode === "status") {
-    const entries = await all("SELECT key,value FROM settings WHERE key IN ('JOB_QUEUE_ENABLED','JOB_QUEUE_ACCEPTING','PHONE_AGENT_VERSION','PHONE_STATE','PHONE_STATE_AT','PHONE_CAPACITY','PHONE_CAPACITY_AT','RELAY_LAST_SEEN','PHONE_RELAY_URL')");
+    const entries = await all("SELECT key,value FROM settings WHERE key IN ('JOB_QUEUE_ENABLED','JOB_QUEUE_ACCEPTING','PHONE_AGENT_VERSION','PHONE_STATE','PHONE_STATE_AT','PHONE_CAPACITY','PHONE_CAPACITY_AT','PHONE_TUNNEL_OK','RELAY_LAST_SEEN','PHONE_RELAY_URL')");
     const s = Object.fromEntries(entries.map(r => [r.key,r.value]));
     let state = {}, cap = {}; try { state = JSON.parse(s.PHONE_STATE || "{}"); } catch (_) {} try { cap = JSON.parse(s.PHONE_CAPACITY || "{}"); } catch (_) {}
     const version = x => typeof x === 'string' && /^(?:sawap-agent-)?v?[0-9]+(?:\\.[0-9]+){0,3}$/.test(x) ? x : null;
     const age = x => { const n = Number(x); return Number.isFinite(n) && n > 0 ? Math.max(0,Math.floor((Date.now()-n)/1000)) : null; };
     const counts = rows => { const allowed = ["planning","generating","preparing","queued","dispatching","running","waiting_question","result_ready","finalizing","done","error","stopped"]; const out = {}; for (const r of rows) { const k = allowed.includes(r.status) ? r.status : "other"; out[k] = (out[k] || 0) + Number(r.n); } return out; };
+    const number = x => typeof x === "number" && Number.isFinite(x) && x >= 0 ? x : null;
+    const boolean = x => typeof x === "boolean" ? x : null;
+    const safeZeroCodes = ["limits", "occupied", "memory", "cpu", "metrics", "secret"];
+    const zero = typeof cap.reason === "string" && safeZeroCodes.includes(cap.reason) ? cap.reason : null;
+    const ready = cap.ready === true || cap.ready === 1 ? true : cap.ready === false || cap.ready === 0 ? false : null;
     const turns = await all("SELECT status,count(*) AS n FROM turns WHERE status NOT IN ('done','error','stopped') GROUP BY status");
     const jobs = hasJobs ? await all("SELECT status,count(*) AS n FROM jobs GROUP BY status") : null;
-    return { activeTurns:counts(turns), jobs:jobs === null ? null : counts(jobs), enabled:s.JOB_QUEUE_ENABLED === '1', accepting:s.JOB_QUEUE_ACCEPTING === '1', announcedVersion:version(s.PHONE_AGENT_VERSION), runningVersion:version(state.agentVersion), heartbeatAgeSeconds:age(s.RELAY_LAST_SEEN), stateAgeSeconds:age(s.PHONE_STATE_AT), capacityAgeSeconds:age(s.PHONE_CAPACITY_AT), freeSlots:cap.freeSlots != null && Number.isFinite(Number(cap.freeSlots)) ? Number(cap.freeSlots) : null, hasRelayUrl:!!s.PHONE_RELAY_URL };
+    return { activeTurns:counts(turns), jobs:jobs === null ? null : counts(jobs), enabled:s.JOB_QUEUE_ENABLED === '1', accepting:s.JOB_QUEUE_ACCEPTING === '1', announcedVersion:version(s.PHONE_AGENT_VERSION), runningVersion:version(state.agentVersion), heartbeatAgeSeconds:age(s.RELAY_LAST_SEEN), stateAgeSeconds:age(s.PHONE_STATE_AT), capacityAgeSeconds:age(s.PHONE_CAPACITY_AT), freeSlots:number(cap.freeSlots), freeMiB:number(cap.freeMiB), totalMiB:number(cap.totalMiB), cpuCount:number(cap.cpuCount), load1:number(cap.load1), occupied:number(cap.occupied), ready, zero, tunnelOk:s.PHONE_TUNNEL_OK == null ? null : s.PHONE_TUNNEL_OK === '1', underSupervisor:boolean(state.underSupervisor), runShHasWakeLock:boolean(state.guards?.runShHasWakeLock), hasRelayUrl:!!s.PHONE_RELAY_URL };
   }
   if (input.mode === "smoke") {
     if (!hasJobs) return null;
-    const rows = await all("SELECT j.status AS job_status,j.answer_text,j.conversation_id,j.request_id,j.turn_id,j.request_snapshot,t.status AS turn_status FROM jobs j JOIN conversations c ON c.id=j.conversation_id AND c.tg_id=j.tg_id AND c.creation_request_id=j.request_id LEFT JOIN turns t ON t.turn_id=j.turn_id AND t.tg_id=j.tg_id AND t.conversation_id=j.conversation_id WHERE j.tg_id=1707415385 AND (j.turn_id=:identity OR j.request_id=:identity) AND j.request_id LIKE 'rollout-smoke-%'", {":identity":input.identity});
+    const rows = await all("SELECT j.status AS job_status,j.answer_text,j.conversation_id,j.request_id,j.turn_id,j.request_snapshot,j.job_id,j.attempt_id,j.event_seq,j.created_at,j.error,j.answer_message_id,t.status AS turn_status FROM jobs j JOIN conversations c ON c.id=j.conversation_id AND c.tg_id=j.tg_id AND c.creation_request_id=j.request_id LEFT JOIN turns t ON t.turn_id=j.turn_id AND t.tg_id=j.tg_id AND t.conversation_id=j.conversation_id WHERE j.tg_id=1707415385 AND (j.turn_id=:identity OR j.request_id=:identity) AND j.request_id LIKE 'rollout-smoke-%'", {":identity":input.identity});
     if (rows.length !== 1) return null;
     const r = rows[0];
     let snapshot; try { snapshot = JSON.parse(r.request_snapshot); } catch (_) { return null; }
     if (!/^rollout-smoke-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(r.request_id) || snapshot?.request?.text !== "Сколько будет 2 + 2? Ответь одним числом.") return null;
     const m = await all("SELECT role,count(*) AS n FROM messages WHERE tg_id=1707415385 AND conversation_id=:id GROUP BY role", {":id":r.conversation_id});
+    const finalRows = await all("SELECT count(*) AS n FROM messages WHERE tg_id=1707415385 AND conversation_id=:id AND id=:messageId AND job_id=:jobId AND role='assistant' AND content=:answer", {":id":r.conversation_id, ":messageId":r.answer_message_id, ":jobId":r.job_id, ":answer":r.answer_text});
+    const created = Number(r.created_at);
     const validStatus = x => ["planning","generating","preparing","queued","dispatching","running","waiting_question","result_ready","finalizing","done","error","stopped"].includes(x) ? x : null;
-    return {turnId:r.turn_id,requestId:r.request_id,jobStatus:validStatus(r.job_status),turnStatus:validStatus(r.turn_status),answer:r.answer_text, messages:{user:Number(m.find(x=>x.role==='user')?.n || 0),assistant:Number(m.find(x=>x.role==='assistant')?.n || 0)}};
+    return {turnId:r.turn_id,requestId:r.request_id,jobStatus:validStatus(r.job_status),turnStatus:validStatus(r.turn_status),hasAttemptId:typeof r.attempt_id === 'string' && r.attempt_id.length > 0,eventSeq:r.event_seq != null && Number.isSafeInteger(Number(r.event_seq)) && Number(r.event_seq) >= 0 ? Number(r.event_seq) : null,ageSeconds:Number.isFinite(created) && created > 0 ? Math.max(0,Math.floor((Date.now()-created)/1000)) : null,hasError:r.error != null && String(r.error).length > 0,finalMessageMatches:r.answer_message_id == null || r.answer_text == null ? null : Number(finalRows[0]?.n) === 1,answer:r.answer_text, messages:{user:Number(m.find(x=>x.role==='user')?.n || 0),assistant:Number(m.find(x=>x.role==='assistant')?.n || 0)}};
   }
   throw new Error("Неизвестный режим");
 }`;
@@ -93,7 +100,25 @@ export async function rollout(mode, token, arg, localSecret) {
         }
       }
     } catch (_) {}
-    return {...result, relaySecretModuleAvailable:secretModuleAvailable, relaySecretAvailable:secretAvailable, relaySecretMatches:secretMatches};
+    let tasks = {inSync:null,pending:null,enabled:null,paused:null};
+    try {
+      const response = await fetch(`https://cloud.telegram.org/${token.split(":")[0]}/manage/tasks`, {redirect:"error",headers:{Authorization:`Bearer ${token}`}});
+      if (response.ok) {
+        const payload = await response.json();
+        const data = payload?.result;
+        if (payload?.ok === true && data && typeof data === "object") {
+          tasks.inSync = typeof data.in_sync === "boolean" ? data.in_sync : null;
+          const pending = data.queue?.pending;
+          tasks.pending = typeof pending === "number" && Number.isSafeInteger(pending) && pending >= 0 ? pending : null;
+          if (data.schedules && typeof data.schedules === "object" && !Array.isArray(data.schedules)) {
+            const rows = Object.entries(data.schedules).filter(([name, schedule]) => name.startsWith("job-") && schedule && typeof schedule === "object" && !Array.isArray(schedule));
+            tasks.enabled = rows.filter(([,schedule]) => schedule.enabled !== false).length;
+            tasks.paused = rows.filter(([,schedule]) => schedule.paused === true).length;
+          }
+        }
+      }
+    } catch (_) {}
+    return {...result, tasks, relaySecretModuleAvailable:secretModuleAvailable, relaySecretAvailable:secretAvailable, relaySecretMatches:secretMatches};
   }
   if (mode === "--enable-queue" || mode === "--pause-queue") return inspect({mode:"flags",enable:mode === "--enable-queue"});
   if (mode === "--smoke-status") {
