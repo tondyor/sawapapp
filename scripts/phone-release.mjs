@@ -9,8 +9,8 @@
 //   1) пишет в settings телефона-сервера PHONE_AGENT_SHA / PHONE_AGENT_VERSION /
 //      PHONE_RELEASE_AT (страховка: телефон заберёт релиз по heartbeat, даже
 //      если был выключен в момент пуша);
-//   2) сразу POST <туннель>/update с X-SAWAP-KEY — телефон скачивает агента
-//      по SHA, проверяет и перезапускается.
+//   Телефон получает объявление по heartbeat, скачивает агента по SHA,
+//   проверяет и перезапускается.
 // Без смены версии скрипт выходит молча — обычный коммит телефон не трогает.
 import { readFileSync } from "node:fs";
 import { existsSync } from "node:fs";
@@ -24,7 +24,7 @@ const MANAGE_BASE = "https://cloud.telegram.org";
 // Самодостаточный модуль для manage/run: изолят видит только переданные
 // sources, поэтому импортов из репозитория здесь быть не должно.
 const RELEASE_MODULE_SRC = [
-  'import { db, fetch } from "sdk";',
+  'import { db } from "sdk";',
   'import { table, text, integer, sql } from "sdk/db";',
   'import { eq } from "sdk/db";',
   'const settings = table("settings", {',
@@ -54,18 +54,7 @@ const RELEASE_MODULE_SRC = [
   "    await db.insert(settings).values({ key: kv[0], value: String(kv[1] ?? '') })",
   "      .onConflictDoUpdate({ target: settings.key, set: { value: String(kv[1] ?? ''), updatedAt: now } }).run();",
   "  }",
-  '  const rel = await db.select().from(settings).where(eq(settings.key, "PHONE_RELAY_URL")).get();',
-  "  const url = String(rel?.value ?? '').replace(/\\/+$/, '');",
-  "  const phoneToken = String(input?.phoneToken ?? '');",
-  "  if (!url) return { ok: true, recorded: true, pushed: false, reason: 'no_tunnel_url' };",
-  "  if (!phoneToken) return { ok: true, recorded: true, pushed: false, reason: 'no_phone_token' };",
-  "  const res = await fetch(url + '/update', {",
-  "    method: 'POST',",
-  "    headers: { 'Content-Type': 'application/json', 'X-SAWAP-KEY': phoneToken },",
-  "    body: JSON.stringify({ sha, version }),",
-  "  });",
-  "  const text = await res.text();",
-  "  return { ok: true, recorded: true, pushed: true, phoneStatus: res.status, phone: text.slice(0, 300) };",
+  "  return { ok: true, recorded: true, pushed: false, reason: 'heartbeat' };",
   "}",
 ].join("\n");
 
@@ -133,7 +122,7 @@ async function announceRelease({ token, sha, version }) {
     body: JSON.stringify({
       module: "endpoints/phoneRelease",
       sources: { "endpoints/phoneRelease": RELEASE_MODULE_SRC },
-      args: { sha, version, phoneToken: token },
+      args: { sha, version },
     }),
   });
   const text = await res.text();

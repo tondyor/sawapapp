@@ -9,6 +9,7 @@ export const RELAY_TIMEOUT_MS = 12000;
 export async function postJson(fetchImpl, url, body, headers = {}, timeoutMs = RELAY_TIMEOUT_MS) {
   const init = {
     method: "POST",
+    redirect: "error",
     headers,
     body: JSON.stringify(body ?? {}),
   };

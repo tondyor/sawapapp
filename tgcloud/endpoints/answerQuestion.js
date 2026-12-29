@@ -9,6 +9,7 @@ export default async function (input, ctx) {
     return await answerQuestion({
       turnId,
       tgId: tgUser.id,
+      nonce: typeof input?.nonce === "string" ? input.nonce : null,
       answers: input?.answers,
     });
   } catch (e) {

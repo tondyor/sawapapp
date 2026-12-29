@@ -12,6 +12,7 @@ export default async function (input, ctx) {
   try {
     return await startTurn({
       tgUser,
+      requestId: input?.requestId,
       conversationId,
       text: "",
       fromMessageId: messageId,

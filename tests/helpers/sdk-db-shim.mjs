@@ -46,6 +46,10 @@ function cmpVals(a, b) {
 // Всё остальное — громкая ошибка: шим не должен молча «угадывать».
 function evalSql(cond, row) {
   const q = cond.strings.join("?");
+  if (/^EXISTS \(SELECT 1 FROM conversations c WHERE c\.id\s*=\s*\? AND c\.tg_id\s*=\s*\? AND c\.deleting_at IS NULL\)$/.test(q)) {
+    return rowsOf("conversations").some(c => eqVals(c.id, rowVal(row, cond.values[0])) &&
+      eqVals(c.tgId, rowVal(row, cond.values[1])) && c.deletingAt == null);
+  }
   const m = q.match(/json_extract\(\?,\s*'\$\.([A-Za-z0-9_]+)'\)\s*=\s*\?/);
   if (m) {
     let v = rowVal(row, cond.values[0]);

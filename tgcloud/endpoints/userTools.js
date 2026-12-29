@@ -1,5 +1,5 @@
 import { db } from "sdk";
-import { eq } from "sdk/db";
+import { eq, and } from "sdk/db";
 import { users } from "../schema.js";
 import { ensureUser } from "../lib/chat.js";
 
@@ -47,14 +47,14 @@ export default async function (input, ctx) {
       await db
         .update(users)
         .set({ tools: patch })
-        .where(eq(users.id, userRow.id))
+        .where(and(eq(users.id, userRow.id), eq(users.tgId, ctx.initData.user.id)))
         .run();
     }
   }
   const fresh = await db
     .select()
     .from(users)
-    .where(eq(users.id, userRow.id))
+    .where(and(eq(users.id, userRow.id), eq(users.tgId, ctx.initData.user.id)))
     .get();
   return { tools: normalizeTools(fresh?.tools ?? null) };
 }

@@ -13,6 +13,8 @@ import {
   errorText,
   fetchUserTools,
   fetchMe,
+  retryAmbiguous,
+  waitForNewSweep,
 } from "./lib/api.js";
 import {
   loadCachedOptions,
@@ -36,7 +38,6 @@ import {
   dismissAsk as apiDismissAsk,
 } from "./lib/api.js";
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Вопрос, который пользователь отменил на карточке (optimistic hide):
 // sweep не должен воскрешать его, пока сервер не подтвердил cancelled.
 const isDismissedAsk = (dismissed, cidKey, ask) =>
@@ -48,6 +49,7 @@ const isDismissedAsk = (dismissed, cidKey, ask) =>
   );
 
 function newTurnId() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
   return (
     "t-" +
     Date.now().toString(36) +
@@ -142,6 +144,7 @@ export default function App() {
   // Чат открывается оптимистично: сразу видео-заставка, история
   // подгружается следом. opening — пока данные чата в пути.
   const [opening, setOpening] = useState(false);
+  const [restoreFailed, setRestoreFailed] = useState(false);
   // Начальная заставка: играет при каждом открытии приложения, тап — пропуск.
   const [introGone, setIntroGone] = useState(false);
   // Видео-заставка при каждом открытии чата (новый или из истории):
@@ -173,15 +176,24 @@ export default function App() {
   // в шапке и шторки профиля.
   const [me, setMe] = useState(null);
   const [profileOpen, setProfileOpen] = useState(false);
-  const lastSent = useRef(null);
+  const lastSent = useRef({});
+  const retryAbort = useRef(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    retryAbort.current = controller;
+    return () => controller.abort();
+  }, []);
   // Монотонный номер последнего запроса открытия чата — защита от гонки
   // быстрых кликов по разным чатам.
   const openRequestRef = useRef(0);
   const turnMapRef = useRef({});
   const convIdRef = useRef(null);
+  const activeKeyRef = useRef("new-" + newTurnId());
   // Неудачные подряд вызовы sweepTurns: 5 подряд — интерфейс честно говорит,
   // что связи с сервером нет, вместо бесконечных точек.
   const sweepFails = useRef(0);
+  const sweepSequence = useRef(0);
+  const draftsRef = useRef(new Map());
   // Компактизация, по которой refetch истории уже сделан (upto) — защита
   // от повторных перезагрузок ленты на каждом sweep.
   const compactionRefetched = useRef(null);
@@ -245,11 +257,9 @@ export default function App() {
   }, []);
 
   const updateTurnMap = useCallback((fn) => {
-    setTurnMap((prev) => {
-      const next = fn(prev);
-      turnMapRef.current = next;
-      return next;
-    });
+    const next = fn(turnMapRef.current);
+    turnMapRef.current = next;
+    setTurnMap(next);
   }, []);
 
   useEffect(() => {
@@ -260,8 +270,23 @@ export default function App() {
   // UI показывает живой текст открытого чата и забирает готовые ответы.
   useEffect(() => {
     let alive = true;
+    let wake;
+    let wakePending = false;
+    const wait = (ms) => new Promise((resolve) => {
+      const timer = setTimeout(() => { wake = null; resolve(); }, ms);
+      wake = () => { clearTimeout(timer); wake = null; resolve(); };
+    });
+    const resume = () => {
+      if (document.hidden) return;
+      if (wake) wake();
+      else wakePending = true;
+    };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("sawap:refresh-turns", resume);
     (async () => {
       while (alive) {
+        if (document.hidden) { await wait(60000); continue; }
+        const sequence = ++sweepSequence.current;
         try {
           const res = await apiSweepTurns();
           if (!alive) break;
@@ -301,6 +326,8 @@ export default function App() {
           for (const t of list) {
             const cidKey = String(t.conversationId);
             const current = turnMapRef.current[cidKey];
+            // Старый снимок не должен перезаписать новый ход того же чата.
+            if (current?.turnId && current.turnId !== t.turnId) continue;
             if (
               t.status === "done" ||
               t.status === "error" ||
@@ -314,7 +341,7 @@ export default function App() {
                 finalizedTurns.current.clear();
               updateTurnMap((m) => {
                 const next = { ...m };
-                delete next[cidKey];
+                if (next[cidKey]?.turnId === t.turnId) delete next[cidKey];
                 return next;
               });
               if (String(convIdRef.current) === cidKey) {
@@ -354,22 +381,25 @@ export default function App() {
                   // Частичный ответ мог сохраниться — подтягиваем историю.
                   try {
                     const hist = await fetchHistory(Number(cidKey));
-                    setMessages(hist.messages ?? []);
-                    setCtxInfo(hist.context ?? null);
-                    setCompaction(hist.context?.compaction ?? null);
+                    if (String(convIdRef.current) === cidKey) {
+                      setMessages(hist.messages ?? []);
+                      setCtxInfo(hist.context ?? null);
+                      setCompaction(hist.context?.compaction ?? null);
+                    }
                   } catch (_) {}
                 }
                 if (t.status === "error")
                   setError(t.error ?? "Ответ не получен. Попробуйте ещё раз.");
               }
               refreshConversations();
-            } else if (String(convIdRef.current) === cidKey && !current) {
+            } else if (!current) {
               // Ход из прошлой сессии — подхватываем в открытом чате.
               updateTurnMap((m) => ({
                 ...m,
                 [cidKey]: {
                   turnId: t.turnId,
                   status: t.status,
+                  jobStatus: t.jobStatus,
                   answerText: t.answerText ?? "",
                   thinking: t.thinking ?? "",
                   stage: t.stage ?? null,
@@ -390,6 +420,8 @@ export default function App() {
                 [cidKey]: {
                   ...current,
                   status: t.status,
+                  jobStatus: t.jobStatus,
+                  turnId: t.turnId,
                   answerText: t.answerText ?? current.answerText ?? "",
                   thinking: t.thinking ?? current.thinking ?? "",
                   stage: t.stage ?? null,
@@ -404,6 +436,7 @@ export default function App() {
               }));
             }
           }
+          window.dispatchEvent(new CustomEvent("sawap:sweep-result", { detail: { sequence, ok: true } }));
           // Ручная компактизация («Сжать диалог»): живой статус блока
           // «Сжатие сессии» для открытого чата. sweep несёт только свежие
           // события (10 минут); при pending → done — один refetch истории:
@@ -449,29 +482,40 @@ export default function App() {
         } catch (_) {
           // Сервер/сеть не ответили: после пяти подряд сбоев показываем
           // спокойный статус вместо немых точек.
+          window.dispatchEvent(new CustomEvent("sawap:sweep-result", { detail: { sequence, ok: false } }));
           sweepFails.current += 1;
           if (sweepFails.current >= 5) setServerBusy(true);
         }
-        if (alive) await sleep(1500);
+        if (alive && wakePending) { wakePending = false; continue; }
+        if (alive) {
+          const active = turnMapRef.current[activeKeyRef.current];
+          await wait(active ? 1500 : Object.keys(turnMapRef.current).length ? 5000 : 15000);
+        }
       }
     })();
     return () => {
       alive = false;
+      wake?.();
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("sawap:refresh-turns", resume);
     };
   }, [updateTurnMap, refreshConversations]);
 
   const handleSend = useCallback(
-    async (text, attachments = null, ask = null) => {
-      const key = String(conversationId ?? "new");
-      if (opening) return; // история ещё грузится — ответ не должен её затереть
-      if (turnMapRef.current[key]) return; // этот чат уже считает
-      lastSent.current = { kind: "send", text, attachments, conversationId, ask };
+    async (text, attachments = null, ask = null, previous = null) => {
+      const key = activeKeyRef.current;
+      if (opening || restoreFailed) return false; // история ещё грузится — ответ не должен её затереть
+      if ((!previous && turnMapRef.current[key]) || (askCard && !ask)) return false; // этот чат уже считает
+      const requestId = previous?.requestId ?? newTurnId();
+      const tmpId = `tmp-${requestId}`;
+      const request = previous ?? { text, conversationId, attachments, model: modelSel?.model, effort: modelSel?.effort, ask, requestId };
+      lastSent.current[key] = { kind: "send", ...request };
       // Повторная отправка после сбоя: прежняя «не отправлено» уходит,
       // чтобы в ленте не осталось двух одинаковых сообщений.
       setMessages((prev) => [
-        ...prev.filter((m) => !m.meta?.failed),
+        ...prev.filter((m) => !m.meta?.failed && m.id !== tmpId),
         {
-          id: `tmp-${Date.now()}`,
+          id: tmpId,
           role: "user",
           content: text,
           meta: attachments?.length ? { attachments } : null,
@@ -495,14 +539,7 @@ export default function App() {
         },
       }));
       try {
-        const st = await apiStartTurn({
-          text,
-          conversationId,
-          attachments,
-          model: modelSel?.model,
-          effort: modelSel?.effort,
-          ask,
-        });
+        const st = await retryAmbiguous(() => apiStartTurn(request), () => setServerBusy(true), undefined, retryAbort.current?.signal);
         updateTurnMap((m) => {
           const e = m[key] ?? {
             turnId: null,
@@ -521,47 +558,47 @@ export default function App() {
             },
           };
         });
-        setConversationId(st.conversationId ?? conversationId);
+        if (st.conversationId != null && lastSent.current[key]) {
+          lastSent.current[String(st.conversationId)] = lastSent.current[key];
+          if (key !== String(st.conversationId)) delete lastSent.current[key];
+        }
+        if (activeKeyRef.current === key) {
+          setConversationId(st.conversationId ?? conversationId);
+          convIdRef.current = st.conversationId ?? conversationId;
+          activeKeyRef.current = String(st.conversationId ?? conversationId);
+        }
         // Новый диалог получает серверное название сразу после первого
         // сообщения — подтягиваем его в шапку, не дожидаясь финала ответа.
         refreshConversations();
-        setMessages((prev) =>
-          prev.map((m) =>
-            String(m.id).startsWith("tmp-")
-              ? { ...m, id: st.userMessageId ?? `u-${st.turnId}` }
-              : m,
-          ),
+        if (String(convIdRef.current) === String(st.conversationId)) setMessages((prev) =>
+          prev.map((m) => m.id === tmpId ? { ...m, id: st.userMessageId ?? `u-${st.turnId}` } : m),
         );
+        window.dispatchEvent(new Event("sawap:refresh-turns"));
+        return true;
       } catch (e) {
+        if (e?.type === "ABORTED") return false;
+        if (e?.type === "DELIVERY_UNKNOWN") {
+          if (activeKeyRef.current === key) setError("Не удалось подтвердить отправку. Повторите проверку соединения.");
+          return false;
+        }
         updateTurnMap((m) => {
           const next = { ...m };
           delete next[key];
           return next;
         });
-        // Сообщение не исчезает из ленты: остаётся с пометкой «Не отправлено»
-        // и кнопкой «Повторить». Текст пользователя никогда не теряется.
-        const reason = errorText(e);
-        setMessages((prev) =>
-          prev.map((m) =>
-            String(m.id).startsWith("tmp-")
-              ? {
-                  ...m,
-                  meta: {
-                    ...(m.meta ?? {}),
-                    failed: true,
-                    failReason: reason,
-                  },
-                }
-              : m,
-          ),
-        );
+        if (activeKeyRef.current === key) {
+          setMessages((prev) => prev.filter((m) => m.id !== tmpId));
+          delete lastSent.current[activeKeyRef.current];
+          setError(errorText(e));
+        }
+        return false;
       }
     },
-    [conversationId, updateTurnMap, modelSel, opening],
+    [conversationId, updateTurnMap, modelSel, opening, restoreFailed, askCard],
   );
 
   const handleStopTurn = useCallback(async () => {
-    const key = String(convIdRef.current ?? "new");
+    const key = activeKeyRef.current;
     const tid = turnMapRef.current[key]?.turnId;
     if (!tid) return;
     try {
@@ -575,10 +612,12 @@ export default function App() {
       const cid = convIdRef.current;
       if (cid) {
         const hist = await fetchHistory(cid);
-        setMessages(hist.messages ?? []);
-        setCtxInfo(hist.context ?? null);
-        setCompaction(hist.context?.compaction ?? null);
-        setAskCard(hist.ask ?? null);
+        if (String(convIdRef.current) === String(cid)) {
+          setMessages(hist.messages ?? []);
+          setCtxInfo(hist.context ?? null);
+          setCompaction(hist.context?.compaction ?? null);
+          setAskCard(hist.ask ?? null);
+        }
       }
     } catch (_) {}
   }, [updateTurnMap]);
@@ -586,45 +625,29 @@ export default function App() {
   // Ответ на живую карточку ask_user: сервер доставит его телефону вебхуком,
   // ход продолжится сам. Карточку прячем сразу (optimistic answered — вопрос
   // уходит трассой в «Ход размышлений»); при ошибке возвращаем карточку.
-  const handleAnswerAsk = useCallback(
-    async (turnId, answers) => {
-      if (!turnId) return;
-      const key = String(convIdRef.current ?? "new");
-      const prevAsk = turnMapRef.current[key]?.askUser ?? null;
+  const handleAnswerAsk = useCallback(async (turnId, nonce, answers) => {
+    if (!turnId) return;
+    const key = activeKeyRef.current;
+    setAskBusy(true);
+    try {
+      const result = await apiAnswerQuestion({ turnId, nonce, answers });
+      if (result?.ok === false) {
+        if (activeKeyRef.current === key) setError("Этот вопрос уже изменился. Обновляем состояние диалога.");
+        window.dispatchEvent(new Event("sawap:refresh-turns"));
+        return;
+      }
       updateTurnMap((m) => {
         const cur = m[key];
-        if (!cur?.askUser) return m;
-        return {
-          ...m,
-          [key]: {
-            ...cur,
-            askUser: {
-              ...cur.askUser,
-              state: "answered",
-              answers,
-              answeredAt: Date.now(),
-            },
-          },
-        };
+        if (cur?.turnId !== turnId || cur.askUser?.nonce !== nonce) return m;
+        return { ...m, [key]: { ...cur, askUser: { ...cur.askUser, state: "answered", answers, answeredAt: Date.now() } } };
       });
-      setAskBusy(true);
-      try {
-        await apiAnswerQuestion({ turnId, answers });
-      } catch (e) {
-        if (prevAsk) {
-          updateTurnMap((m) => {
-            const cur = m[key];
-            if (!cur) return m;
-            return { ...m, [key]: { ...cur, askUser: prevAsk } };
-          });
-        }
-        setError(errorText(e));
-      } finally {
-        setAskBusy(false);
-      }
-    },
-    [updateTurnMap],
-  );
+      window.dispatchEvent(new Event("sawap:refresh-turns"));
+    } catch (e) {
+      if (activeKeyRef.current === key) setError(errorText(e));
+    } finally {
+      if (activeKeyRef.current === key) setAskBusy(false);
+    }
+  }, [updateTurnMap]);
 
   // «Отмена» на карточке вопросов: прячем карточку сразу (optimistic — и
   // idle-карточку, и live-вопрос в turnMap помечаем cancelled, чтобы он
@@ -635,7 +658,7 @@ export default function App() {
   const handleDismissAsk = useCallback(
     async (turnId, askedAt) => {
       const conversationId = convIdRef.current;
-      const key = String(conversationId ?? "new");
+      const key = activeKeyRef.current;
       const prevAsk = turnMapRef.current[key]?.askUser ?? null;
       askDismissedRef.current = { convId: key, askedAt: Number(askedAt) || 0 };
       setAskCard(null);
@@ -696,21 +719,19 @@ export default function App() {
     startChatSplash();
     openRequestRef.current += 1; // отменить «загрузку» открывающегося чата
     setOpening(false);
+    setRestoreFailed(false);
     setMessages([]);
     setError(null);
     setStoppedAt(null);
     askDismissedRef.current = null;
     setAskCard(null);
-    lastSent.current = null;
+    delete lastSent.current[activeKeyRef.current];
     setCtxInfo({ tokens: 0, isEstimate: false });
     setCompaction(null);
     setConversationId(null);
-    // Фоновые ходы других чатов НЕ трогаем: они идут параллельно.
-    updateTurnMap((m) => {
-      const next = { ...m };
-      delete next.new;
-      return next;
-    });
+    convIdRef.current = null;
+    activeKeyRef.current = "new-" + newTurnId();
+    // Фоновые ходы других чатов продолжаются.
   }, [updateTurnMap, startChatSplash]);
 
   const handleOpenConversation = useCallback(async (id) => {
@@ -720,17 +741,25 @@ export default function App() {
     setStoppedAt(null);
     askDismissedRef.current = null;
     setAskCard(null);
+    setAskBusy(false);
     const req = ++openRequestRef.current;
     // Открываем чат сразу: видео-заставка, лента догружается следом.
     // Если ролик кончился раньше истории — в центре кольцо загрузки.
+    const floor = sweepSequence.current;
+    const sweepResult = waitForNewSweep(window, floor);
     setConversationId(id);
+    convIdRef.current = id;
+    activeKeyRef.current = String(id);
+    window.dispatchEvent(new Event("sawap:refresh-turns"));
     setMessages([]);
     setCtxInfo(null);
     setCompaction(null);
     setOpening(true);
+    setRestoreFailed(false);
     try {
-      const hist = await fetchHistory(id);
-      if (openRequestRef.current !== req) return; // открыли другой чат
+      const [hist, synced] = await Promise.all([fetchHistory(id), sweepResult]);
+      if (openRequestRef.current !== req) return;
+      if (!synced) throw new Error("Не удалось восстановить состояние диалога. Повторите открытие."); // открыли другой чат
       setConversationId(hist.conversationId ?? id);
       setMessages(hist.messages ?? []);
       setCtxInfo(hist.context ?? null);
@@ -741,6 +770,7 @@ export default function App() {
       // История не загрузилась — честно говорим об этом в открытом чате,
       // кнопка «Повторить» в ленте переоткроет диалог.
       setMessages([]);
+      setRestoreFailed(true);
       setError(errorText(e));
     } finally {
       if (openRequestRef.current === req) setOpening(false);
@@ -822,15 +852,15 @@ export default function App() {
         setConversationId(null);
         setMessages([]);
         setError(null);
-        lastSent.current = null;
+        delete lastSent.current[activeKeyRef.current];
       }
     } catch (_) {}
   }, [confirmDelete, conversationId, updateTurnMap]);
 
   const handleEditSave = useCallback(
-    async (messageId, content) => {
-      const key = String(conversationId ?? "new");
-      if (turnMapRef.current[key]) return;
+    async (messageId, content, previous = null) => {
+      const key = activeKeyRef.current;
+      if (!previous && turnMapRef.current[key]) return;
       setError(null);
       askDismissedRef.current = null;
       setAskCard(null);
@@ -844,13 +874,17 @@ export default function App() {
         },
       }));
       try {
-        const res = await editMsg({
+        const requestId = newTurnId();
+        const editRequest = previous ?? {
           messageId,
           content,
+          requestId,
           turnId: newTurnId(),
           model: modelSel?.model,
           effort: modelSel?.effort,
-        });
+        };
+        lastSent.current[key] = { kind: "edit", messageId, content, conversationId, request: editRequest };
+        const res = await retryAmbiguous(() => editMsg(editRequest), () => setServerBusy(true), undefined, retryAbort.current?.signal);
         // Откат пересёк точку сжатия — сжатой версии больше нет, блок
         // «Сжатие сессии» исчезает (его якорь удалён вместе с хвостом).
         if (res?.compactionInvalidated) setCompaction(null);
@@ -875,6 +909,11 @@ export default function App() {
         setEditContent("");
         refreshConversations();
       } catch (e) {
+        if (e?.type === "ABORTED") return;
+        if (e?.type === "DELIVERY_UNKNOWN") {
+          if (activeKeyRef.current === key) setError("Не удалось подтвердить отправку. Повторите проверку соединения.");
+          return;
+        }
         updateTurnMap((m) => {
           const next = { ...m };
           delete next[key];
@@ -887,10 +926,10 @@ export default function App() {
   );
 
   const handleRegenerate = useCallback(
-    async (messageId) => {
-      const key = String(conversationId ?? "new");
-      if (!conversationId || turnMapRef.current[key]) return;
-      lastSent.current = { kind: "regenerate", messageId, conversationId };
+    async (messageId, previous = null) => {
+      const key = activeKeyRef.current;
+      if (!conversationId || (!previous && turnMapRef.current[key])) return;
+      lastSent.current[key] = { kind: "regenerate", messageId, conversationId };
       setError(null);
       setStoppedAt(null);
       askDismissedRef.current = null;
@@ -905,12 +944,15 @@ export default function App() {
         },
       }));
       try {
-        const st = await apiRegenerateFrom({
+        const regenRequest = previous ?? {
+          requestId: newTurnId(),
           conversationId,
           messageId,
           model: modelSel?.model,
           effort: modelSel?.effort,
-        });
+        };
+        lastSent.current[key] = { kind: "regenerate", messageId, conversationId, request: regenRequest };
+        const st = await retryAmbiguous(() => apiRegenerateFrom(regenRequest), () => setServerBusy(true), undefined, retryAbort.current?.signal);
         // Откат пересёк точку сжатия — сжатой версии больше нет, блок
         // «Сжатие сессии» исчезает (его якорь удалён вместе с хвостом).
         if (st?.compactionInvalidated) setCompaction(null);
@@ -934,6 +976,11 @@ export default function App() {
         });
         refreshConversations();
       } catch (e) {
+        if (e?.type === "ABORTED") return;
+        if (e?.type === "DELIVERY_UNKNOWN") {
+          if (activeKeyRef.current === key) setError("Не удалось подтвердить отправку. Повторите проверку соединения.");
+          return;
+        }
         updateTurnMap((m) => {
           const next = { ...m };
           delete next[key];
@@ -948,23 +995,27 @@ export default function App() {
   // «Повторить» у ошибки: повторяет последнее действие (отправку или
   // перегенерацию), а не всегда шлёт текст заново.
   const handleRetry = useCallback(() => {
-    const last = lastSent.current;
+    const last = lastSent.current[activeKeyRef.current];
+    if (last?.kind === "edit" && String(last.conversationId) === String(conversationId)) {
+      handleEditSave(last.messageId, last.content, last.request);
+      return;
+    }
     if (last?.kind === "regenerate") {
       if (conversationId && String(last.conversationId) === String(conversationId)) {
-        handleRegenerate(last.messageId);
+        handleRegenerate(last.messageId, last.request);
       } else {
         setError(null);
       }
       return;
     }
     if (last?.text) {
-      handleSend(last.text, last.attachments ?? null, last.ask ?? null);
+      handleSend(last.text, last.attachments ?? null, last.ask ?? null, last);
       return;
     }
     // Не было отправки (ошибка загрузки истории) — переоткрываем чат.
     if (conversationId) handleOpenConversation(conversationId);
     else setError(null);
-  }, [handleSend, handleRegenerate, handleOpenConversation, conversationId]);
+  }, [handleSend, handleEditSave, handleRegenerate, handleOpenConversation, conversationId]);
 
   // Выбор из шторки значка «S»: приводится к набору модели и запоминается.
   const handlePickModel = useCallback(
@@ -976,7 +1027,7 @@ export default function App() {
     [modelOptions],
   );
 
-  const openTurn = turnMap[conversationId ?? "new"] ?? null;
+  const openTurn = turnMap[conversationId == null ? activeKeyRef.current : String(conversationId)] ?? null;
   // Название открытого диалога для первой строки шапки.
   const currentTitle =
     conversations.find((c) => String(c.id) === String(conversationId))?.title ??
@@ -1104,9 +1155,12 @@ export default function App() {
           <div className="loader">Загрузка…</div>
         ) : (
           <Chat
+            key={activeKeyRef.current}
+            draftKey={activeKeyRef.current}
+            drafts={draftsRef.current}
             conversationId={conversationId}
             messages={messages}
-            opening={opening}
+            opening={opening || restoreFailed}
             sending={Boolean(openTurn)}
             error={error}
             onSend={handleSend}

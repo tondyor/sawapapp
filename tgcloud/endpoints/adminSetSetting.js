@@ -12,6 +12,9 @@ export default async function (input, ctx) {
   if (!ALLOWED_SETTING_KEYS.includes(key)) {
     throw new EndpointError("Недопустимый ключ настройки", { code: "BAD_KEY" });
   }
+  if (["JOB_QUEUE_ENABLED", "JOB_QUEUE_ACCEPTING"].includes(key) && !["0", "1"].includes(value)) {
+    throw new EndpointError("Допустимые значения: 0 или 1", { code: "BAD_VALUE" });
+  }
   await db
     .insert(settings)
     .values({ key, value })

@@ -4,7 +4,7 @@
 export const ADMIN_TG_IDS = [1707415385];
 
 // Не-секретные настройки, которые можно менять без деплоя (adminSetSetting).
-export const ALLOWED_SETTING_KEYS = ["DEFAULT_MODEL", "THINKING_EFFORT"];
+export const ALLOWED_SETTING_KEYS = ["DEFAULT_MODEL", "THINKING_EFFORT", "JOB_QUEUE_ENABLED", "JOB_QUEUE_ACCEPTING"];
 
 // Стиль общения и тон (профиль пользователя): РОВНО одно из трёх значений.
 // Постороннее значение в колонку не попадает: whitelist проверяют и

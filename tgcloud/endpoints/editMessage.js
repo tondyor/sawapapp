@@ -1,5 +1,5 @@
 import { db, EndpointError } from "sdk";
-import { eq } from "sdk/db";
+import { eq, and } from "sdk/db";
 import { conversations, messages } from "../schema.js";
 import {
   getConversationById,
@@ -23,38 +23,19 @@ export default async function (input, ctx) {
       { code: "TOO_LONG" },
     );
   }
-  const m = await db
-    .select()
-    .from(messages)
-    .where(eq(messages.id, messageId))
-    .get();
-  if (!m || m.tgId !== tgUser.id)
-    throw new EndpointError("Сообщение не найдено", { code: "NOT_FOUND" });
+  const m = await db.select().from(messages)
+    .where(and(eq(messages.id, messageId), eq(messages.tgId, tgUser.id))).get();
+  if (!m) throw new EndpointError("Сообщение не найдено", { code: "NOT_FOUND" });
   const conv = await getConversationById(m.conversationId, tgUser.id);
   if (!conv) throw new EndpointError("Диалог не найден", { code: "NOT_FOUND" });
-  if (m.role === "assistant") {
-    await db
-      .update(messages)
-      .set({ content })
-      .where(eq(messages.id, messageId));
-    return { updated: true, conversationId: conv.id };
-  }
-  const oldTitle = (conv.title ?? "").slice(0, 80);
-  await db.update(messages).set({ content }).where(eq(messages.id, messageId));
-  if (oldTitle && oldTitle === (m.content ?? "").slice(0, 80)) {
-    await db
-      .update(conversations)
-      .set({ title: content.slice(0, 80) })
-      .where(eq(conversations.id, conv.id));
-  }
-  const rewound = await rewindHistory(conv, messageId);
-  // Отредактированное сообщение перегенерируется на телефоне:
-  // тот же механизм, что и обычный ход.
+  if (m.role !== "user") throw new EndpointError("Можно изменить только сообщение пользователя", { code: "BAD_INPUT" });
   try {
     const st = await startTurn({
       tgUser,
       conversationId: conv.id,
       fromMessageId: messageId,
+      editContent: content,
+      requestId: input?.requestId,
       turnId,
       // Тот же выбор модели/уровня, что у обычного хода (значок «S»).
       model: typeof input?.model === "string" ? input.model.slice(0, 120) : undefined,
@@ -64,7 +45,7 @@ export default async function (input, ctx) {
       conversationId: conv.id,
       turnId: st.turnId,
       status: st.status,
-      compactionInvalidated: rewound.compactionInvalidated,
+      compactionInvalidated: st.compactionInvalidated,
     };
   } catch (e) {
     const msg = String(e?.message ?? e);

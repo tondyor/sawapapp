@@ -20,6 +20,7 @@ const sandbox = await createSandbox();
 after(() => sandbox.cleanup());
 
 const { sweepTurns } = await sandbox.import("lib/agent/turn.js");
+const { advanceTurn } = await sandbox.import("lib/agent/chain.js");
 const { relayUnavailable } = await sandbox.import("lib/relay.js");
 
 const NOW = Date.now();
@@ -51,7 +52,7 @@ function staleTurn(ageMs, over = {}) {
 
 const CONVS = [{ id: 1, tgId: TG, title: "Тест" }];
 const FRESH_RELAY = [
-  { key: "PHONE_RELAY_URL", value: "https://phone.test" },
+  { key: "PHONE_RELAY_URL", value: "https://phone.trycloudflare.com" },
   { key: "RELAY_LAST_SEEN", value: String(NOW) },
   { key: "PHONE_TUNNEL_OK", value: "1" },
 ];
@@ -178,7 +179,7 @@ test("ход с 130с тишины НЕ перевыдаётся (был бы п
   assert.equal(fetchCalls(state, "/task").length, 0, "задание ушло на телефон вопреки запасу");
 });
 
-test("ход с 190с тишины перевыдаётся (запас не бесконечен)", async () => {
+test("ход с 190с тишины не перевыдаётся и принимает поздний результат с прежним nonce", async () => {
   const state = seed({
     conversations: CONVS,
     settings: FRESH_RELAY,
@@ -186,7 +187,14 @@ test("ход с 190с тишины перевыдаётся (запас не б�
   });
   await sweepTurns({ tgId: TG });
   const turn = rowsOf(state, "turns")[0];
-  assert.notEqual(turn.llmCtx.nonce, "n1", "перевыдача не случилась");
-  assert.equal(turn.llmCtx.resent, 1);
-  assert.equal(fetchCalls(state, "/task").length, 1);
+  assert.equal(turn.llmCtx.nonce, "n1");
+  assert.equal(turn.llmCtx.resent, undefined);
+  assert.equal(turn.status, "generating");
+  assert.equal(fetchCalls(state, "/task").length, 0);
+  const result = await advanceTurn({ turnId: TID, tgId: TG, nonce: "n1", kind: "chat",
+    result: { content: "Поздний ответ" }, error: null });
+  assert.equal(result.done, true);
+  assert.equal(rowsOf(state, "turns")[0].status, "done");
+  assert.equal(rowsOf(state, "messages")[0].content, "Поздний ответ");
+  assert.equal(fetchCalls(state, "/task").length, 0);
 });

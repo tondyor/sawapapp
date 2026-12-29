@@ -26,7 +26,7 @@ function readEnv(root) {
   return out;
 }
 
-function collectSources(tgcloudDir, botToken) {
+function collectSources(tgcloudDir, botToken, relaySecret) {
   const sources = {};
   const walk = (dir) => {
     for (const name of readdirSync(dir)) {
@@ -43,7 +43,7 @@ function collectSources(tgcloudDir, botToken) {
   };
   walk(tgcloudDir);
   // Секрет живёт только в памяти превью-сервера.
-  sources["lib/secrets"] = `export const BOT_TOKEN = ${JSON.stringify(botToken)};\n`;
+  sources["lib/secrets"] = `export const BOT_TOKEN = ${JSON.stringify(botToken)};\nexport const RELAY_SECRET = ${JSON.stringify(relaySecret)};\n`;
   return sources;
 }
 
@@ -167,6 +167,18 @@ async function throttled(name, minMs, fn) {
   return p;
 }
 
+const ALLOWED_ENDPOINTS = new Set([
+  "answerQuestion", "deleteConversation", "getHistory", "listConversations", "listSkills", "me", "modelOptions", "newConversation", "renameConversation", "stopTurn", "sweepTurns", "userSettings", "userTools", "startTurn", "dismissAsk", "regenerate", "editMessage", "compactConversation",
+]);
+export function isSafePreviewRequest(req) {
+  const remote = req.socket?.remoteAddress;
+  if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(remote)) return false;
+  const host = String(req.headers.host || "").toLowerCase();
+  if (!/^(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/.test(host)) return false;
+  if (req.method !== "POST" || String(req.headers.origin || "").toLowerCase() !== `http://${host}`) return false;
+  return /^application\/json(?:\s*;|$)/i.test(String(req.headers["content-type"] || ""));
+}
+
 export function localApiPlugin() {
   return {
     name: "sawap-local-api",
@@ -177,6 +189,7 @@ export function localApiPlugin() {
       const env = readEnv(root);
       const token = env.TGCLOUD_TOKEN ?? "";
       const botToken = env.BOT_TOKEN ?? "";
+      const relaySecret = env.RELAY_SECRET ?? "";
       let user = null;
       let userError = "";
       if (token) {
@@ -203,7 +216,11 @@ export function localApiPlugin() {
         const m = /^\/api\/([A-Za-z_][A-Za-z0-9_]*)\/?$/.exec(
           (req.url ?? "").split("?")[0],
         );
-        if (!m || (req.method !== "POST" && req.method !== "GET")) return next();
+        if (!m) return next();
+        if (!isSafePreviewRequest(req) || !ALLOWED_ENDPOINTS.has(m[1])) {
+          res.statusCode = 403;
+          return res.end();
+        }
         const chunks = [];
         for await (const c of req) chunks.push(c);
         let input = {};
@@ -222,7 +239,7 @@ export function localApiPlugin() {
               runInCloud(
                 token,
                 `endpoints/${m[1]}`,
-                collectSources(tgcloudDir, botToken),
+                collectSources(tgcloudDir, botToken, relaySecret),
                 input,
                 {
                   initData: {
@@ -243,7 +260,7 @@ export function localApiPlugin() {
             getHistory: 20000,
           }[m[1]];
           const key =
-            m[1] === "getHistory" ? `getHistory:${input?.conversationId ?? "latest"}` : m[1];
+            m[1] === "getHistory" ? `${LOCAL_TG_ID}:getHistory:${input?.conversationId ?? "latest"}` : `${LOCAL_TG_ID}:${m[1]}`;
           const result = ttl ? await throttled(key, ttl, call) : await call();
           if (!ttl) lastRun.clear();
           send(200, { ok: true, result });

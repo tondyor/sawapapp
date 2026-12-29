@@ -12,7 +12,7 @@ export default async function (input, ctx) {
            (SELECT content FROM messages m WHERE m.conversation_id = c.id AND m.tg_id = ${tgUser.id} ORDER BY m.id DESC LIMIT 1) AS preview,
            (SELECT role    FROM messages m WHERE m.conversation_id = c.id AND m.tg_id = ${tgUser.id} ORDER BY m.id DESC LIMIT 1) AS previewRole
     FROM conversations c
-    WHERE c.tg_id = ${tgUser.id}
+    WHERE c.tg_id = ${tgUser.id} AND c.deleting_at IS NULL
     ORDER BY c.updated_at DESC
     LIMIT ${limit}
   `);

@@ -1,0 +1,80 @@
+import { db } from "sdk";
+import { and, eq } from "sdk/db";
+import { jobs } from "../schema.js";
+import { draftIdFor } from "./chatDraft.js";
+import { humanizeResultError } from "./agentErrors.js";
+
+// Сообщение вставляется только для актуальной версии своего диалога.
+// Уникальная пара messages.job_id/role позволяет повторить незавершённую
+// финализацию после сбоя между вставкой и связыванием с заданием.
+export const INSERT_FINAL_SQL = `INSERT INTO messages
+  (tg_id, conversation_id, role, content, meta, job_id, created_at)
+  SELECT j.tg_id, j.conversation_id, 'assistant', j.answer_text, :meta, j.job_id, :now
+  FROM jobs j JOIN conversations c ON c.id = j.conversation_id AND c.tg_id = j.tg_id
+  WHERE j.job_id = :jobId AND j.tg_id = :tgId AND j.conversation_id = :conversationId
+    AND j.status = 'result_ready' AND j.error IS NULL AND j.answer_text IS NOT NULL
+    AND c.deleting_at IS NULL AND c.history_version = j.history_version
+    AND EXISTS (SELECT 1 FROM messages m WHERE m.id = j.input_message_id
+      AND m.tg_id = j.tg_id AND m.conversation_id = j.conversation_id AND m.role = 'user')
+  ON CONFLICT(job_id, role) DO NOTHING`;
+
+export const LINK_FINAL_SQL = `UPDATE jobs SET
+  answer_message_id = (SELECT m.id FROM messages m WHERE m.job_id = jobs.job_id
+    AND m.tg_id = jobs.tg_id AND m.conversation_id = jobs.conversation_id AND m.role = 'assistant'),
+  status = 'done', question = NULL, updated_at = :now
+  WHERE job_id = :jobId AND tg_id = :tgId AND conversation_id = :conversationId
+    AND status = 'result_ready' AND error IS NULL
+    AND EXISTS (SELECT 1 FROM messages m WHERE m.job_id = jobs.job_id
+      AND m.tg_id = jobs.tg_id AND m.conversation_id = jobs.conversation_id AND m.role = 'assistant')
+    AND EXISTS (SELECT 1 FROM conversations c WHERE c.id = jobs.conversation_id
+      AND c.tg_id = jobs.tg_id AND c.deleting_at IS NULL AND c.history_version = jobs.history_version)
+    AND (coalesce(json_extract(jobs.request_snapshot, '$.delivery'), '') <> 'telegram'
+      OR EXISTS (SELECT 1 FROM job_deliveries d WHERE d.job_id = jobs.job_id
+        AND d.tg_id = jobs.tg_id AND d.conversation_id = jobs.conversation_id))`;
+
+export const ENSURE_DELIVERY_SQL = `INSERT INTO job_deliveries
+  (delivery_id, job_id, tg_id, conversation_id, draft_id, state, attempts, updated_at)
+  SELECT j.job_id, j.job_id, j.tg_id, j.conversation_id, :draftId, 'pending', 0, :now
+  FROM jobs j JOIN conversations c ON c.id=j.conversation_id AND c.tg_id=j.tg_id
+  WHERE j.job_id=:jobId AND j.tg_id=:tgId AND j.conversation_id=:conversationId
+    AND j.status IN ('result_ready','done') AND j.error IS NULL
+    AND json_extract(j.request_snapshot, '$.delivery')='telegram' AND c.deleting_at IS NULL
+    AND c.history_version=j.history_version
+    AND EXISTS (SELECT 1 FROM messages m WHERE m.job_id=j.job_id AND m.role='assistant'
+      AND m.tg_id=j.tg_id AND m.conversation_id=j.conversation_id)
+  ON CONFLICT(job_id) DO NOTHING`;
+
+export const PROJECT_DONE_SQL = `UPDATE turns SET status='done', answer_done=1,
+  answer_message_id=(SELECT j.answer_message_id FROM jobs j WHERE j.job_id=:jobId
+    AND j.tg_id=:tgId AND j.conversation_id=:conversationId),
+  answer_text=(SELECT j.answer_text FROM jobs j WHERE j.job_id=:jobId
+    AND j.tg_id=:tgId AND j.conversation_id=:conversationId), updated_at=:now
+  WHERE tg_id=:tgId AND conversation_id=:conversationId AND turn_id=(SELECT j.turn_id FROM jobs j
+    WHERE j.job_id=:jobId AND j.tg_id=:tgId AND j.conversation_id=:conversationId AND j.status='done')`;
+
+export const MARK_FAILURE_SQL = `UPDATE jobs SET status='error', question=NULL, updated_at=:now
+  WHERE job_id=:jobId AND tg_id=:tgId AND conversation_id=:conversationId
+    AND status='result_ready' AND error IS NOT NULL`;
+
+export const PROJECT_FAILURE_SQL = `UPDATE turns SET status='error',
+  error=:humanError,
+  answer_text=(SELECT j.answer_text FROM jobs j WHERE j.job_id=:jobId AND j.tg_id=:tgId AND j.conversation_id=:conversationId),
+  updated_at=:now WHERE tg_id=:tgId AND conversation_id=:conversationId
+  AND turn_id=(SELECT j.turn_id FROM jobs j WHERE j.job_id=:jobId AND j.tg_id=:tgId
+    AND j.conversation_id=:conversationId AND j.status='error')`;
+
+export async function finalizeJob({ jobId, tgId, conversationId, meta = null }) {
+  if (typeof jobId !== "string" || !jobId || !Number.isSafeInteger(tgId) || tgId <= 0 ||
+      !Number.isSafeInteger(conversationId) || conversationId <= 0) throw new Error("Некорректное задание");
+  const params = { ":jobId": jobId, ":tgId": tgId, ":conversationId": conversationId, ":now": Date.now() };
+  const job = await db.select().from(jobs).where(and(eq(jobs.jobId, jobId), eq(jobs.tgId, tgId),
+    eq(jobs.conversationId, conversationId))).get();
+  if (!job) return { linked: false };
+  await db.run(MARK_FAILURE_SQL, params);
+  await db.run(PROJECT_FAILURE_SQL, { ...params, ":humanError": humanizeResultError(job.error) });
+  await db.run(INSERT_FINAL_SQL, { ...params, ":meta": meta == null ? null : JSON.stringify(meta) });
+  await db.run(ENSURE_DELIVERY_SQL, { ...params, ":draftId": draftIdFor(job.turnId) });
+  const linked = await db.run(LINK_FINAL_SQL, params);
+  await db.run(PROJECT_DONE_SQL, params);
+  return { linked: Number(linked?.rowsAffected ?? 0) === 1 };
+}

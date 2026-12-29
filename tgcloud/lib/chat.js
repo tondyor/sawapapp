@@ -3,7 +3,7 @@
 // перепискам запрещён на уровне запросов. Сжатие длинной истории (чекпоинт)
 // выполняется телефоном в фоне, ход оно не блокирует.
 import { db, cache } from "sdk";
-import { eq, and, desc, gt, inArray } from "sdk/db";
+import { eq, and, desc, gt, inArray, isNull } from "sdk/db";
 import { users, conversations, messages, messageFiles, turns } from "../schema.js";
 import {
   MAX_HISTORY_MESSAGES,
@@ -103,9 +103,20 @@ export async function requestCheckpoint(conv, { manual = false, before = 0 } = {
     await db
       .update(conversations)
       .set({ compaction: { before, upto, at: Date.now(), manual: true } })
-      .where(eq(conversations.id, conv.id));
+      .where(and(eq(conversations.id, conv.id), eq(conversations.tgId, conv.tgId)));
   }
+  let attemptNonce = null;
   try {
+    const bytes = new Uint8Array(24);
+    globalThis.crypto.getRandomValues(bytes);
+    attemptNonce = Array.from(bytes, (n) => n.toString(16).padStart(2, "0")).join("");
+    const claim = await db.update(conversations).set({ checkpointAttempt:attemptNonce }).where(and(
+      eq(conversations.id,conv.id), eq(conversations.tgId,conv.tgId),
+      eq(conversations.historyVersion,Number(conv.historyVersion) || 0), isNull(conversations.deletingAt))).run();
+    if (Number(claim?.rowsAffected) !== 1) {
+      try { await cache.delete(key); } catch (_) {}
+      return { skipped:"stale", estimate:0 };
+    }
     const model = await getChatModel();
     const body = [
       base.checkpoint ? `[Текущий чекпоинт]\n${base.checkpoint}` : null,
@@ -124,6 +135,9 @@ export async function requestCheckpoint(conv, { manual = false, before = 0 } = {
       kind: "checkpoint",
       ingest: "none",
       convId: conv.id,
+      tgId: conv.tgId,
+      historyVersion: Number(conv.historyVersion) || 0,
+      attemptNonce,
       // Курсор уходит телефону: колбэк запишет его вместе с чекпоинтом.
       upto,
       model,
@@ -141,6 +155,11 @@ export async function requestCheckpoint(conv, { manual = false, before = 0 } = {
       note: `compact: Сжимаю историю диалога (~${Math.max(1, Math.round(estimate / 1000))}k токенов)`,
     };
   } catch (e) {
+    if (attemptNonce) {
+      try { await db.update(conversations).set({ checkpointAttempt:null }).where(and(
+        eq(conversations.id,conv.id),eq(conversations.tgId,conv.tgId),
+        eq(conversations.checkpointAttempt,attemptNonce))).run(); } catch (_) {}
+    }
     try {
       await cache.delete(key);
     } catch (_) {}
@@ -150,7 +169,7 @@ export async function requestCheckpoint(conv, { manual = false, before = 0 } = {
         await db
           .update(conversations)
           .set({ compaction: null })
-          .where(eq(conversations.id, conv.id));
+          .where(and(eq(conversations.id, conv.id), eq(conversations.tgId, conv.tgId)));
       } catch (_) {}
     }
     throw e;
@@ -247,7 +266,7 @@ export async function resolveCheckpoint(conv) {
   await db
     .update(conversations)
     .set({ checkpoint: null, checkpointUpto: null, compaction: null })
-    .where(eq(conversations.id, conv.id));
+    .where(and(eq(conversations.id, conv.id), eq(conversations.tgId, conv.tgId)));
   return { checkpoint: null, checkpointUpto: null, stale: true };
 }
 
@@ -307,7 +326,7 @@ export async function ensureUser(tgUser) {
       patch.photoUrl = tgUser.photo_url ?? null;
     if ((tgUser.is_premium ?? false) !== Boolean(existing.isPremium))
       patch.isPremium = Boolean(tgUser.is_premium);
-    await db.update(users).set(patch).where(eq(users.id, existing.id));
+    await db.update(users).set(patch).where(and(eq(users.id, existing.id), eq(users.tgId, tgUser.id)));
     return { ...existing, ...patch };
   }
   const [row] = await db
@@ -330,7 +349,7 @@ export async function latestConversation(userRow) {
   return db
     .select()
     .from(conversations)
-    .where(eq(conversations.tgId, userRow.tgId))
+    .where(and(eq(conversations.tgId, userRow.tgId), isNull(conversations.deletingAt)))
     .orderBy(desc(conversations.updatedAt))
     .limit(1)
     .get();
@@ -354,13 +373,13 @@ export async function getConversationById(convId, tgId) {
   const conv = await db
     .select()
     .from(conversations)
-    .where(eq(conversations.id, convId))
+    .where(and(eq(conversations.id, convId), eq(conversations.tgId, tgId), isNull(conversations.deletingAt)))
     .get();
-  if (!conv || conv.tgId !== tgId) return null;
+  if (!conv) return null;
   return conv;
 }
 
-export async function appendMessage(conv, role, content, meta = null) {
+export async function appendMessage(conv, role, content, meta = null, jobId = null) {
   const [m] = await db
     .insert(messages)
     .values({
@@ -368,6 +387,7 @@ export async function appendMessage(conv, role, content, meta = null) {
       conversationId: conv.id,
       role,
       content,
+      ...(jobId ? { jobId } : {}),
       ...(meta ? { meta } : {}),
     })
     .returning();
@@ -377,19 +397,19 @@ export async function appendMessage(conv, role, content, meta = null) {
   await db
     .update(conversations)
     .set(patch)
-    .where(eq(conversations.id, conv.id));
+    .where(and(eq(conversations.id, conv.id), eq(conversations.tgId, conv.tgId)));
   return m;
 }
 
 // Вложения живут в message_files (там их проверяет CHECK БД); для остального
 // кода и клиента они выглядят как meta.attachments, как и раньше.
-async function attachMessageFiles(rows) {
+async function attachMessageFiles(rows, tgId) {
   const ids = (rows ?? []).map((r) => Number(r?.id)).filter(Boolean);
   if (!ids.length) return rows;
   const files = await db
     .select()
     .from(messageFiles)
-    .where(inArray(messageFiles.messageId, ids))
+    .where(and(inArray(messageFiles.messageId, ids), eq(messageFiles.tgId, tgId)))
     .orderBy(messageFiles.messageId, messageFiles.idx)
     .all();
   if (!files.length) return rows;
@@ -415,6 +435,7 @@ async function attachMessageFiles(rows) {
 
 // История чата: двойной фильтр (чат + владелец из initData).
 export async function getHistory(convId, tgId, limit = MAX_HISTORY_MESSAGES) {
+  if (!await getConversationById(convId, tgId)) return [];
   const rows = await db
     .select()
     .from(messages)
@@ -428,7 +449,7 @@ export async function getHistory(convId, tgId, limit = MAX_HISTORY_MESSAGES) {
     .limit(limit)
     .all();
   const list = rows.reverse();
-  await attachMessageFiles(list);
+  await attachMessageFiles(list, tgId);
   return list;
 }
 
@@ -514,9 +535,13 @@ export async function prepareTurn({
   reuseLastUser = false,
   forceNewConversation = false,
   ask = null,
+  jobId = null,
+  requestId = null,
+  fromMessageId = null,
+  editContent = null,
 }) {
-  const clean = String(text ?? "").trim();
-  if (!clean && !(Array.isArray(attachments) && attachments.length))
+  let clean = String(text ?? "").trim();
+  if (!fromMessageId && !clean && !(Array.isArray(attachments) && attachments.length))
     throw new Error("Пустое сообщение");
   if (clean.length > MAX_MESSAGE_CHARS) {
     throw new Error(
@@ -527,6 +552,7 @@ export async function prepareTurn({
   let conv = null;
   if (conversationId) {
     conv = await getConversationById(Number(conversationId), tgUser.id);
+    if (!conv) { const e = new Error("Диалог не найден"); e.code = "NOT_FOUND"; throw e; }
   }
   if (!conv) {
     if (forceNewConversation) {
@@ -535,41 +561,59 @@ export async function prepareTurn({
       conv = await ensureConversation(userRow);
     }
   }
+  if (fromMessageId) {
+    const original = await db.select().from(messages).where(and(
+      eq(messages.id, Number(fromMessageId)), eq(messages.conversationId, conv.id),
+      eq(messages.tgId, tgUser.id), eq(messages.role, "user"),
+    )).get();
+    if (!original) { const e = new Error("Сообщение не найдено"); e.code = "NOT_FOUND"; throw e; }
+    if (editContent != null) {
+      clean = String(editContent).trim();
+      if (!clean || clean.length > MAX_MESSAGE_CHARS) { const e = new Error("Недопустимый текст сообщения"); e.code = "BAD_INPUT"; throw e; }
+      await db.update(messages).set({ content: clean }).where(and(
+        eq(messages.id, original.id), eq(messages.conversationId, conv.id), eq(messages.tgId, tgUser.id),
+      ));
+      if (conv.title && conv.title.slice(0, 80) === String(original.content ?? "").slice(0, 80)) {
+        await db.update(conversations).set({ title: clean.slice(0, 80) }).where(and(eq(conversations.id, conv.id), eq(conversations.tgId, tgUser.id)));
+      }
+    } else clean = String(original.content ?? "").trim();
+    const rewound = await rewindHistory(conv, original.id);
+    const historyVersion = (Number(conv.historyVersion) || 0) + 1;
+    await db.update(conversations).set({ historyVersion, summary: null }).where(and(eq(conversations.id, conv.id), eq(conversations.tgId, tgUser.id)));
+    conv = { ...conv, historyVersion };
+    const history = await getHistory(conv.id, tgUser.id);
+    return { user: userRow, conv, history, question: clean || "(вложение)", userMessageId: original.id,
+      historyVersion, inputSnapshot: { fromMessageId: original.id, editContent, requestId },
+      compactionInvalidated: rewound.compactionInvalidated };
+  }
   const contentForDb = clean;
   let history = await getHistory(conv.id, userRow.tgId);
-  const last = history[history.length - 1];
-  const ts =
-    last?.createdAt instanceof Date
-      ? last.createdAt.getTime()
-      : Number(last?.createdAt) || 0;
-  const fresh = last && last.role === "user" && Date.now() - ts < 5 * 60 * 1e3;
-  const sameText = String(last?.content ?? "").trim() === contentForDb;
-  const reused = reuseLastUser && fresh && sameText;
-  // Реальный id строки messages у сообщения пользователя этого хода:
-  // клиент использует его вместо временного id, иначе перегенерация
-  // получает не числовой messageId и падает с BAD_INPUT.
-  let userMessageId = reused ? (last?.id ?? null) : null;
-  if (!reused) {
-    // В каждом сообщении хранится его размер (оценка токенов) — для будущей
-    // разбивки контекста; у ответов ассистента — реальный usage от API.
+  // Повтор одного задания определяется только идентификатором, не текстом.
+  let msg = jobId ? await db.select().from(messages).where(and(
+    eq(messages.jobId, jobId), eq(messages.role, "user"),
+    eq(messages.tgId, tgUser.id), eq(messages.conversationId, conv.id),
+  )).get() : null;
+  if (!msg) {
     const meta = {
       tokensEstimate: Math.max(1, Math.round(contentForDb.length / CHARS_PER_TOKEN)),
       ...(ask ? { ask } : {}),
     };
-    const msg = await appendMessage(conv, "user", contentForDb, meta);
-    userMessageId = msg?.id ?? null;
-    await saveMessageFiles(msg, attachments);
-    history = await getHistory(conv.id, userRow.tgId);
-  } else if (
-    Array.isArray(attachments) &&
-    attachments.length &&
-    !(Array.isArray(last?.meta?.attachments) && last.meta.attachments.length)
-  ) {
-    // Быстрый повтор того же текста уже с файлом: сообщение не дублируем,
-    // но вложения сохраняем к нему.
-    await saveMessageFiles(last, attachments);
-    history = await getHistory(conv.id, userRow.tgId);
+    try {
+      msg = await appendMessage(conv, "user", contentForDb, meta, jobId);
+    } catch (e) {
+      if (!jobId) throw e;
+      msg = await db.select().from(messages).where(and(
+        eq(messages.jobId, jobId), eq(messages.role, "user"),
+        eq(messages.tgId, tgUser.id), eq(messages.conversationId, conv.id),
+      )).get();
+      if (!msg) throw e;
+    }
   }
+  const existingFiles = await db.select({ id: messageFiles.id }).from(messageFiles)
+    .where(and(eq(messageFiles.messageId, msg.id), eq(messageFiles.tgId, tgUser.id))).limit(1).get();
+  if (!existingFiles) await saveMessageFiles(msg, attachments);
+  const userMessageId = msg.id;
+  history = await getHistory(conv.id, userRow.tgId);
   const compacted = await compactIfNeeded(conv);
   conv = { ...conv, checkpoint: compacted.checkpoint };
   const model = await getChatModel();
@@ -579,6 +623,9 @@ export async function prepareTurn({
     history,
     model,
     userMessageId,
+    question: clean,
+    historyVersion: Number(conv.historyVersion) || 0,
+    inputSnapshot: { text: clean, attachments, ask, requestId },
     // Заметка о запущенном автосжатии: попадает первой строкой в размышления
     // этого хода (llmCtx.compaction → stepTurn/advanceTurn).
     ...(compacted.note ? { compactionNote: compacted.note } : {}),
@@ -599,7 +646,7 @@ export async function saveTurnTrace(conv, turn, { status = "error", error = null
   const fresh = await db
     .select({ answerMessageId: turns.answerMessageId })
     .from(turns)
-    .where(eq(turns.turnId, turn.turnId))
+    .where(and(eq(turns.turnId, turn.turnId), eq(turns.tgId, conv.tgId), eq(turns.conversationId, conv.id)))
     .get();
   if (fresh?.answerMessageId) return null;
   const ctx = turn.llmCtx ?? {};
@@ -631,7 +678,7 @@ export async function saveTurnTrace(conv, turn, { status = "error", error = null
   await db
     .update(turns)
     .set({ answerMessageId: msg.id, updatedAt: new Date() })
-    .where(eq(turns.turnId, turn.turnId));
+    .where(and(eq(turns.turnId, turn.turnId), eq(turns.tgId, conv.tgId), eq(turns.conversationId, conv.id)));
   return msg;
 }
 
@@ -769,10 +816,11 @@ async function saveMessageFiles(msg, list) {
 }
 
 // Удаляет файлы сообщений, которых больше нет (хвост после правки/регенерации).
-export async function deleteFilesForMessages(messageIds) {
+export async function deleteFilesForMessages(messageIds, tgId) {
+  if (tgId == null) throw new Error("Не указан владелец файлов");
   const ids = (messageIds ?? []).map(Number).filter(Boolean);
   if (!ids.length) return;
-  await db.delete(messageFiles).where(inArray(messageFiles.messageId, ids));
+  await db.delete(messageFiles).where(and(inArray(messageFiles.messageId, ids), eq(messageFiles.tgId, tgId)));
 }
 
 async function deleteMessagesAfter(convId, tgId, messageId) {
@@ -796,7 +844,7 @@ async function deleteMessagesAfter(convId, tgId, messageId) {
         gt(messages.id, messageId),
       ),
     );
-  await deleteFilesForMessages(doomed.map((m) => m.id));
+  await deleteFilesForMessages(doomed.map((m) => m.id), tgId);
 }
 
 // Откат к сообщению (повторная генерация / правка): удаляем хвост истории.
@@ -816,6 +864,6 @@ export async function rewindHistory(conv, messageId) {
   await db
     .update(conversations)
     .set({ checkpoint: null, checkpointUpto: null, compaction: null })
-    .where(eq(conversations.id, conv.id));
+    .where(and(eq(conversations.id, conv.id), eq(conversations.tgId, conv.tgId)));
   return { compactionInvalidated: true };
 }

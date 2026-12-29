@@ -13,7 +13,12 @@
   // enabled:false до первого боевого прогона: включить после проверки.
   "schedules": {
     "chat-digests": { "task": "digestChats", "cron": "0 2 * * *", "enabled": false },
-    "user-portraits": { "task": "digestProfile", "cron": "0 3 * * *", "enabled": false }
+    "user-portraits": { "task": "digestProfile", "cron": "0 3 * * *", "enabled": false },
+    "job-dispatch": { "task": "jobDispatch", "cron": "* * * * *", "enabled": true },
+    "job-recovery": { "task": "jobRecover", "cron": "* * * * *", "enabled": true },
+    "job-finalization": { "task": "jobFinalize", "cron": "* * * * *", "enabled": true },
+    "job-delivery": { "task": "jobDeliver", "cron": "* * * * *", "enabled": true },
+    "retry-job-cancel": { "task": "retryJobCancel", "cron": "* * * * *", "enabled": false }
   },
   "$schema": "./node_modules/@tgcloud/cli/schema/tgcloud.json"
 }

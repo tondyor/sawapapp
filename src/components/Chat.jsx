@@ -1020,7 +1020,7 @@ export function AskCard({ ask, mode, busy, onSubmit, onCancel }) {
           : { custom: String(a.custom ?? "").trim() }),
       };
     });
-  const submit = () => {
+  const submit = async () => {
     if (!last || !allDone || busy) return;
     haptic();
     onSubmit?.(build());
@@ -1210,6 +1210,8 @@ export function AskTrace({ ask, trace }) {
 }
 
 export default function Chat({
+  draftKey = "default",
+  drafts,
   messages,
   conversationId,
   opening = false,
@@ -1241,8 +1243,13 @@ export default function Chat({
   onCompaction,
   visible = true,
 }) {
-  const [text, setText] = useState("");
-  const [pending, setPending] = useState([]);
+  const [text, setText] = useState(() => drafts?.get(draftKey)?.text ?? "");
+  const [pending, setPending] = useState(() => drafts?.get(draftKey)?.pending ?? []);
+  const draftRef = useRef({ text, pending });
+  draftRef.current = { text, pending };
+  useEffect(() => () => {
+    drafts?.set(draftKey, draftRef.current);
+  }, [drafts, draftKey]);
   const [menuOpen, setMenuOpen] = useState(false);
   // Меню «+» остаётся в DOM ещё 0.5с после закрытия — доигрывает выезд вправо.
   const [menuMounted, setMenuMounted] = useState(false);
@@ -1365,7 +1372,7 @@ export default function Chat({
   const askForCard = liveAskActive ? liveAsk : !sending ? askCard : null;
   const askMode = liveAskActive ? "live" : "idle";
   const askKey = askForCard
-    ? `${askMode}:${askForCard.askedAt}:${askForCard.questions?.length}`
+    ? `${askMode}:${askForCard.nonce ?? askForCard.askedAt}:${askForCard.questions?.length}`
     : null;
 
   useEffect(() => {
@@ -1427,18 +1434,22 @@ export default function Chat({
     }
   };
 
-  const submit = () => {
+  const submit = async () => {
     const t = text.trim();
     if ((!t && !pending.length) || sending || opening) return;
     haptic();
     setAttachError("");
-    setText("");
     const atts = pending;
-    setPending([]);
     setMenuOpen(false);
     requestAnimationFrame(autosize);
     pinnedRef.current = true;
-    onSend(t, atts.length ? atts : null);
+    const accepted = await onSend(t, atts.length ? atts : null);
+    if (accepted) {
+      drafts?.delete(draftKey);
+      draftRef.current = { text: "", pending: [] };
+      setText((current) => current.trim() === t ? "" : current);
+      setPending((current) => current === atts ? [] : current);
+    }
   };
   const addFiles = async (fileList) => {
     setMenuOpen(false);
@@ -1582,7 +1593,7 @@ export default function Chat({
             mode={askMode}
             busy={askMode === "live" ? Boolean(askBusy) : false}
             onSubmit={(answers) => {
-              if (askMode === "live") onAnswerAsk?.(liveTurn?.turnId, answers);
+              if (askMode === "live") onAnswerAsk?.(liveTurn?.turnId, askForCard.nonce, answers);
               else
                 onSend(askAnswerText(askForCard.questions, answers), null, {
                   questions: askForCard.questions,
@@ -1820,7 +1831,7 @@ export default function Chat({
             <button
               className="send"
               onClick={submit}
-              disabled={opening || (!text.trim() && !pending.length)}
+              disabled={opening || Boolean(askCard) || (!text.trim() && !pending.length)}
               aria-label="Отправить"
             >
               <IconSend size={20} />

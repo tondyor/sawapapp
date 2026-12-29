@@ -62,6 +62,8 @@ export default async function (input, ctx) {
       const name = String(a?.name ?? "");
       const mime = String(a?.mime ?? "");
       const dataUrl = typeof a?.dataUrl === "string" ? a.dataUrl : "";
+      if (typeof a?.text === "string" && a.text.length > 200e3)
+        throw new EndpointError("Вложение слишком большое", { code: "ATTACHMENT_TOO_BIG" });
       if (dataUrl.length > MAX_ATTACHMENT_CHARS)
         throw new EndpointError("Вложение слишком большое", { code: "ATTACHMENT_TOO_BIG" });
       if (kind === "image") {
@@ -104,6 +106,7 @@ export default async function (input, ctx) {
   try {
     return await startTurn({
       tgUser,
+      requestId: input?.requestId,
       text,
       conversationId: input?.conversationId,
       attachments,

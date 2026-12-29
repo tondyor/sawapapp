@@ -58,7 +58,7 @@ function chatTurn(over = {}) {
 }
 
 const CONVS = [{ id: 1, tgId: TG, title: "Тест" }];
-const RELAY_OK = [{ key: "PHONE_RELAY_URL", value: "https://phone.test" }];
+const RELAY_OK = [{ key: "PHONE_RELAY_URL", value: "https://phone.trycloudflare.com" }];
 
 test("два параллельных sweepTurns финализируют result_ready-ход ровно один раз", async () => {
   const state = seed({
@@ -161,7 +161,7 @@ test("stopTurn с частичным текстом отменяет генер�
   assert.equal(r.saved, true);
   const cancels = fetchCalls(state, "/cancel");
   assert.equal(cancels.length, 1, `вызовов /cancel: ${cancels.length}`);
-  assert.equal(JSON.parse(cancels[0].init.body).turnId, TID);
+  assert.equal(cancels[0].decryptedBody.turnId, TID);
   const turn = rowsOf(state, "turns")[0];
   assert.equal(turn.status, "stopped");
   assert.equal(rowsOf(state, "messages").length, 1);
@@ -208,7 +208,7 @@ test("deleteConversation удаляет ходы диалога и отменя�
   // Активная генерация диалога отменена на телефоне.
   const cancels = fetchCalls(state, "/cancel");
   assert.equal(cancels.length, 1, `вызовов /cancel: ${cancels.length}`);
-  assert.equal(JSON.parse(cancels[0].init.body).turnId, "turn-active");
+  assert.equal(cancels[0].decryptedBody.turnId, "turn-active");
   // Ходы диалога удалены, чужие ходы не тронуты.
   const turnIds = rowsOf(state, "turns").map((t) => t.turnId).sort();
   assert.deepEqual(turnIds, ["turn-other"]);

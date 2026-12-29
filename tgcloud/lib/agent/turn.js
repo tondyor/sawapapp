@@ -4,8 +4,8 @@
 // Продвижение делает сервер по вызову sweepTurns: все незавершённые ходы
 // пользователя идут параллельно, клиент ходы не двигает.
 import { db } from "sdk";
-import { eq, and, desc, notInArray, sql } from "sdk/db";
-import { turns, messages, conversations } from "../../schema.js";
+import { eq, and, or, inArray, desc, notInArray, sql } from "sdk/db";
+import { turns, messages, conversations, jobs } from "../../schema.js";
 import { sanitizeTurnId } from "../util.js";
 import {
   prepareTurn,
@@ -19,12 +19,9 @@ import {
 } from "../chat.js";
 import { sendThinkingDraft, sendFinal } from "../chatDraft.js";
 import {
-  firstTaskForTurn,
-  resendStalled,
   advanceTurn,
 } from "./chain.js";
 import {
-  sendTaskAsync,
   sendCancel,
   sendAskAnswer,
   relayUnavailable,
@@ -32,6 +29,10 @@ import {
 import { resolveSelection } from "../nvidia.js";
 import { humanizeResultError } from "../agentErrors.js";
 import { MAX_MESSAGE_CHARS } from "../config.js";
+import { stopJob } from "../jobStop.js";
+import { findJobQuestion, saveJobAnswer } from "../jobQuestion.js";
+import { queueMode, startQueuedTurn } from "../jobStart.js";
+import { startLegacyTurn, RELEASE_LEGACY_SQL, LEGACY_CLAIM_MS } from "../legacyRecovery.js";
 
 const TERMINAL = ["done", "error", "stopped"];
 // Запас на квоту manage/run (Этап B): 429 может задержать heartbeat/ingest
@@ -152,6 +153,7 @@ export async function startTurn({
   conversationId,
   attachments = null,
   fromMessageId,
+  editContent = null,
   turnId: requestedTurnId,
   // Выбор модели и уровня рассуждений из Mini App (значок «S»).
   // Валидируется по MODEL_OPTIONS; пусто/неверно — глобальные настройки.
@@ -160,7 +162,10 @@ export async function startTurn({
   // Ответы на карточку вопросов после остановки хода: хранятся в meta
   // user-сообщения и разворачиваются модели как контекст.
   ask = null,
+  requestId,
 }) {
+  if ((await queueMode()).enabled) return startQueuedTurn({ tgUser,text,conversationId,attachments,
+    fromMessageId,editContent,model,effort,ask,requestId });
   let conv, history, question;
   // Заметка о запущенной при подготовке хода компактизации: первая строка
   // размышлений этого хода (живой след и сохранённые размышления ответа).
@@ -173,6 +178,14 @@ export async function startTurn({
   // «Сжатие сессии».
   let compactionInvalidated = false;
   if (fromMessageId) {
+    if (editContent != null) {
+      const prepared = await prepareTurn({ tgUser, conversationId, fromMessageId, editContent });
+      conv = prepared.conv;
+      history = prepared.history;
+      question = prepared.question;
+      userMessageId = prepared.userMessageId;
+      compactionInvalidated = Boolean(prepared.compactionInvalidated);
+    } else {
     conv = await getConversationById(Number(conversationId) || 0, tgUser.id);
     if (!conv) {
       const e = new Error("Диалог не найден");
@@ -200,6 +213,7 @@ export async function startTurn({
     compactionInvalidated = rewound.compactionInvalidated;
     history = await getHistory(conv.id, tgUser.id);
     question = String(msg.content ?? "").trim();
+    }
   } else {
     if ((!text || !String(text).trim()) && !(Array.isArray(attachments) && attachments.length)) {
       const e = new Error("Пустое сообщение");
@@ -332,11 +346,7 @@ async function stepTurn(turn) {
       return { ...base, status: turn.status, waiting: true };
     }
     const fresh = await loadOwnedTurn(tid, tgId);
-    if (r?.next) {
-      try {
-        await sendTaskAsync(r.next);
-      } catch (_) {}
-    } else if (r?.done && r?.failed && fresh && !TERMINAL.includes(fresh.status)) {
+    if (r?.done && r?.failed && fresh && !TERMINAL.includes(fresh.status)) {
       const human = humanizeResultError(turn.llmCtx?.resultError);
       if (await closeError(turn, human))
         return { ...base, status: "error", error: human };
@@ -364,28 +374,16 @@ async function stepTurn(turn) {
     };
   }
   if (turn.status === "generating" && !turn.llmPending) {
-    const first = await firstTaskForTurn({ turnId: tid, tgId });
-    if (first) {
-      try {
-        await sendTaskAsync(first);
-      } catch (e) {
-        // Релей недоступен: если телефон сам подтверждает, что туннеля нет
-        // (или молчит дольше запаса STALE), закрываем ход сразу человеческой
-        // ошибкой. Иначе следующий sweep повторит выдачу.
-        if (await relayUnavailable()) {
-          if (await closeError(turn, UNAVAILABLE))
-            return { ...base, status: "error", error: UNAVAILABLE };
-          return await freshOutput(base, tid, tgId);
-        }
-        return {
-          ...base,
-          status: "generating",
-          waiting: true,
-          relayError: String(e?.message ?? e).slice(0, 200),
-        };
-      }
-    }
+    await startLegacyTurn({ turnId: tid, tgId, conversationId: turn.conversationId });
     return { ...base, status: "generating", pending: true };
+  }
+  if (turn.llmPending === "legacy_claim") {
+    // Освобождается только захват до записи nonce и до отправки телефону.
+    if (ctx.legacyClaim && Number(ctx.legacyClaimAt) <= Date.now() - LEGACY_CLAIM_MS)
+      await db.run(RELEASE_LEGACY_SQL, { ":turnId":tid, ":tgId":tgId,
+        ":conversationId":turn.conversationId, ":claim":ctx.legacyClaim,
+        ":now":Date.now(), ":cutoff":Date.now() - LEGACY_CLAIM_MS });
+    return { ...base, status: turn.status, waiting: true };
   }
   // Ожидание ответа ask_user: задание живо на телефоне, ход не продвигается и
   // НЕ перевыдаётся (перевыдача потеряла бы ожидание в памяти задания).
@@ -437,43 +435,64 @@ async function stepTurn(turn) {
           return { ...base, status: "error", error: UNAVAILABLE };
         return await freshOutput(base, tid, tgId);
       }
-      if (Number(ctx.resent ?? 0) >= 6) {
-        const late = "Ответ задерживается. Попробуйте отправить сообщение ещё раз немного позже.";
-        if (await closeError(turn, late))
-          return { ...base, status: "error", error: late };
-        return await freshOutput(base, tid, tgId);
-      }
-      const payload = await resendStalled({ turnId: tid, tgId });
-      if (payload) {
-        try {
-          await sendTaskAsync(payload);
-        } catch (e) {
-          return {
-            ...base,
-            status: turn.status,
-            waiting: true,
-            relayError: String(e?.message ?? e).slice(0, 200),
-          };
-        }
-      }
+      // Старый протокол не подтверждает приём долговечно: по таймауту нельзя
+      // отличить потерянный запрос от работающей генерации, повтор создаёт дубль.
     }
     return { ...base, status: turn.status, waiting: true };
   }
   return { ...base, status: turn.status };
 }
 
+// Ограниченный фоновый шаг старых ходов, не связанных с новой очередью.
+export async function recoverLegacyTurn() {
+  const turn = await db.select().from(turns).where(and(eq(turns.status, "generating"),
+    sql`NOT EXISTS (SELECT 1 FROM jobs j WHERE j.turn_id=${turns.turnId} AND j.tg_id=${turns.tgId} AND j.conversation_id=${turns.conversationId})`,
+    sql`EXISTS (SELECT 1 FROM conversations c WHERE c.id=${turns.conversationId} AND c.tg_id=${turns.tgId} AND c.deleting_at IS NULL)`,
+    sql`(${turns.llmPending} IS NULL OR ${turns.llmPending}='legacy_claim' OR CASE WHEN json_valid(${turns.llmCtx}) THEN json_extract(${turns.llmCtx}, '$.stage')='result_ready' ELSE 0 END)`))
+    .orderBy(sql`CASE WHEN json_valid(${turns.llmCtx}) THEN CASE WHEN json_extract(${turns.llmCtx}, '$.stage')='result_ready' THEN 0 ELSE 1 END ELSE 1 END`, turns.updatedAt).limit(1).get();
+  return turn ? stepTurn(turn) : null;
+}
+
 // Все незавершённые ходы пользователя за один вызов: параллельные чаты
 // продвигаются вместе, Close/Resume не зависит от открытого экрана.
 export async function sweepTurns({ tgId }) {
-  const rows = await db
+  const allTurns = await db
     .select()
     .from(turns)
     .where(eq(turns.tgId, tgId))
     .orderBy(desc(turns.createdAt))
     .limit(30)
     .all();
+  const ids = allTurns.map(r => r.turnId);
+  const jobFields = { jobId:jobs.jobId,turnId:jobs.turnId,conversationId:jobs.conversationId,
+    status:jobs.status,answerText:jobs.answerText,answerMessageId:jobs.answerMessageId,
+    question:jobs.question,error:jobs.error,updatedAt:jobs.updatedAt,createdAt:jobs.createdAt };
+  const ownedJobs = await db.select(jobFields).from(jobs).where(and(eq(jobs.tgId,tgId),
+    sql`EXISTS (SELECT 1 FROM conversations c WHERE c.id=${jobs.conversationId} AND c.tg_id=${jobs.tgId} AND c.deleting_at IS NULL)`,
+    ids.length ? or(notInArray(jobs.status,TERMINAL),inArray(jobs.turnId,ids)) : notInArray(jobs.status,TERMINAL)))
+    .orderBy(desc(jobs.createdAt)).all();
+  // Даже скрытое из-за удаления задание не должно попасть в старый
+  // исполнитель: изоляция определяется связью turn_id, а не видимостью чата.
+  const linked = ids.length ? await db.select({turnId:jobs.turnId}).from(jobs)
+    .where(and(eq(jobs.tgId,tgId),inArray(jobs.turnId,ids))).all() : [];
+  const jobTurns = new Set(linked.map(j => j.turnId));
+  const rows = allTurns.filter(r => !jobTurns.has(r.turnId));
   const active = rows.filter((r) => !TERMINAL.includes(r.status)).slice(0, 6);
   const out = [];
+  const jobCutoff = Date.now() - 180e3;
+  for (const job of ownedJobs) {
+    if (TERMINAL.includes(job.status) && (!job.updatedAt || new Date(job.updatedAt).getTime() < jobCutoff)) continue;
+    const status = TERMINAL.includes(job.status) ? job.status : "generating";
+    const item = { turnId:job.turnId,conversationId:job.conversationId,status,jobStatus:job.status,
+      answerText:job.answerText ?? "",askUser:job.question ?? null };
+    if (job.status === "error") item.error = humanizeResultError(job.error);
+    if (job.status === "done" && job.answerMessageId) {
+      const m = await db.select().from(messages).where(and(eq(messages.id,job.answerMessageId),
+        eq(messages.tgId,tgId),eq(messages.conversationId,job.conversationId))).get();
+      if (m) item.message = { id:m.id,content:m.content,meta:m.meta ?? null };
+    }
+    out.push(item);
+  }
   for (const turn of active) {
     try {
       out.push(await stepTurn(turn));
@@ -583,12 +602,19 @@ function normalizeAskAnswers(questions, answers) {
 // Ответ на живой ask_user: сохраняет ответы в ход и доставляет их телефону
 // вебхуком. Если телефон уже не ждёт (перезапуск) или время истекло, ход
 // закрывается остановкой, а карточка остаётся в чате.
-export async function answerQuestion({ turnId, tgId, answers }) {
+export async function answerQuestion({ turnId, tgId, answers, nonce = null }) {
   const tid = sanitizeTurnId(turnId);
   if (!tid) {
     const e = new Error("Не удалось отправить ответ. Попробуйте ещё раз.");
     e.code = "BAD_TURN";
     throw e;
+  }
+  const job = await findJobQuestion(tid, tgId);
+  if (job) {
+    if (!nonce || job.question?.nonce !== nonce || job.status !== "waiting_question")
+      return { ok:false, stale:true, status:job.status };
+    const clean = normalizeAskAnswers(job.question.questions, answers);
+    return saveJobAnswer({ job, tgId, nonce, answers:clean });
   }
   const turn = await loadOwnedTurn(tid, tgId);
   if (!turn) {
@@ -747,7 +773,7 @@ async function cancelAskTurn(turn, tgId) {
         }),
       );
       await touch(tid, { answerDone: true, answerMessageId: m.id });
-      await sendCancel(tid);
+      await sendCancel(tid, turn.llmCtx?.nonce);
       return { ok: true, status: "stopped", saved: true };
     } catch (_) {}
   }
@@ -759,7 +785,7 @@ async function cancelAskTurn(turn, tgId) {
       { status: "stopped", error: "Вопросы отменены пользователем." },
     );
   } catch (_) {}
-  await sendCancel(tid);
+  await sendCancel(tid, turn.llmCtx?.nonce);
   return { ok: true, status: "stopped" };
 }
 
@@ -770,6 +796,8 @@ export async function stopTurn({ turnId, tgId }) {
     e.code = "BAD_TURN";
     throw e;
   }
+  const queued = await stopJob({ turnId: tid, tgId });
+  if (queued) return queued;
   const turn = await loadOwnedTurn(tid, tgId);
   if (!turn) {
     const e = new Error("Не удалось остановить. Попробуйте ещё раз.");
@@ -810,13 +838,13 @@ export async function stopTurn({ turnId, tgId }) {
       await touch(tid, { answerDone: true, answerMessageId: m.id });
       await sendFinal({ tgId: turn.tgId, turnId: tid, text: partial });
       // Генерация на телефоне гасится и в ветке с частичным текстом.
-      await sendCancel(tid);
+      await sendCancel(tid, turn.llmCtx?.nonce);
       return { status: "stopped", saved: true };
     } catch (_) {}
   }
   try {
     await saveTurnTrace(conv, turn, { status: "stopped" });
   } catch (_) {}
-  await sendCancel(tid);
+  await sendCancel(tid, turn.llmCtx?.nonce);
   return { status: "stopped", saved: false };
 }

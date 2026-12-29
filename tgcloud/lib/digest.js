@@ -4,8 +4,8 @@
 // (phoneIngest пишет conversations.summary / users.portrait).
 // Хранение экономное: по одному текстовому полю на чат и на пользователя.
 import { db, cache, tasks } from "sdk";
-import { and, eq, desc, sql } from "sdk/db";
-import { messages } from "../schema.js";
+import { and, eq, desc, isNull, sql } from "sdk/db";
+import { messages, users, conversations } from "../schema.js";
 import { getChatModel } from "./nvidia.js";
 import { sendTaskAsync, relayUnavailable } from "./relay.js";
 
@@ -66,14 +66,14 @@ export const PORTRAIT_PROMPT = [
 // Порядок по id + курсор, чтобы длинная очередь шла порциями.
 export async function pickConversationsToSummarize(cursor = 0, limit = CHATS_PER_RUN) {
   return db.all(sql`
-    SELECT c.id AS id, c.tg_id AS tgId, c.title AS title
+    SELECT c.id AS id, c.tg_id AS tgId, c.title AS title, c.history_version AS historyVersion
     FROM conversations c
-    WHERE c.summary IS NULL
+    WHERE c.summary IS NULL AND c.deleting_at IS NULL
       AND c.id > ${cursor}
-      AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id)
+      AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.tg_id = c.tg_id)
       AND NOT EXISTS (
         SELECT 1 FROM turns t
-        WHERE t.conversation_id = c.id AND t.status NOT IN ('done', 'error', 'stopped')
+        WHERE t.conversation_id = c.id AND t.tg_id = c.tg_id AND t.status NOT IN ('done', 'error', 'stopped')
       )
     ORDER BY c.id ASC
     LIMIT ${limit}
@@ -83,13 +83,12 @@ export async function pickConversationsToSummarize(cursor = 0, limit = CHATS_PER
 // Выжимка диалога: последние сообщения в пределах бюджета символов.
 // Ранние сообщения опускаются первыми — свежий конец информативнее.
 export async function loadDialogExcerpt(convId, tgId) {
+  if (tgId == null) throw new Error("Не указан владелец диалога");
   const rows = await db
     .select({ id: messages.id, role: messages.role, content: messages.content })
     .from(messages)
     .where(
-      tgId == null
-        ? eq(messages.conversationId, convId)
-        : and(eq(messages.conversationId, convId), eq(messages.tgId, tgId)),
+      and(eq(messages.conversationId, convId), eq(messages.tgId, tgId)),
     )
     .orderBy(desc(messages.id))
     .limit(MAX_MESSAGES_SCAN)
@@ -127,13 +126,18 @@ export async function dispatchSummary(conv) {
   ]
     .filter(Boolean)
     .join("\n");
+  const attemptNonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+  const reserved = await db.update(conversations).set({ summaryAttempt: attemptNonce }).where(and(eq(conversations.id, conv.id), eq(conversations.tgId, conv.tgId), eq(conversations.historyVersion, Number(conv.historyVersion) || 0), isNull(conversations.deletingAt))).run();
+  if (Number(reserved?.rowsAffected) !== 1) return { skipped: "stale" };
   await sendTaskAsync({
     type: "llm",
     turnId: null,
     kind: "summary",
+    attemptNonce,
     ingest: "none",
     convId: conv.id,
     tgId: conv.tgId,
+    historyVersion: Number(conv.historyVersion) || 0,
     model,
     messages: [
       { role: "system", content: SUMMARY_PROMPT },
@@ -230,7 +234,7 @@ export async function runDigestProfile(input = {}) {
   const rows = await db.all(sql`
     SELECT c.tg_id AS tgId, count(*) AS n
     FROM conversations c
-    WHERE c.summary IS NOT NULL
+    WHERE c.summary IS NOT NULL AND c.deleting_at IS NULL
       ${onlyTgId ? sql`AND c.tg_id = ${onlyTgId}` : sql``}
     GROUP BY c.tg_id
     ORDER BY c.tg_id ASC
@@ -250,11 +254,15 @@ export async function runDigestProfile(input = {}) {
       continue;
     }
     try {
+      const owner = await db.select().from(users).where(eq(users.tgId, tgId)).get();
+      if (!owner) { await unlock(key); continue; }
+      const snapshotRows = await db.all(sql`SELECT COALESCE(json_group_array(json_array(id, history_version, title, summary, updated_at, deleting_at)), '[]') AS snapshot FROM (SELECT id, history_version, title, summary, updated_at, deleting_at FROM conversations WHERE tg_id = ${tgId} ORDER BY id)`);
+      const portraitSnapshot = String(snapshotRows[0]?.snapshot ?? '[]');
       const sums = await db.all(sql`
         SELECT c.title AS title, c.summary AS summary
         FROM conversations c
-        WHERE c.tg_id = ${tgId} AND c.summary IS NOT NULL
-        ORDER BY c.updated_at DESC
+        WHERE c.tg_id = ${tgId} AND c.summary IS NOT NULL AND c.deleting_at IS NULL
+        ORDER BY c.updated_at DESC, c.id DESC
         LIMIT 40
       `);
       if (!sums.length) {
@@ -276,6 +284,8 @@ export async function runDigestProfile(input = {}) {
         kind: "portrait",
         ingest: "none",
         tgId,
+        portraitVersion: Number(owner.portraitVersion) || 0,
+        portraitSnapshot,
         model,
         messages: [
           { role: "system", content: PORTRAIT_PROMPT },

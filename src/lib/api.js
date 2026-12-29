@@ -11,6 +11,7 @@ export async function fetchModelOptions() {
 
 export async function startTurn({
   text,
+  requestId,
   conversationId,
   attachments = null,
   model,
@@ -19,14 +20,14 @@ export async function startTurn({
 }) {
   return callEndpoint(
     "startTurn",
-    { text, conversationId, attachments, model, effort, ...(ask ? { ask } : {}) },
+    { text, requestId, conversationId, attachments, model, effort, ...(ask ? { ask } : {}) },
     { timeoutMs: 6e4 },
   );
 }
 
 // Ответ на живую карточку ask_user: сервер доставляет его телефону вебхуком.
-export async function answerQuestion({ turnId, answers }) {
-  return callEndpoint("answerQuestion", { turnId, answers }, { timeoutMs: 3e4 });
+export async function answerQuestion({ turnId, nonce, answers }) {
+  return callEndpoint("answerQuestion", { turnId, nonce, answers }, { timeoutMs: 3e4 });
 }
 
 // Отмена карточки вопросов («Отмена» на карточке): ход останавливается,
@@ -40,10 +41,10 @@ export async function dismissAsk({ turnId, conversationId }) {
   );
 }
 
-export async function regenerateFrom({ conversationId, messageId, model, effort }) {
+export async function regenerateFrom({ conversationId, messageId, model, effort, requestId }) {
   return callEndpoint(
     "regenerate",
-    { conversationId, messageId, model, effort },
+    { conversationId, messageId, model, effort, requestId },
     { timeoutMs: 45e3 },
   );
 }
@@ -56,10 +57,10 @@ export async function stopTurn(turnId) {
   return callEndpoint("stopTurn", { turnId }, { timeoutMs: 3e4 });
 }
 
-export async function editMessage({ messageId, content, turnId, model, effort }) {
+export async function editMessage({ messageId, content, turnId, model, effort, requestId }) {
   return callEndpoint(
     "editMessage",
-    { messageId, content, turnId, model, effort },
+    { messageId, content, turnId, model, effort, requestId },
     { timeoutMs: 45e3 },
   );
 }
@@ -129,4 +130,35 @@ export function errorText(err) {
     return "Что-то пошло не так. Попробуйте ещё раз.";
   }
   return err.message || "Что-то пошло не так. Попробуйте ещё раз.";
+}
+
+// Повторяем только ошибки транспорта и временную недоступность.
+export async function retryAmbiguous(call, onRetry, wait = () => new Promise((resolve) => setTimeout(resolve, 5000)), signal) {
+  for (let attempt = 0; ; attempt++) {
+    if (signal?.aborted) throw { type: "ABORTED" };
+    try { return await call(); }
+    catch (error) {
+      if (signal?.aborted) throw { type: "ABORTED" };
+      const type = String(error?.type ?? error?.code ?? "");
+      const transient = /^(TIMEOUT|NETWORK|HTTP_5\d\d|HTTP_429|ECONNRESET|ETIMEDOUT)$/.test(type) || error instanceof TypeError || error?.status === 0 || error?.status >= 500;
+      if (!transient) throw error;
+      if (attempt >= 2) throw { type: "DELIVERY_UNKNOWN", cause: error };
+      onRetry();
+      await wait();
+    }
+  }
+}
+
+export function waitForNewSweep(target, floor) {
+  return new Promise((resolve) => {
+    const listener = (event) => {
+      if (event.detail.sequence <= floor) {
+        target.dispatchEvent(new Event("sawap:refresh-turns"));
+        return;
+      }
+      target.removeEventListener("sawap:sweep-result", listener);
+      resolve(event.detail.ok);
+    };
+    target.addEventListener("sawap:sweep-result", listener);
+  });
 }

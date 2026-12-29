@@ -50,6 +50,7 @@ export async function fetch(url, init = {}) {
 }
 
 export const tasks = {
+  async enqueue(name, input, options) { (S().tasks ??= []).push({ name, input, options }); },
   async send() { return { ok: true }; },
   async schedule() { return { ok: true }; },
 };

@@ -2,15 +2,28 @@
 # Установка SAWAP телефон-сервера в Termux. Два режима:
 #   bash install.sh http://<IP-ПК>:8777   — скачать файлы по LAN с ПК
 #   bash /sdcard/sawap_phone/install.sh   — из папки на /sdcard (через adb push)
-# Ключи (config.json) кладутся в ~/.sawap с правами 600; исходная копия удаляется.
+# Конфигурация берётся только из /sdcard/sawap_phone/config.json, никогда не скачивается.
+# Копия кладётся в ~/.sawap с правами 600; исходник удаляется после успешной установки.
 set -e
 
 BASE="${1:-}"
 SRCDIR="/sdcard/sawap_phone"
+CONFIG_SOURCE="$SRCDIR/config.json"
+TMPDIR_SAWAP=""
+INSTALL_OK=0
+cleanup() {
+  if [ "$INSTALL_OK" = 1 ]; then rm -f -- "$CONFIG_SOURCE"; fi
+  if [ -n "$TMPDIR_SAWAP" ]; then rm -rf -- "$TMPDIR_SAWAP"; fi
+}
+trap cleanup EXIT HUP INT TERM
+umask 077
+# Источник сохраняется при ошибке; доступ ограничивается, если файловая система позволяет.
+chmod 600 "$CONFIG_SOURCE" 2>/dev/null || true
+echo "ВНИМАНИЕ: устанавливается версия из указанного источника; она может быть устаревшей."
 if [ -n "$BASE" ]; then
-  SRCDIR="$(mktemp -d)"
+  TMPDIR_SAWAP="$(mktemp -d)"
+  SRCDIR="$TMPDIR_SAWAP"
   curl -fsSL "$BASE/agent.mjs" -o "$SRCDIR/agent.mjs"
-  curl -fsSL "$BASE/config.json" -o "$SRCDIR/config.json"
   curl -fsSL "$BASE/sources.json" -o "$SRCDIR/sources.json"
 fi
 
@@ -24,7 +37,7 @@ fi
 
 mkdir -p "$HOME/.sawap"
 cp "$SRCDIR/agent.mjs" "$HOME/.sawap/agent.mjs"
-cp "$SRCDIR/config.json" "$HOME/.sawap/config.json"
+cp "$CONFIG_SOURCE" "$HOME/.sawap/config.json"
 cp "$SRCDIR/sources.json" "$HOME/.sawap/sources.json"
 chmod 600 "$HOME/.sawap/config.json"
 chmod 700 "$HOME/.sawap"
@@ -54,5 +67,5 @@ curl -s http://127.0.0.1:8787/health && echo ""
 tail -n 15 "$HOME/.sawap/agent.log"
 
 # ключи не остаются ни на /sdcard, ни во временной папке
-rm -rf "$SRCDIR"
+INSTALL_OK=1
 echo "SAWAP-PHONE-OK"

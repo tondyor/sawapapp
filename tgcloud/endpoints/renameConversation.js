@@ -1,7 +1,7 @@
 // Переименование диалога из шапки чата: только владелец, только не-пустое
 // название той же длины, что сервер ставит автоматически.
 import { db, EndpointError } from "sdk";
-import { eq } from "sdk/db";
+import { eq, and } from "sdk/db";
 import { conversations } from "../schema.js";
 import { getConversationById } from "../lib/chat.js";
 
@@ -18,6 +18,6 @@ export default async function (input, ctx) {
   await db
     .update(conversations)
     .set({ title, updatedAt: new Date() })
-    .where(eq(conversations.id, conv.id));
+    .where(and(eq(conversations.id, conv.id), eq(conversations.tgId, tgUser.id)));
   return { ok: true, conversationId: conv.id, title };
 }

@@ -6,6 +6,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/tondyor/sawapapp/<SHA>/phone/install-raw.sh | bash
 set -e
 SHA="503bd7bc27328d12724db85f5781efc9c8bcb32f"
+echo "ВНИМАНИЕ: установочный SHA закреплён и может указывать на устаревшую версию агента."
 BASE="https://raw.githubusercontent.com/tondyor/sawapapp/$SHA/phone"
 mkdir -p "$HOME/.sawap"
 chmod 700 "$HOME/.sawap"

@@ -7,20 +7,27 @@
 // (stage result_ready), продвигает его сервер при очередном sweepTurns.
 // Изолят нигде не ждёт модель. Обычный диалог: один тип задания «chat».
 import { createServer } from "node:http";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
+  closeSync,
+  fsyncSync,
+  openSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import path from "node:path";
+import { cpus, freemem, totalmem, loadavg } from "node:os";
 import { fileURLToPath } from "node:url";
 import { deflateSync, inflateRawSync, inflateSync } from "node:zlib";
 
@@ -46,14 +53,64 @@ function loadConfig() {
     log("FATAL: нет конфига", CFG_PATH, String(e?.message ?? e));
     process.exit(1);
   }
-  for (const k of ["manageToken", "key", "nvidiaKey"]) {
+  for (const k of ["manageToken", "nvidiaKey"]) {
     if (!cfg[k] || typeof cfg[k] !== "string") {
       log(`FATAL: в конфиге нет ${k}`);
       process.exit(1);
     }
   }
+  const existingSecret = cfg.relaySecret ?? cfg.RELAY_SECRET;
+  if (existingSecret != null && !/^[0-9a-f]{64}$/.test(existingSecret)) {
+    log("FATAL: неверный relaySecret");
+    process.exit(1);
+  }
   cfg.port = Number(cfg.port) || 8787;
   return cfg;
+}
+
+// Получаем только конкретный экспорт из штатного снимка модулей; ошибки и
+// содержимое ответа не выводятся и не передаются через публичный туннель.
+export async function bootstrapRelaySecret(config, configPath, request = fetch) {
+  if (config.relaySecret != null || config.RELAY_SECRET != null) return true;
+  const token = config.manageToken;
+  const match = typeof token === "string" && /^(app\d+):([^:\s]+)$/.exec(token);
+  if (!match) return false;
+  let temp;
+  try {
+    const response = await request(`https://cloud.telegram.org/${match[1]}/manage/get`, {
+      method: "GET", redirect: "error", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) return false;
+    const envelope = await response.json();
+    const source = envelope?.ok === true && envelope.result?.canonical_modules?.["lib/secrets"];
+    if (typeof source !== "string") return false;
+    const matches = [...source.matchAll(/^export const RELAY_SECRET = "([0-9a-f]{64})";\s*$/gm)];
+    if (matches.length !== 1) return false;
+    const latest = JSON.parse(readFileSync(configPath, "utf8"));
+    if (latest.relaySecret != null || latest.RELAY_SECRET != null) {
+      const current = latest.relaySecret ?? latest.RELAY_SECRET;
+      if (!/^[0-9a-f]{64}$/.test(current)) return false;
+      config.relaySecret = current;
+      return true;
+    }
+    latest.relaySecret = matches[0][1];
+    temp = `${configPath}.${randomBytes(16).toString("hex")}.tmp`;
+    const fd = openSync(temp, "wx", 0o600);
+    try {
+      writeFileSync(fd, JSON.stringify(latest, null, 2) + "\n");
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    chmodSync(temp, 0o600);
+    renameSync(temp, configPath);
+    temp = undefined;
+    config.relaySecret = latest.relaySecret;
+    return true;
+  } catch (_) {
+    return false;
+  } finally {
+    if (temp) { try { rmSync(temp, { force: true }); } catch (_) {} }
+  }
 }
 
 function port() {
@@ -62,7 +119,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v41";
+export const AGENT_VERSION = "sawap-agent-v42";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -419,13 +476,43 @@ export async function applyAgentUpdate({
 
 // --- приём команды обновления от сервера ---
 
-// Сервер ходит на телефон с X-SAWAP-KEY: подходит и BOT_TOKEN (cfg.key),
-// и платформенный токен (cfg.manageToken) — отдельного секрета не нужно.
-export function authorizeRequest(headers, cfgLike) {
-  const got = String(headers?.["x-sawap-key"] ?? headers?.["x-swap-key"] ?? "");
-  if (!got) return false;
-  return got === cfgLike?.key || got === cfgLike?.manageToken;
+// AEAD защищает содержимое даже при перенаправлении транспорта.
+export function createRequestAuthorizer({ now = () => Date.now(), maxNonces = 10000 } = {}) {
+  const ids = new Map();
+  return (cfgLike, method, requestPath, rawBody) => {
+    const secret = cfgLike?.relaySecret ?? cfgLike?.RELAY_SECRET;
+    if (!/^[0-9a-f]{64}$/.test(secret ?? "") || method !== "POST" ||
+        !["/task", "/cancel"].includes(requestPath) || !Buffer.isBuffer(rawBody)) return null;
+    let envelope;
+    try { envelope = JSON.parse(rawBody.toString("utf8")); } catch (_) { return null; }
+    const { v, id, ts, iv, data } = envelope ?? {};
+    if (v !== 1 || !/^[0-9a-f]{32}$/.test(id ?? "") || !Number.isSafeInteger(ts) ||
+        !/^[0-9a-f]{24}$/.test(iv ?? "") || typeof data !== "string" ||
+        (data.length < 32 || data.length % 2 !== 0 || !/^[0-9a-f]+$/.test(data))) return null;
+    const current = now();
+    if (Math.abs(current - ts) > 60000) return null;
+    for (const [key, expiry] of ids) if (expiry <= current) ids.delete(key);
+    if (ids.has(id) || ids.size >= maxNonces) return null;
+    try {
+      const key = Buffer.from(secret, "hex");
+      const bytes = Buffer.from(data, "hex");
+      const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "hex"));
+      decipher.setAAD(Buffer.from(`v1\nrequest\nPOST\n${requestPath}\n${id}\n${ts}`));
+      decipher.setAuthTag(bytes.subarray(-16));
+      const body = Buffer.concat([decipher.update(bytes.subarray(0, -16)), decipher.final()]);
+      if (body.length > 20 * 1024 * 1024) return null;
+      ids.set(id, current + 120001);
+      return { body, encryptResponse(status, responseBody) {
+        const responseIv = randomBytes(12);
+        const cipher = createCipheriv("aes-256-gcm", key, responseIv);
+        cipher.setAAD(Buffer.from(`v1\nresponse\nPOST\n${requestPath}\n${id}\n${ts}\n${status}`));
+        const ciphertext = Buffer.concat([cipher.update(responseBody), cipher.final(), cipher.getAuthTag()]);
+        return JSON.stringify({ v: 1, id, ts, iv: responseIv.toString("hex"), data: ciphertext.toString("hex") });
+      } };
+    } catch (_) { return null; }
+  };
 }
+export const authorizeRequest = createRequestAuthorizer();
 
 export async function handleUpdateCommand(body, deps) {
   const sha = String(body?.sha ?? "");
@@ -535,6 +622,11 @@ export const REGISTER_MODULE = [
   '    await db.insert(settings).values({ key: "PHONE_STATE_AT", value: at })',
   '      .onConflictDoUpdate({ target: settings.key, set: { value: at, updatedAt: now } }).run();',
   "  }",
+  "  if (input && input.capacity) {",
+  '    const cap = JSON.stringify(input.capacity);',
+  '    await db.insert(settings).values({ key: "PHONE_CAPACITY", value: cap }).onConflictDoUpdate({ target: settings.key, set: { value: cap, updatedAt: now } }).run();',
+  '    await db.insert(settings).values({ key: "PHONE_CAPACITY_AT", value: String(Date.now()) }).onConflictDoUpdate({ target: settings.key, set: { value: String(Date.now()), updatedAt: now } }).run();',
+  "  }",
   "  if (input && input.tunnel != null) {",
   '    const ok = input.tunnel ? "1" : "0";',
   '    await db.insert(settings).values({ key: "PHONE_TUNNEL_OK", value: ok })',
@@ -559,7 +651,7 @@ export const REGISTER_MODULE = [
 // пишутся в свои поля без черновиков.
 export const INGEST_MODULE = [
   'import { db, api } from "sdk";',
-  'import { eq } from "sdk/db";',
+  'import { eq, and, isNull, sql } from "sdk/db";',
   'import { table, text, integer, json } from "sdk/db";',
   'const turns = table("turns", {',
   '  turnId: text("turn_id").primaryKey(),',
@@ -572,6 +664,11 @@ export const INGEST_MODULE = [
   "});",
   'const conversations = table("conversations", {',
   '  id: integer("id").primaryKey(),',
+  '  tgId: integer("tg_id"),',
+  '  historyVersion: integer("history_version"),',
+  '  summaryAttempt: text("summary_attempt"),',
+  '  checkpointAttempt: text("checkpoint_attempt"),',
+  '  deletingAt: integer("deleting_at", { mode: "timestamp_ms" }),',
   '  checkpoint: text("checkpoint"),',
   '  checkpointUpto: integer("checkpoint_upto"),',
   '  summary: text("summary"),',
@@ -580,6 +677,8 @@ export const INGEST_MODULE = [
   '  id: integer("id").primaryKey({ autoIncrement: true }),',
   '  tgId: integer("tg_id"),',
   '  portrait: text("portrait"),',
+  '  portraitVersion: integer("portrait_version"),',
+  '  portraitSnapshot: text("portrait_snapshot"),',
   "});",
   'const settings = table("settings", {',
   '  key: text("key").primaryKey(),',
@@ -615,21 +714,27 @@ export const INGEST_MODULE = [
   "  }",
   "  if (!input.turnId && input.kind === \"checkpoint\" && input.done) {",
   "    const content = String(input.result?.content ?? \"\").trim();",
-  "    if (content && input.convId) await db.update(conversations).set({ checkpoint: content, ...(input.upto ? { checkpointUpto: Number(input.upto) } : {}) }).where(eq(conversations.id, Number(input.convId))).run();",
+  '    if (!Number.isSafeInteger(input.historyVersion) || !input.tgId || !input.convId || !input.upto || !input.attemptNonce) return { skip: "identity" };',
+  '    if (content) { const r = await db.update(conversations).set({ checkpoint: content, checkpointUpto: Number(input.upto) }).where(and(eq(conversations.id, Number(input.convId)), eq(conversations.tgId, Number(input.tgId)), eq(conversations.historyVersion, input.historyVersion), eq(conversations.checkpointAttempt, String(input.attemptNonce)), isNull(conversations.deletingAt), sql`COALESCE(${conversations.checkpointUpto}, 0) <= ${Number(input.upto)}`)).run(); if (Number(r?.rowsAffected) !== 1) return { skip: "stale" }; }',
   "    return { ok: true, checkpoint: true };",
   "  }",
   "  if (!input.turnId && input.kind === \"summary\" && input.done) {",
   "    const content = String(input.result?.content ?? \"\").trim();",
-  "    if (content && input.convId) await db.update(conversations).set({ summary: content }).where(eq(conversations.id, Number(input.convId))).run();",
+  '    if (!Number.isSafeInteger(input.historyVersion) || !input.tgId || !input.convId || !input.attemptNonce) return { skip: "identity" };',
+  '    if (content) { const r = await db.update(conversations).set({ summary: content }).where(and(eq(conversations.id, Number(input.convId)), eq(conversations.tgId, Number(input.tgId)), eq(conversations.historyVersion, input.historyVersion), eq(conversations.summaryAttempt, String(input.attemptNonce)), isNull(conversations.deletingAt))).run(); if (Number(r?.rowsAffected) !== 1) return { skip: "stale" }; }',
   "    return { ok: true, summary: true };",
   "  }",
   "  if (!input.turnId && input.kind === \"portrait\" && input.done) {",
   "    const content = String(input.result?.content ?? \"\").trim();",
-  "    if (content && input.tgId) await db.update(users).set({ portrait: content }).where(eq(users.tgId, Number(input.tgId))).run();",
+  '    if (!Number.isSafeInteger(input.portraitVersion) || !input.tgId || typeof input.portraitSnapshot !== "string") return { skip: "portrait_version_required" };',
+  "    const portraitWrite = await db.update(users).set({ portrait: content, portraitSnapshot: input.portraitSnapshot }).where(and(eq(users.tgId, Number(input.tgId)), eq(users.portraitVersion, input.portraitVersion), sql`(SELECT COALESCE(json_group_array(json_array(id, history_version, title, summary, updated_at, deleting_at)), '[]') FROM (SELECT id, history_version, title, summary, updated_at, deleting_at FROM conversations WHERE tg_id = ${Number(input.tgId)} ORDER BY id)) = ${input.portraitSnapshot}`)).run();",
+  '    if (Number(portraitWrite?.rowsAffected) !== 1) return { skip: "stale" };',
   "    return { ok: true, portrait: true };",
   "  }",
   "  const t = await db.select().from(turns).where(eq(turns.turnId, String(input.turnId))).get();",
   '  if (!t) return { skip: "no_turn" };',
+  '  if (!input.tgId || !input.convId || !input.nonce || Number(t.tgId) !== Number(input.tgId) || Number(t.conversationId) !== Number(input.convId) || t.status !== "generating" || String(t.llmCtx?.nonce ?? "") !== String(input.nonce) || (input.kind && String(t.llmCtx?.kind ?? "") !== String(input.kind))) return { skip: "identity" };',
+  "  const guard = and(eq(turns.turnId, t.turnId), eq(turns.tgId, Number(input.tgId)), eq(turns.conversationId, Number(input.convId)), eq(turns.status, 'generating'), sql`json_extract(${turns.llmCtx}, '$.nonce') = ${String(input.nonce)}`, sql`json_extract(${turns.llmCtx}, '$.kind') = ${String(input.kind)}`, sql`EXISTS (SELECT 1 FROM conversations c WHERE c.id = ${turns.conversationId} AND c.tg_id = ${turns.tgId} AND c.deleting_at IS NULL)`);",
   '  if (t.status === "stopped") return { skip: "stopped" };',
   '  if (input.ask) {',
   '    const a = input.ask;',
@@ -640,7 +745,8 @@ export const INGEST_MODULE = [
   '    const askUser = { ...prev, nonce: a.nonce ?? prev.nonce ?? null, state: String(a.state ?? prev.state ?? "asked"), askedAt: Number(a.askedAt ?? prev.askedAt ?? Date.now()) };',
   '    if (Array.isArray(a.questions)) askUser.questions = a.questions;',
   '    if (Array.isArray(a.answers)) askUser.answers = a.answers;',
-  '    await db.update(turns).set({ llmCtx: { ...cur, askUser }, updatedAt: new Date() }).where(eq(turns.turnId, t.turnId)).run();',
+  '    const wroteAsk = await db.update(turns).set({ llmCtx: { ...cur, askUser }, updatedAt: new Date() }).where(guard).run();',
+  '    if (Number(wroteAsk?.rowsAffected) !== 1) return { skip: "stale" };',
   '    try {',
   '      const draftId = draftIdFor(t.turnId);',
   '      const text = a.state === "answered" ? "Принял ответ, продолжаю…" : a.state === "expired" ? "Время на ответ истекло." : "Жду вашего ответа в приложении…";',
@@ -654,7 +760,8 @@ export const INGEST_MODULE = [
   "    if (input.nonce && c0.nonce && String(c0.nonce) !== String(input.nonce)) return { skip: \"nonce\" };",
   "    if (t.status && t.status !== \"generating\") return { skip: \"closed\" };",
   "    const c1 = { ...c0, stage: \"result_ready\", result: input.result ?? null, resultError: input.error ?? null };",
-  "    await db.update(turns).set({ llmCtx: c1, updatedAt: new Date() }).where(eq(turns.turnId, t.turnId)).run();",
+  "    const wroteFinal = await db.update(turns).set({ llmCtx: c1, updatedAt: new Date() }).where(guard).run();",
+  '    if (Number(wroteFinal?.rowsAffected) !== 1) return { skip: "stale" };',
   "    return { ok: true, stored: true };",
   "  }",
   "  const ctxN = t.llmCtx ? t.llmCtx.nonce : null;",
@@ -672,7 +779,8 @@ export const INGEST_MODULE = [
   "  if (input.content) {",
   '    patch.answerText = (fresh ? "" : (t.answerText ?? "")) + input.content;',
   "  }",
-  "  await db.update(turns).set(patch).where(eq(turns.turnId, t.turnId)).run();",
+  "  const written = await db.update(turns).set(patch).where(guard).run();",
+  '  if (Number(written?.rowsAffected) !== 1) return { skip: "stale" };',
   "  try {",
   "    const draftId = draftIdFor(t.turnId);",
   '    const answerText = String(patch.answerText ?? t.answerText ?? "");',
@@ -691,12 +799,14 @@ export const INGEST_MODULE = [
   "}",
 ].join("\n");
 
-async function manageRun(moduleName, moduleSrc, args, { attempts = 3 } = {}) {
+async function manageRunDirect(moduleName, moduleSrc, args, { attempts = 3 } = {}) {
   const appId = String(cfg.manageToken).split(":")[0];
   let lastErr = null;
   for (let i = 0; i < attempts; i++) {
     const res = await fetch(`${MANAGE_BASE}/${appId}/manage/run`, {
       method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(30000),
       headers: {
         Authorization: `Bearer ${cfg.manageToken}`,
         "Content-Type": "application/json",
@@ -710,14 +820,44 @@ async function manageRun(moduleName, moduleSrc, args, { attempts = 3 } = {}) {
     }
     lastErr = new Error(`manage/run ${res.status}: ${text.slice(0, 200)}`);
     // Лимит платформы: ждём ровно столько, сколько он велит (плюс секунда).
-    const retryAfter = res.status === 429 ? parseRetryAfter(text) : null;
-    if (retryAfter == null || i === attempts - 1) break;
-    await new Promise((r) => setTimeout(r, (retryAfter + 1) * 1000));
+    const retryAfter = res.status === 429 ? (parseRetryAfter(text) ?? 17) : null;
+    if (retryAfter == null) break;
+    await new Promise((r) => setTimeout(r, (Math.min(retryAfter, 300) + 1) * 1000));
+    if (i === attempts - 1) break;
   }
   throw lastErr;
 }
 
+// Один общий исполнитель manage/run: 429 задерживает все запросы, а не только
+// отдельный поток. Финалы и уточнения проходят перед обычным прогрессом.
+export function createManageRunScheduler(execute, { maxPending = 128 } = {}) {
+  const queue = [];
+  let running = false;
+  let order = 0;
+  async function drain() {
+    if (running) return;
+    running = true;
+    try {
+      while (queue.length) {
+        queue.sort((a, b) => b.priority - a.priority || a.order - b.order);
+        const item = queue.shift();
+        try { item.resolve(await execute(...item.args)); }
+        catch (e) { item.reject(e); }
+      }
+    } finally { running = false; }
+  }
+  return (...args) => new Promise((resolve, reject) => {
+    if (queue.length >= maxPending) { reject(new Error("manage/run queue full")); return; }
+    const data = args[2] ?? {};
+    const priority = data.done || data.ask || data.events?.some?.(e => ["final", "error", "ask"].includes(e.type)) ? 2 : data.url ? 1 : 0;
+    queue.push({ args, resolve, reject, priority, order: order++ });
+    void drain();
+  });
+}
+const manageRun = createManageRunScheduler(manageRunDirect);
+
 const state = { tunnelUrl: null, registering: false };
+let jobRuntime = null;
 const AGENT_PATH = `${HOME}/.sawap/agent.mjs`;
 const FAILED_PATH = `${HOME}/.sawap/agent.failed`;
 const RUN_PATH = `${HOME}/.sawap/run.sh`;
@@ -804,27 +944,16 @@ export function collectPhoneState() {
     node: process.version,
     cloudflared,
     tunnelAttempt,
-    lastCloudflaredOutput,
     tunnelBackoffSec: Math.round(tunnelBackoffMs / 1000),
     activeTunnel,
     localtunnelInstalled: ltPkgReady(),
     localtunnelPid: ltProc?.pid ?? null,
-    lastLocaltunnelOutput,
-    files: {
-      "run.sh": runSh,
-      "boot/sawap.sh": bootSh,
-      ".bashrc": bashrc,
-      ".bash_profile": bashProfile,
-    },
     guards: {
       bashrc: Boolean(bashrc && bashrc.includes("# SAWAP: agent auto-start")),
       bashProfile: Boolean(bashProfile && bashProfile.includes("# SAWAP: agent auto-start")),
       bootScript: Boolean(bootSh && bootSh.includes("run.sh")),
       runShHasWakeLock: Boolean(runSh && runSh.includes("termux-wake-lock")),
     },
-    logTail: tailText(path.join(sawapDir, "agent.log"), 80, 12000),
-    supervisorLogTail: tailText(path.join(sawapDir, "supervisor.log"), 30, 4000),
-    crash: tailText(path.join(sawapDir, "agent.crash"), 10, 1000),
   };
 }
 
@@ -985,7 +1114,7 @@ function requestRestart() {
 function startSupervisorWatchdog() {
   const t = setInterval(() => {
     if (Date.now() - lastSupSpawnAt < 90_000) return;
-    if (controllers.size > 0) return;
+    if (controllers.size > 0 || jobRuntime?.busy()) return;
     if (supervisorLockAlive()) {
       if (pendingRestart) {
         pendingRestart = false;
@@ -1021,7 +1150,7 @@ function updateDeps() {
     agentPath: AGENT_PATH,
     failedPath: FAILED_PATH,
     apply: (args) => applyAgentUpdate(args),
-    isBusy: () => controllers.size > 0,
+    isBusy: () => controllers.size > 0 || Boolean(jobRuntime?.busy()),
     requestRestart: () => requestRestart(),
     deferRestart: () => {
       pendingRestart = true;
@@ -1030,27 +1159,35 @@ function updateDeps() {
 }
 
 async function register(url) {
-  if (state.registering) return;
+  if (state.registering) return false;
   state.registering = true;
   try {
-    await manageRun("endpoints/phoneRegister", REGISTER_MODULE, {
-      url,
-      tunnel: 1,
-      // Регистрация туннеля — принудительный снимок: гейт запомнит его,
-      // и ближайший heartbeat не перешлёт то же состояние.
-      state: heartbeatStateGate.next(true),
+    const result = await manageRun("endpoints/phoneRegister", REGISTER_MODULE, {
+      url, tunnel: 1, state: heartbeatStateGate.next(true), capacity: jobRuntime?.capacity(),
     });
+    if (result?.ok !== true) throw new Error("registration was not acknowledged");
     log("REGISTERED:", url);
+    return true;
   } catch (e) {
     log("register error:", String(e?.message ?? e).slice(0, 200));
-    setTimeout(() => {
-      state.registering = false;
-      if (state.tunnelUrl) register(state.tunnelUrl).catch(() => {});
-    }, 15000);
-    return;
+    return false;
   } finally {
-    if (state.registering) state.registering = false;
+    state.registering = false;
   }
+}
+
+// Старый туннель остаётся активным до подтверждения регистрации кандидата.
+export async function confirmTunnelCandidate({ url, alive, activate, registerFn = register, retry = () => new Promise(resolve => setTimeout(resolve, 15000)) }) {
+  while (alive()) {
+    if (await registerFn(url)) {
+      if (alive()) { activate(); return true; }
+      // Кандидат умер во время записи: вернём прежний адрес, если он есть.
+      if (state.tunnelUrl) await registerFn(state.tunnelUrl);
+      return false;
+    }
+    await retry();
+  }
+  return false;
 }
 
 // --- резервный туннель localtunnel ---
@@ -1154,17 +1291,16 @@ async function startLocaltunnel({ refresh = false } = {}) {
     if (m && !got) {
       got = true;
       const old = ltProc;
-      ltProc = p;
-      activeTunnel = "localtunnel";
-      state.tunnelUrl = m[0];
-      log("TUNNEL (localtunnel):", m[0]);
-      register(m[0])
-        .then(() => {
-          if (old && old !== p) {
-            try { old.kill("SIGKILL"); } catch (_) {}
-          }
-        })
-        .catch(() => {});
+      log("TUNNEL candidate (localtunnel):", m[0]);
+      confirmTunnelCandidate({
+        url: m[0], alive: () => !dead && !p.killed,
+        activate: () => {
+          ltProc = p;
+          activeTunnel = "localtunnel";
+          state.tunnelUrl = m[0];
+          if (old && old !== p) { try { old.kill("SIGKILL"); } catch (_) {} }
+        },
+      }).catch(() => {});
     }
   };
   p.stdout.on("data", onData);
@@ -1261,12 +1397,15 @@ function startTunnel() {
       // cloudflared с TLS — основной. Резервный localtunnel гасим только после
       // регистрации нового адреса: пока регистрация не прошла, резервный
       // продолжает обслуживать трафик по старому адресу.
-      activeTunnel = "cloudflare";
-      state.tunnelUrl = m[0];
-      log("TUNNEL:", m[0]);
-      register(m[0])
-        .then(() => { stopLocaltunnel(); })
-        .catch(() => {});
+      log("TUNNEL candidate:", m[0]);
+      confirmTunnelCandidate({
+        url: m[0], alive: () => !restarted && !cf.killed,
+        activate: () => {
+          activeTunnel = "cloudflare";
+          state.tunnelUrl = m[0];
+          stopLocaltunnel();
+        },
+      }).catch(() => {});
     }
   }
   cf.stdout.on("data", capture);
@@ -1319,21 +1458,41 @@ function startTunnelHealthWatch() {
   }, 300000).unref();
 }
 
-function readBody(req) {
+const MAX_REQUEST_BYTES = 48 * 1024 * 1024;
+const MAX_INFLIGHT_BODY_BYTES = 64 * 1024 * 1024;
+let inflightBodyBytes = 0;
+export function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let settled = false;
+    const release = () => { inflightBodyBytes -= size; size = 0; };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      release();
+      reject(err);
+      req.destroy();
+    };
     req.on("data", (c) => {
-      size += c.length;
-      if (size > 64 * 1024 * 1024) {
-        reject(new Error("payload too large"));
-        req.destroy();
+      if (settled) return;
+      if (size + c.length > MAX_REQUEST_BYTES || inflightBodyBytes + c.length > MAX_INFLIGHT_BODY_BYTES) {
+        fail(new Error("payload too large"));
         return;
       }
+      size += c.length;
+      inflightBodyBytes += c.length;
       chunks.push(c);
     });
-    req.on("end", () => resolve(Buffer.concat(chunks)));
-    req.on("error", reject);
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      try { const body = Buffer.concat(chunks); release(); resolve(body); }
+      catch (err) { release(); reject(err); }
+    });
+    req.on("aborted", () => fail(new Error("request aborted")));
+    req.on("error", fail);
+    req.on("close", () => { if (!settled) fail(new Error("request closed")); });
   });
 }
 
@@ -1392,6 +1551,7 @@ export async function keenableSearch(
       : 5;
     const res = await fetch(`${keenableBase()}/v1/search/public`, {
       method: "POST",
+      redirect: "error",
       headers: {
         "Content-Type": "application/json",
         "X-Keenable-Title": KEENABLE_TITLE,
@@ -1443,6 +1603,7 @@ export async function keenableFetch(url, { signal, timeoutMs = 25000 } = {}) {
       `${keenableBase()}/v1/fetch/public?url=${encodeURIComponent(u)}`,
       {
         method: "GET",
+        redirect: "error",
         headers: { "X-Keenable-Title": KEENABLE_TITLE },
         signal: ts.signal,
       },
@@ -2411,13 +2572,14 @@ export function inspectAttachment(
 
 // Файлы прошлых сообщений: телефон достаёт их с сервера через manage/run
 // (обратного канала «телефон → сервер» в изоляте нет, но manage/run есть).
-const INSPECT_MODULE = [
+export const INSPECT_MODULE = [
   'import { db } from "sdk";',
-  'import { eq, and } from "sdk/db";',
+  'import { eq, and, sql } from "sdk/db";',
   'import { table, integer, text, json } from "sdk/db";',
   'const messages = table("messages", {',
   '  id: integer("id").primaryKey(),',
   '  tgId: integer("tg_id"),',
+  '  conversationId: integer("conversation_id"),',
   '  meta: json("meta"),',
   "});",
   'const messageFiles = table("message_files", {',
@@ -2432,13 +2594,23 @@ const INSPECT_MODULE = [
   '  text: text("text"),',
   '  dataUrl: text("data_url"),',
   "});",
+  'const jobs = table("jobs", { jobId: text("job_id").primaryKey(), tgId: integer("tg_id"), conversationId: integer("conversation_id"), attemptId: text("attempt_id"), status: text("status") });',
+  'const conversations = table("conversations", { id: integer("id").primaryKey(), tgId: integer("tg_id"), deletingAt: integer("deleting_at", { mode: "timestamp_ms" }) });',
   "export default async function (input) {",
   "  const id = Number(input?.messageId);",
   "  const tgId = Number(input?.tgId);",
-  '  if (!id || !tgId) return { ok: false, error: "bad args" };',
-  "  const rows = await db.select().from(messageFiles).where(and(eq(messageFiles.messageId, id), eq(messageFiles.tgId, tgId))).orderBy(messageFiles.idx).all();",
+  '  const convId = Number(input?.conversationId);',
+  '  if (!id || !tgId || !convId || !input?.jobId || !input?.attemptId) return { ok: false, error: "bad args" };',
+  '  const job = await db.select().from(jobs).where(and(eq(jobs.jobId, input.jobId), eq(jobs.tgId, tgId), eq(jobs.conversationId, convId), eq(jobs.attemptId, input.attemptId))).get();',
+  '  if (!job || !["dispatching", "running", "waiting_question"].includes(job.status)) return { ok: false, error: "job unavailable" };',
+  '  const conversation = await db.select().from(conversations).where(and(eq(conversations.id, convId), eq(conversations.tgId, tgId))).get();',
+  '  if (!conversation || conversation.deletingAt != null) return { ok: false, error: "conversation unavailable" };',
+  "  const guard = sql`EXISTS (SELECT 1 FROM jobs j JOIN conversations c ON c.id = j.conversation_id AND c.tg_id = j.tg_id WHERE j.job_id = ${String(input.jobId)} AND j.attempt_id = ${String(input.attemptId)} AND j.tg_id = ${tgId} AND j.conversation_id = ${convId} AND j.status IN ('dispatching','running','waiting_question') AND c.deleting_at IS NULL)`;",
+  '  const message = await db.select().from(messages).where(and(eq(messages.id, id), eq(messages.tgId, tgId), eq(messages.conversationId, convId), guard)).get();',
+  '  if (!message) return { ok: false, error: "not found" };',
+  "  const rows = await db.select().from(messageFiles).where(and(eq(messageFiles.messageId, id), eq(messageFiles.tgId, tgId), guard)).orderBy(messageFiles.idx).all();",
   "  if (rows.length) return { ok: true, messageId: id, attachments: rows.map((f) => ({ kind: f.kind, name: f.name, mime: f.mime, size: f.size, text: f.text ?? undefined, dataUrl: f.dataUrl ?? undefined })) };",
-  "  const m = await db.select().from(messages).where(and(eq(messages.id, id), eq(messages.tgId, tgId))).get();",
+  "  const m = message;",
   '  if (!m) return { ok: false, error: "not found" };',
   "  const list = Array.isArray(m.meta?.attachments) ? m.meta.attachments : [];",
   "  return {",
@@ -2455,7 +2627,8 @@ const INSPECT_MODULE = [
 
 export async function fetchMessageAttachments(messageId, tgId, deps = {}) {
   const run = deps.manageRun ?? manageRun;
-  const r = await run("endpoints/fileForInspect", INSPECT_MODULE, { messageId, tgId }, { attempts: 2 });
+  const task = deps.task ?? {};
+  const r = await run("endpoints/fileForInspect", INSPECT_MODULE, { messageId, tgId, conversationId: Number(task.convId), jobId: task.turnId, attemptId: task.nonce }, { attempts: 2 });
   if (!r?.ok) throw new Error(String(r?.error ?? "файл не найден"));
   return Array.isArray(r.attachments) ? r.attachments : [];
 }
@@ -2471,7 +2644,7 @@ export async function fileInspect(args, ctx = {}) {
   try {
     if (registry.has(mid)) list = registry.get(mid);
     else if (mid) {
-      list = await (ctx.fetchAttachments ?? fetchMessageAttachments)(mid, Number(task.tgId));
+      list = await (ctx.fetchAttachments ?? fetchMessageAttachments)(mid, Number(task.tgId), { task });
       registry.set(mid, list);
     } else list = [];
   } catch (e) {
@@ -2958,6 +3131,351 @@ export function resolveAsk(turnId, nonce, answers) {
   return true;
 }
 
+// Устойчивый журнал событий: запись и подтверждение выполняются атомарно.
+// Он не хранит конфигурацию и служебные токены.
+function syncPrivateDirectory(dir) {
+  try { const d = openSync(dir, "r"); try { fsyncSync(d); } finally { closeSync(d); } }
+  catch (error) { if (process.platform !== "win32") throw error; }
+}
+export class EventJournal {
+  constructor(dir, { maxEvents = 512, maxBytes = 8 * 1024 * 1024, maxActive = 4, maxEventBytes = 1024 * 1024 } = {}) {
+    this.dir = dir;
+    this.file = path.join(dir, "events.json");
+    this.maxEvents = maxEvents;
+    this.maxBytes = maxBytes;
+    this.maxActive = maxActive;
+    this.maxEventBytes = maxEventBytes;
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+    const saved = existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : { version: 1, events: [], attempts: {} };
+    if (saved?.version !== 1 || !Array.isArray(saved.events) || !saved.attempts || typeof saved.attempts !== "object" || Array.isArray(saved.attempts) || saved.events.length > maxEvents || Buffer.byteLength(JSON.stringify(saved)) > maxBytes) throw new Error("invalid event journal");
+    this.events = saved.events;
+    this.attempts = saved.attempts;
+    for (const e of this.events) this.validate(e);
+  }
+  validate(e) {
+    if (!e || !["progress", "final", "error", "ask"].includes(e.type) ||
+        ![e.jobId, e.attemptId].every(v => typeof v === "string" && v.length > 0 && v.length <= 200) ||
+        !Number.isSafeInteger(e.tgId) || e.tgId <= 0 || !Number.isSafeInteger(e.conversationId) || e.conversationId <= 0 ||
+        !Number.isSafeInteger(e.seq) || e.seq < 1 || e.eventId !== `${e.attemptId}:${e.seq}` ||
+        (e.text != null && typeof e.text !== "string")) throw new Error("invalid journal event");
+    const allowed = new Set(["jobId", "tgId", "conversationId", "attemptId", "seq", "eventId", "type", "text", "ask", "result", "error"]);
+    if (Object.keys(e).some(k => !allowed.has(k))) throw new Error("unsupported journal field");
+  }
+  persist(events, attempts = this.attempts) {
+    const bytes = Buffer.from(JSON.stringify({ version: 1, events, attempts }));
+    if (events.length > this.maxEvents || bytes.length > this.maxBytes) throw new Error("event journal full");
+    const temp = path.join(this.dir, `.events-${process.pid}-${randomBytes(8).toString("hex")}.tmp`);
+    let fd;
+    try {
+      fd = openSync(temp, "wx", 0o600);
+      let offset = 0;
+      while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset);
+      fsyncSync(fd); closeSync(fd); fd = undefined;
+      renameSync(temp, this.file);
+      chmodSync(this.file, 0o600);
+      syncPrivateDirectory(this.dir)
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+      try { rmSync(temp, { force: true }); } catch (_) {}
+    }
+    this.events = events;
+    this.attempts = attempts;
+  }
+  append(event) {
+    this.validate(event);
+    if (Buffer.byteLength(JSON.stringify(event)) > this.maxEventBytes) throw new Error("journal event too large");
+    const previous = this.events.find(e => e.eventId === event.eventId);
+    if (previous) {
+      if (JSON.stringify(previous) !== JSON.stringify(event)) throw new Error("event id conflict");
+      return false;
+    }
+    const attemptKey = String(event.attemptId);
+    const old = Object.hasOwn(this.attempts, attemptKey) ? this.attempts[attemptKey] : null;
+    if (old && (old.jobId !== String(event.jobId) || old.tgId !== String(event.tgId) || old.conversationId !== String(event.conversationId))) throw new Error("attempt identity conflict");
+    if (old && event.seq <= old.seq) return false;
+    if ((old?.terminal) || event.seq !== (old?.seq ?? 0) + 1) throw new Error("invalid event sequence");
+    const activeCount = Object.values(this.attempts).filter(a => !a.terminal).length;
+    if (!old && activeCount >= this.maxActive) throw new Error("too many active attempts");
+    const isTerminal = event.type === "final" || event.type === "error";
+    if (!isTerminal) {
+      const activeAfter = activeCount + (old ? 0 : 1);
+      const nextBytes = Buffer.byteLength(JSON.stringify({ version: 1, events: [...this.events, event], attempts: this.attempts }));
+      if (this.events.length + activeAfter >= this.maxEvents || nextBytes + activeAfter * this.maxEventBytes > this.maxBytes) throw new Error("journal final reserve required");
+    }
+    const attempts = { ...this.attempts, [attemptKey]: { jobId: String(event.jobId), tgId: String(event.tgId), conversationId: String(event.conversationId), seq: event.seq, terminal: event.type === "final" || event.type === "error" } };
+    this.persist([...this.events, structuredClone(event)], attempts);
+    return true;
+  }
+  batch(maxBytes) {
+    const out = [];
+    const blocked = new Set();
+    let oversized = false;
+    for (const event of this.events) {
+      if (blocked.has(String(event.attemptId))) continue;
+      if (Buffer.byteLength(JSON.stringify({ events: [event] })) > maxBytes) {
+        blocked.add(String(event.attemptId)); oversized = true; continue;
+      }
+      if (Buffer.byteLength(JSON.stringify({ events: [...out, event] })) > maxBytes) { blocked.add(String(event.attemptId)); continue; }
+      out.push(structuredClone(event));
+    }
+    if (!out.length && oversized) throw new Error("journal batch limit smaller than event");
+    return out;
+  }
+  acknowledge({ acknowledged = [], discarded = [] } = {}, now = Date.now()) {
+    if (!Array.isArray(acknowledged) || !Array.isArray(discarded)) throw new Error("invalid acknowledgement");
+    const ids = new Set([...acknowledged, ...discarded].filter(id => typeof id === "string"));
+    const remaining = this.events.filter(e => !ids.has(e.eventId));
+    const attempts = { ...this.attempts };
+    for (const e of this.events) {
+      if (ids.has(e.eventId) && ["final", "error"].includes(e.type) && attempts[e.attemptId]) attempts[e.attemptId] = { ...attempts[e.attemptId], terminalAckAt: now };
+    }
+    if (remaining.length !== this.events.length) this.persist(remaining, attempts);
+  }
+  pruneAcknowledged({ now = Date.now(), serverGuaranteesNoReuse = false, minAgeMs = 120001 } = {}) {
+    if (!serverGuaranteesNoReuse) throw new Error("server attempt guarantee required");
+    const attempts = { ...this.attempts };
+    for (const [id, attempt] of Object.entries(attempts)) {
+      if (attempt.terminal && Number.isSafeInteger(attempt.terminalAckAt) && now - attempt.terminalAckAt >= Math.max(120001, minAgeMs) && !this.events.some(e => String(e.attemptId) === id)) delete attempts[id];
+    }
+    if (Object.keys(attempts).length !== Object.keys(this.attempts).length) this.persist(this.events, attempts);
+  }
+}
+
+// Входные задания хранятся отдельно от событий, с приватными правами.
+export class DurableJobStore {
+  constructor(dir, { maxJobs = 4, maxJobBytes = 20 * 1024 * 1024 } = {}) {
+    this.dir = dir; this.maxJobs = maxJobs; this.maxJobBytes = maxJobBytes;
+    mkdirSync(dir, { recursive: true, mode: 0o700 }); chmodSync(dir, 0o700);
+  }
+  file(id) { return path.join(this.dir, `${createHash("sha256").update(String(id)).digest("hex")}.json`); }
+  list() {
+    return readdirSync(this.dir).filter(n => /^[0-9a-f]{64}\.json$/.test(n)).map(n => JSON.parse(readFileSync(path.join(this.dir, n), "utf8")));
+  }
+  accept(job) {
+    if (!job || job.type !== "job" || typeof job.jobId !== "string" || !job.jobId || job.jobId.length > 200 || typeof job.attemptId !== "string" || !job.attemptId || job.attemptId.length > 200 || !Number.isSafeInteger(job.tgId) || job.tgId <= 0 || !Number.isSafeInteger(job.conversationId) || job.conversationId <= 0 || !job.payload || typeof job.payload !== "object" || !Array.isArray(job.payload.messages) || !["chat", "checkpoint", "summary", "portrait"].includes(job.payload.kind)) throw new Error("invalid job");
+    if (Object.keys(job).some(k => !["type", "jobId", "tgId", "conversationId", "attemptId", "payload"].includes(k))) throw new Error("unsupported job field");
+    if ((job.payload.tgId != null && Number(job.payload.tgId) !== job.tgId) || (job.payload.convId != null && Number(job.payload.convId) !== job.conversationId)) throw new Error("job identity mismatch");
+    const allowed = new Set(["kind", "model", "messages", "opts", "files", "messageId", "skills", "tools", "tgId", "convId", "ingest", "upto"]);
+    if (Object.keys(job.payload).some(k => !allowed.has(k))) throw new Error("unsupported job payload field");
+    if (this.isBlocked(job.attemptId)) throw new Error("attempt blocked");
+    const bytes = Buffer.from(JSON.stringify(job));
+    if (bytes.length > this.maxJobBytes) throw new Error("job too large");
+    const target = this.file(job.attemptId);
+    if (existsSync(target)) {
+      if (!readFileSync(target).equals(bytes)) throw new Error("attempt conflict");
+      return false;
+    }
+    if (this.count() >= this.maxJobs) throw new Error("job capacity reached");
+    const temp = path.join(this.dir, `.job-${process.pid}-${randomBytes(8).toString("hex")}.tmp`);
+    let fd;
+    try {
+      fd = openSync(temp, "wx", 0o600); let offset = 0;
+      while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset);
+      fsyncSync(fd); closeSync(fd); fd = undefined; renameSync(temp, target); chmodSync(target, 0o600);
+      syncPrivateDirectory(this.dir)
+    } finally { if (fd !== undefined) closeSync(fd); try { rmSync(temp, { force: true }); } catch (_) {} }
+    return true;
+  }
+  blockFile(id) { return `${this.file(id)}.block`; }
+  isBlocked(id, now = Date.now()) {
+    const file = this.blockFile(id);
+    if (!existsSync(file)) return false;
+    const expiry = Number(readFileSync(file, "utf8"));
+    if (!Number.isSafeInteger(expiry) || expiry <= 0) throw new Error("invalid attempt block");
+    if (expiry > now) return true;
+    rmSync(file); return false;
+  }
+  block(id, now = Date.now()) {
+    let count = 0;
+    for (const name of readdirSync(this.dir)) {
+      if (!/^[0-9a-f]{64}\.json\.block$/.test(name)) continue;
+      const candidate = path.join(this.dir, name);
+      const expiry = Number(readFileSync(candidate, "utf8"));
+      if (!Number.isSafeInteger(expiry) || expiry <= 0) throw new Error("invalid attempt block");
+      if (expiry <= now) rmSync(candidate); else count++;
+    }
+    const file = this.blockFile(id);
+    if (count >= 4096 && !existsSync(file)) throw new Error("attempt block capacity reached");
+    if (this.isBlocked(id, now)) {
+      const d = openSync(this.dir, "r"); try { fsyncSync(d); } finally { closeSync(d); }
+      return;
+    }
+    const fd = openSync(file, "wx", 0o600);
+    try { writeFileSync(fd, String(now + 180000)); fsyncSync(fd); } finally { closeSync(fd); }
+    const d = openSync(this.dir, "r");
+    try { fsyncSync(d); } finally { closeSync(d); }
+  }
+  count() { return readdirSync(this.dir).filter(n => /^[0-9a-f]{64}\.json$/.test(n)).length; }
+  saveAsk(id, snapshot) {
+    const target = `${this.file(id)}.ask`;
+    const temp = `${target}.${randomBytes(8).toString("hex")}.tmp`;
+    let fd;
+    try { fd = openSync(temp, "wx", 0o600); const data = Buffer.from(JSON.stringify(snapshot)); let offset = 0; while (offset < data.length) offset += writeSync(fd, data, offset, data.length - offset); fsyncSync(fd); closeSync(fd); fd = undefined; renameSync(temp, target); syncPrivateDirectory(this.dir) }
+    finally { if (fd !== undefined) closeSync(fd); try { rmSync(temp, { force: true }); } catch (_) {} }
+  }
+  readAsk(id) { const file = `${this.file(id)}.ask`; return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null; }
+  remove(attemptId) { rmSync(this.file(attemptId), { force: true }); rmSync(`${this.file(attemptId)}.ask`, { force: true }); }
+}
+
+// Самодостаточный модуль приёмника, исполняемый manage/run.
+export const JOB_INGEST_MODULE = "import { db, tasks } from \"sdk\";\nimport { and, eq, inArray, table, text, integer, json, sql } from \"sdk/db\";\n\n// Самодостаточный исходник для manage/run: карта sources включает его как\n// endpoints/jobIngest. Объявлены только действительно используемые колонки.\nconst jobs = table(\"jobs\", {\n  jobId: text(\"job_id\").primaryKey(),\n  tgId: integer(\"tg_id\"), conversationId: integer(\"conversation_id\"),\n  attemptId: text(\"attempt_id\"), eventSeq: integer(\"event_seq\"),\n  finalReserveBytes: integer(\"final_reserve_bytes\"),\n  status: text(\"status\"), answerText: text(\"answer_text\"),\n  result: json(\"result\"), question: json(\"question\"), error: text(\"error\"),\n  updatedAt: integer(\"updated_at\", { mode: \"timestamp_ms\" }),\n});\nconst conversations = table(\"conversations\", {\n  id: integer(\"id\").primaryKey(), tgId: integer(\"tg_id\"),\n  deletingAt: integer(\"deleting_at\", { mode: \"timestamp_ms\" }),\n});\n\n// seq хранится вместе с данными одним UPDATE: подтверждение возможно только\n// после успешной записи. Пропущенные события остаются на телефоне до повтора.\nexport default async function ingestJobEvents(input) {\n  const acknowledged = [];\n  const discarded = [];\n  let terminalStored = false;\n  const events = Array.isArray(input?.events) ? input.events : [];\n  for (const event of events) {\n    const id = typeof event?.eventId === \"string\" ? event.eventId : \"\";\n    const seq = event?.seq;\n    const valid = typeof event?.jobId === \"string\" && event.jobId.length > 0 &&\n      typeof event?.attemptId === \"string\" && event.attemptId.length > 0 &&\n      Number.isSafeInteger(event.tgId) && event.tgId > 0 &&\n      Number.isSafeInteger(event.conversationId) && event.conversationId > 0 &&\n      Number.isSafeInteger(seq) && seq > 0 && id === `${event.attemptId}:${seq}`;\n    if (!valid) { if (id) discarded.push(id); continue; }\n    const owner = and(eq(jobs.jobId, event.jobId), eq(jobs.tgId, event.tgId),\n      eq(jobs.conversationId, event.conversationId));\n    const row = await db.select().from(jobs).where(owner).get();\n    if (!row || row.attemptId !== event.attemptId) { discarded.push(id); continue; }\n    const conversation = await db.select().from(conversations).where(and(\n      eq(conversations.id, event.conversationId), eq(conversations.tgId, event.tgId))).get();\n    if (!conversation || conversation.deletingAt != null) { discarded.push(id); continue; }\n    if (seq <= Number(row.eventSeq || 0)) { acknowledged.push(id); continue; }\n    if (seq !== Number(row.eventSeq || 0) + 1) continue;\n    if (![\"dispatching\", \"running\", \"waiting_question\"].includes(row.status)) {\n      discarded.push(id); continue;\n    }\n    const patch = { eventSeq: seq, updatedAt: new Date() };\n    const validText = event.text == null ||\n      (typeof event.text === \"string\" && event.text.length <= 2_000_000);\n    const validAsk = event.type !== \"ask\" || (event.ask && typeof event.ask === \"object\" &&\n      typeof event.ask.nonce === \"string\" && event.ask.nonce.length > 0 && Array.isArray(event.ask.questions));\n    const validType = [\"progress\", \"final\", \"error\", \"ask\"].includes(event.type);\n    const eventBytes = new TextEncoder().encode(JSON.stringify({ text:event.text ?? \"\", result:event.result ?? null,\n      ask:event.ask ?? null, error:event.error ?? null })).byteLength;\n    const limit = row.finalReserveBytes == null ? 16 * 1024 * 1024 : Number(row.finalReserveBytes);\n    const fitsReserve = Number.isSafeInteger(limit) && limit >= 0 && eventBytes <= limit;\n    if (!validText || !validAsk || !validType || !fitsReserve) {\n      // Нельзя выбросить событие и оставить последующие seq навсегда без\n      // подтверждения. Завершаем попытку с явной ошибкой в том же CAS.\n      patch.status = \"result_ready\";\n      patch.error = fitsReserve ? \"Некорректное событие задания\" : \"OUTPUT_TOO_LARGE\";\n      patch.question = null;\n    } else if (event.type === \"final\") {\n      if (event.text != null) patch.answerText = event.text;\n      patch.status = \"result_ready\";\n      patch.question = null;\n      patch.result = event.result ?? null;\n    } else if (event.type === \"error\") {\n      if (event.text != null) patch.answerText = event.text;\n      patch.status = \"result_ready\";\n      patch.question = null;\n      patch.error = String(event.error ?? \"Ошибка выполнения задания\").slice(0, 4000);\n    } else if (event.type === \"ask\") {\n      if (event.text != null) patch.answerText = event.text;\n      patch.status = \"waiting_question\";\n      patch.question = { ...event.ask, storedAt: Date.now(), state: \"asked\" };\n    } else {\n      if (event.text != null) patch.answerText = event.text;\n      if (row.status === \"dispatching\") patch.status = \"running\";\n      if (row.status === \"waiting_question\" && row.question?.state === \"answered\") {\n        patch.status = \"running\";\n        patch.question = null;\n      }\n    }\n    const result = await db.update(jobs).set(patch).where(and(owner,\n      eq(jobs.attemptId, event.attemptId), eq(jobs.eventSeq, seq - 1),\n      inArray(jobs.status, [\"dispatching\", \"running\", \"waiting_question\"]),\n      sql`EXISTS (SELECT 1 FROM conversations c WHERE c.id = ${jobs.conversationId} AND c.tg_id = ${jobs.tgId} AND c.deleting_at IS NULL)`)).run();\n    if (Number(result?.rowsAffected) === 1) {\n      acknowledged.push(id);\n      if (patch.status === \"result_ready\") terminalStored = true;\n    }\n    // Проигранный CAS повторяется телефоном: возможно, следующая попытка\n    // уже закончилась или сменился её идентификатор.\n  }\n  if (terminalStored) {\n    // Ошибка enqueue не отменяет уже сохранённое событие. Расписание\n    // повторно найдёт result_ready, если этот запуск был потерян.\n    try { await tasks.enqueue(\"jobFinalize\", {}); } catch (_) {}\n    try { await tasks.enqueue(\"jobDispatch\", {}); } catch (_) {}\n  }\n  return { acknowledged, discarded };\n}\n";
+
+export const JOB_STATUS_MODULE = `import { db } from "sdk";
+import { and, eq, table, text, integer, json } from "sdk/db";
+const jobs = table("jobs", { jobId: text("job_id").primaryKey(), tgId: integer("tg_id"), conversationId: integer("conversation_id"), attemptId: text("attempt_id"), status: text("status"), question: json("question") });
+const conversations = table("conversations", { id: integer("id").primaryKey(), tgId: integer("tg_id"), deletingAt: integer("deleting_at", { mode: "timestamp_ms" }) });
+export default async function(input) {
+  const conversation = await db.select().from(conversations).where(and(eq(conversations.id, input.conversationId), eq(conversations.tgId, input.tgId))).get();
+  if (!conversation || conversation.deletingAt != null) return { state: "discard" };
+  const row = await db.select().from(jobs).where(and(eq(jobs.jobId, input.jobId), eq(jobs.tgId, input.tgId), eq(jobs.conversationId, input.conversationId), eq(jobs.attemptId, input.attemptId))).get();
+  if (!row) return { state: "discard" };
+  if (["waiting_question", "running"].includes(row.status) && row.question?.state === "answered" && typeof row.question?.nonce === "string" && Array.isArray(row.question?.answers)) return { state: "resume", nonce: row.question.nonce, answers: row.question.answers };
+  return { state: ["dispatching", "running"].includes(row.status) ? "run" : row.status === "waiting_question" ? "wait" : "discard" };
+}`;
+export function availableJobSlots({ maxJobs, occupied, freeBytes, totalBytes, cpuCount, load1 }) {
+  if (![maxJobs, occupied, freeBytes, totalBytes, cpuCount, load1].every(Number.isFinite) || maxJobs < 1 || occupied < 0 || cpuCount < 1 || totalBytes <= 0) return 0;
+  if (freeBytes < 256 * 1024 * 1024 || freeBytes / totalBytes < 0.06 || load1 / cpuCount >= 1.5) return 0;
+  let limit = maxJobs;
+  if (freeBytes < 768 * 1024 * 1024 || freeBytes / totalBytes < 0.12 || load1 / cpuCount >= 1) limit = 1;
+  else if (freeBytes < 1536 * 1024 * 1024 || load1 / cpuCount >= 0.7) limit = Math.min(limit, 2);
+  return Math.max(0, limit - occupied);
+}
+function currentResourceSnapshot() {
+  return { freeBytes: freemem(), totalBytes: totalmem(), cpuCount: Math.max(1, cpus().length), load1: loadavg()[0] };
+}
+export function createJobRuntime({ store, journal, run = runTask, send = events => manageRun("endpoints/jobIngest", JOB_INGEST_MODULE, { events }), check = job => manageRun("endpoints/jobStatus", JOB_STATUS_MODULE, { jobId: job.jobId, tgId: job.tgId, conversationId: job.conversationId, attemptId: job.attemptId }), resources = currentResourceSnapshot, maxBatchBytes = 1200 * 1024 }) {
+  const running = new Map();
+  let sending = false;
+  let timer = null;
+  const schedule = () => { if (!timer) { timer = setTimeout(() => { timer = null; void flush(); }, 1000); timer.unref?.(); } };
+  async function flush() {
+    if (sending) return;
+    sending = true;
+    try {
+      const events = journal.batch(maxBatchBytes);
+      if (!events.length) return;
+      const reply = await send(events);
+      if (!reply || !Array.isArray(reply.acknowledged) || !Array.isArray(reply.discarded)) throw new Error("invalid event acknowledgement");
+      const sent = new Set(events.map(e => e.eventId));
+      if ([...reply.acknowledged, ...reply.discarded].some(id => !sent.has(id))) throw new Error("unknown acknowledgement");
+      journal.acknowledge(reply);
+      for (const event of events) {
+        if (["final", "error"].includes(event.type) && [...reply.acknowledged, ...reply.discarded].includes(event.eventId) && !journal.events.some(e => e.attemptId === event.attemptId)) store.remove(event.attemptId);
+      }
+    } catch (e) { log("job delivery error:", String(e?.message ?? e).slice(0, 120)); }
+    finally { sending = false; if (journal.events.length) schedule(); }
+  }
+  function start(job, resume = null) {
+    if (running.has(job.attemptId)) return;
+    const prior = Object.hasOwn(journal.attempts, job.attemptId) ? journal.attempts[job.attemptId] : null;
+    if (prior?.terminal) { schedule(); return; }
+    let fullText = String(resume?.content ?? "");
+    const task = { ...job.payload, type: "llm", turnId: job.jobId, nonce: job.attemptId, tgId: job.tgId, convId: job.conversationId };
+    task.saveAsk = snapshot => store.saveAsk(job.attemptId, snapshot);
+    task.resumeAsk = resume;
+    task.eventEmitter = async ({content, done, result, error, ask}) => {
+      if (content) fullText += content;
+      if (!done && !ask && !content) return true;
+      const attempt = Object.hasOwn(journal.attempts, job.attemptId) ? journal.attempts[job.attemptId] : null;
+      const seq = (attempt?.seq ?? 0) + 1;
+      const event = { jobId: job.jobId, tgId: job.tgId, conversationId: job.conversationId, attemptId: job.attemptId, seq, eventId: `${job.attemptId}:${seq}`, type: done ? (error ? "error" : "final") : (ask ? "ask" : "progress"), text: done && typeof result?.content === "string" ? result.content : fullText, ...(done && !error ? {result: result ?? null} : {}), ...(error ? {error: String(error).slice(0,4000)} : {}), ...(ask ? {ask} : {}) };
+      try {
+        journal.append(event);
+      } catch (error) {
+        if (!/^(journal event too large|journal final reserve required|event journal full)$/.test(String(error?.message ?? ""))) throw error;
+        const current = Object.hasOwn(journal.attempts, job.attemptId) ? journal.attempts[job.attemptId] : null;
+        if (current?.terminal) return true;
+        const terminalSeq = (current?.seq ?? 0) + 1;
+        journal.append({ jobId: job.jobId, tgId: job.tgId, conversationId: job.conversationId, attemptId: job.attemptId, seq: terminalSeq, eventId: `${job.attemptId}:${terminalSeq}`, type: "error", error: "Превышен доступный объём обработки ответа" });
+        ac.abort();
+      }
+      schedule(); return true;
+    };
+    const ac = handleTaskAccept(task);
+    running.set(job.attemptId, ac);
+    Promise.resolve().then(() => run(task, ac)).catch(e => task.eventEmitter({done:true,error:String(e?.message ?? e)})).catch(e => log("job journal error:", String(e?.message ?? e).slice(0, 120))).finally(() => { running.delete(job.attemptId); });
+  }
+  return {
+    accept(job) {
+      journal.pruneAcknowledged({ serverGuaranteesNoReuse: true, minAgeMs: 180001 });
+      const prior = Object.hasOwn(journal.attempts, String(job?.attemptId)) ? journal.attempts[String(job.attemptId)] : null;
+      if (prior && (prior.jobId !== String(job.jobId) || prior.tgId !== String(job.tgId) || prior.conversationId !== String(job.conversationId))) throw new Error("attempt identity conflict");
+      if (prior?.terminal && !store.list().some(j => j.attemptId === job.attemptId)) return false;
+      const alreadyStored = store.list().some(j => j.attemptId === job.attemptId);
+      if (!alreadyStored && availableJobSlots({ maxJobs: store.maxJobs, occupied: store.count(), ...resources() }) < 1) throw new Error("job capacity reached");
+      const added = store.accept(job); start(job); return added;
+    },
+    recover() {
+      for (const job of store.list()) {
+        const prior = Object.hasOwn(journal.attempts, job.attemptId) ? journal.attempts[job.attemptId] : null;
+        if (prior?.terminal) {
+          if (!journal.events.some(e => e.attemptId === job.attemptId)) store.remove(job.attemptId);
+          else schedule();
+          continue;
+        }
+        const reconcile = async () => {
+          if (!store.list().some(j => j.attemptId === job.attemptId)) return;
+          try {
+            const reply = await check(job);
+            if (reply?.state === "resume") {
+              const snapshot = store.readAsk(job.attemptId);
+              if (!snapshot || snapshot.nonce !== reply.nonce || !Array.isArray(reply.answers)) throw new Error("ask recovery mismatch");
+              const resumed = { ...snapshot, answers: reply.answers };
+              store.saveAsk(job.attemptId, resumed);
+              start(job, resumed); return;
+            }
+            if (reply?.state === "run") {
+              const snapshot = store.readAsk(job.attemptId);
+              if (snapshot && !Array.isArray(snapshot.answers)) throw new Error("ask state unresolved");
+              start(job, snapshot); return;
+            }
+            if (reply?.state === "discard") { store.remove(job.attemptId); return; }
+          } catch (_) {}
+          const t = setTimeout(() => void reconcile(), 15000); t.unref?.();
+        };
+        void reconcile();
+      }
+      if (journal.events.length) schedule();
+    },
+    status(command) {
+      try {
+        if (!command || typeof command.jobId !== "string" || !command.jobId || typeof command.attemptId !== "string" || !command.attemptId || !Number.isSafeInteger(command.tgId) || !Number.isSafeInteger(command.conversationId)) return "unknown";
+        const matches = store.list().filter(j => j.attemptId === command.attemptId);
+        const prior = Object.hasOwn(journal.attempts, command.attemptId) ? journal.attempts[command.attemptId] : null;
+        if (matches.some(j => j.jobId !== command.jobId || j.tgId !== command.tgId || j.conversationId !== command.conversationId) || (prior && (prior.jobId !== String(command.jobId) || prior.tgId !== String(command.tgId) || prior.conversationId !== String(command.conversationId)))) return "unknown";
+        if (prior?.terminal) return "terminal";
+        if (matches.length || running.has(command.attemptId) || prior) return "active";
+        store.block(command.attemptId);
+        return "absent";
+      } catch (_) { return "unknown"; }
+    },
+    cancel(jobId, attemptId) {
+      const job = store.list().find(j => j.jobId === jobId && j.attemptId === attemptId);
+      if (!job) return false;
+      const prior = Object.hasOwn(journal.attempts, attemptId) ? journal.attempts[attemptId] : null;
+      if (!prior?.terminal) {
+        const seq = (prior?.seq ?? 0) + 1;
+        journal.append({ jobId, tgId: job.tgId, conversationId: job.conversationId, attemptId, seq, eventId: `${attemptId}:${seq}`, type: "error", error: "cancelled" });
+        schedule();
+      }
+      running.get(attemptId)?.abort(); store.remove(attemptId); return true;
+    },
+    resolveAnswer(command) {
+      const job = store.list().find(j => j.jobId === command.jobId && j.attemptId === command.attemptId && j.tgId === command.tgId && j.conversationId === command.conversationId);
+      const waiting = job && pendingAsks.get(job.jobId);
+      if (!waiting || String(waiting.taskNonce) !== job.attemptId || String(waiting.nonce) !== String(command.nonce) || !Array.isArray(command.answers)) return false;
+      const snapshot = store.readAsk(job.attemptId);
+      if (!snapshot || snapshot.nonce !== command.nonce) return false;
+      store.saveAsk(job.attemptId, { ...snapshot, answers: command.answers });
+      return resolveAsk(job.jobId, command.nonce, command.answers);
+    },
+    flush,
+    busy() { return store.count() > 0 || journal.events.length > 0; },
+    capacity() { return { freeSlots: availableJobSlots({ maxJobs: store.maxJobs, occupied: store.count(), ...resources() }), maxBatchBytes }; },
+  };
+}
+
 // === Выполнение задания: стрим NVIDIA + реальный токен-поток в Telegram ===
 export const controllers = new Map(); // turnId -> { ac, nonce } (последнее задание)
 
@@ -2968,6 +3486,7 @@ export function handleTaskAccept(task) {
   const tid = String(task?.turnId ?? "");
   const nonce = String(task?.nonce ?? "");
   const prev = tid ? controllers.get(tid) : null;
+  if (prev && prev.nonce === nonce) return prev.ac;
   if (prev && prev.nonce !== nonce) {
     log("task superseded:", tid, "old nonce", prev.nonce, "-> new", nonce);
     try {
@@ -3075,6 +3594,7 @@ export function parseRetryAfter(text) {
 // Возвращает true, если сервер принял флаш; false — колбэк не дошёл
 // (вызывающий код вернёт данные в буфер и повторит на следующем флаше).
 async function ingest(task, { content, thinking, done, result, error, ask }) {
+  if (task.eventEmitter) return task.eventEmitter({ content, thinking, done, result, error, ask });
   if (__testHooks.ingest)
     return __testHooks.ingest(task, { content, thinking, done, result, error, ask });
   if (task.ingest === "none" && !done) return true;
@@ -3084,7 +3604,7 @@ async function ingest(task, { content, thinking, done, result, error, ask }) {
     // (RELAY_LAST_SEEN), сюда добавляем туннель и — когда подошло время
     // (изменился отпечаток / раз в 10 минут) — снимок состояния.
     const snapshot = heartbeatStateGate.next();
-    await manageRun(
+    const response = await manageRun(
       "endpoints/phoneIngest",
       INGEST_MODULE,
       {
@@ -3098,6 +3618,9 @@ async function ingest(task, { content, thinking, done, result, error, ask }) {
         ...(task.convId ? { convId: task.convId } : {}),
         ...(task.tgId ? { tgId: task.tgId } : {}),
         ...(task.upto ? { upto: task.upto } : {}),
+        ...(task.attemptNonce ? { attemptNonce: task.attemptNonce } : {}),
+        ...(Number.isSafeInteger(task.historyVersion) ? { historyVersion: task.historyVersion } : {}),
+        ...(Number.isSafeInteger(task.portraitVersion) ? { portraitVersion: task.portraitVersion, portraitSnapshot: task.portraitSnapshot } : {}),
         content: content || "",
         thinking: thinking || "",
         ...(ask ? { ask } : {}),
@@ -3109,7 +3632,7 @@ async function ingest(task, { content, thinking, done, result, error, ask }) {
       { attempts: done ? 5 : 3 },
     );
     lastIngestOkAt = Date.now();
-    return true;
+    return response?.ok === true;
   } catch (e) {
     log("ingest error:", String(e?.message ?? e).slice(0, 150));
     return false;
@@ -3183,6 +3706,7 @@ async function runCompletionRound(task, body, ac, acc) {
     up = await Promise.race([
       fetch(`${nvidiaBaseUrl()}/chat/completions`, {
         method: "POST",
+        redirect: "error",
         headers: {
           Authorization: `Bearer ${cfg?.nvidiaKey ?? ""}`,
           "Content-Type": "application/json",
@@ -3338,6 +3862,10 @@ async function askUserTool(args, ac, task) {
   if (!task.turnId) return wrapToolResult(false, "ask", "no turn to ask in");
   const key = String(task.turnId);
   const nonce = `${task.nonce ?? "n"}:ask:${Date.now().toString(36)}`;
+  if (task.saveAsk) {
+    if (!task.askSnapshot) throw new Error("missing ask recovery context");
+    task.saveAsk({ ...task.askSnapshot, nonce });
+  }
   // Регистрация ожидания происходит синхронно в конструкторе Promise — до
   // показа карточки: ответ пользователя не может обогнать вопрос.
   const wait = new Promise((resolve) => {
@@ -3381,6 +3909,12 @@ async function askUserTool(args, ac, task) {
   return wrapToolResult(false, "ask", "cancelled by the user");
 }
 
+export function filterAllowedTools(task, tools) {
+  if (task?.kind !== "chat") return [];
+  const configured = Array.isArray(task.tools) ? new Set(task.tools.map(item => typeof item === "string" ? item : item?.function?.name).filter(Boolean)) : null;
+  return tools.filter(tool => typeof tool?.function?.name === "string" && (!configured || configured.has(tool.function.name)));
+}
+
 export async function runTask(task, ac = new AbortController()) {
   const t0 = Date.now();
   const acc = {
@@ -3419,15 +3953,24 @@ export async function runTask(task, ac = new AbortController()) {
   // фильтрует встроенные инструменты (зарезервировано под список MCP).
   const chatMode = task.kind === "chat";
   const taskSkills = Array.isArray(task.skills) ? task.skills : [];
-  const allowedTools = [...OPENAI_TOOLS, ...skillTools(taskSkills)];
+  const allowedTools = filterAllowedTools(task, [...OPENAI_TOOLS, ...skillTools(taskSkills)]);
+  const allowedToolNames = new Set(allowedTools.map((tool) => tool.function.name));
   const toolsReady = chatMode;
   let messages = toolsReady
     ? patchSystemMessages(task.messages, taskSkills)
     : task.messages;
   let toolBudget = 40000;
+  let startRound = 0;
+  if (task.resumeAsk) {
+    const resume = task.resumeAsk;
+    if (!Array.isArray(resume.messages) || typeof resume.toolCallId !== "string" || !Number.isInteger(resume.round) || !Array.isArray(resume.answers)) throw new Error("invalid ask recovery context");
+    messages = [...resume.messages, { role: "tool", tool_call_id: resume.toolCallId, content: JSON.stringify({ ok: true, answers: resume.answers }) }];
+    acc.content = String(resume.content ?? ""); acc.thinking = String(resume.thinking ?? "");
+    toolBudget = Number(resume.toolBudget) || 0; startRound = resume.round + 1;
+  }
   let lastFinish = null;
   try {
-    for (let round = 0; round < 5; round++) {
+    for (let round = startRound; round < 5; round++) {
       if (acc.cancelled) break;
       // Последний раунд зарезервирован под финальный ответ: tools убираем и
       // явно велим ответить по уже полученным результатам (без новых вызовов).
@@ -3458,7 +4001,7 @@ export async function runTask(task, ac = new AbortController()) {
       }
       lastFinish = r.finish;
       if (acc.cancelled) break;
-      if (r.finish === "tool_calls" && r.toolCalls.length && round < 4) {
+      if (r.finish === "tool_calls" && r.toolCalls.length && round < 4 && toolsReady) {
         const askWithOthers =
           r.toolCalls.length > 1 &&
           r.toolCalls.some((c) => c.name === "ask_user");
@@ -3480,8 +4023,11 @@ export async function runTask(task, ac = new AbortController()) {
           const call = r.toolCalls[i];
           // ask_user ждёт пользователя: он обязан быть единственным вызовом
           // раунда, иначе модель получит ошибку и повторит его отдельно.
+          if (call.name === "ask_user" && !askWithOthers && task.saveAsk) task.askSnapshot = { messages, toolCallId: assistantCalls[i].id, round, toolBudget, content: acc.content, thinking: acc.thinking };
           const text =
-            askWithOthers && call.name === "ask_user"
+            !allowedToolNames.has(call.name)
+              ? wrapToolResult(false, "tool", "tool is not permitted")
+              : askWithOthers && call.name === "ask_user"
               ? wrapToolResult(
                   false,
                   "ask",
@@ -3591,74 +4137,69 @@ function createAgentServer() {
   try {
     if (req.method === "GET" && req.url === "/health") {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, v: AGENT_VERSION, tunnel: state.tunnelUrl, updatePending: pendingRestart }));
+      res.end(JSON.stringify({ ok: true, v: AGENT_VERSION, ready: Boolean(state.tunnelUrl && /^[0-9a-f]{64}$/.test(cfg?.relaySecret ?? cfg?.RELAY_SECRET ?? "")), updatePending: pendingRestart }));
       return;
     }
-    if (req.method === "POST" && req.url.startsWith("/update")) {
-      // Сервер объявляет новый релиз телефона: скачать, проверить, заменить.
-      if (!authorizeRequest(req.headers, cfg)) {
-        log("update: 401 (неверный ключ)");
-        res.writeHead(401);
-        res.end("unauthorized");
-        return;
-      }
-      let body;
-      try {
-        body = JSON.parse((await readBody(req)).toString("utf8"));
-      } catch (_) {
-        res.writeHead(400);
-        res.end("bad json");
-        return;
-      }
-      const result = await handleUpdateCommand(body, updateDeps());
-      log("update:", JSON.stringify(result));
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: result.status === "applied", status: result.status }));
-      return;
-    }
-    if (req.method === "POST" && req.url.startsWith("/cancel")) {
-      const gotKey =
-        String(req.headers["x-sawap-key"] ?? "") ||
-        String(req.headers["x-swap-key"] ?? "");
-      if (gotKey !== cfg.key) {
-        res.writeHead(401);
-        res.end("unauthorized");
-        return;
-      }
-      let task;
-      try {
-        task = JSON.parse((await readBody(req)).toString("utf8"));
-      } catch (_) {
-        res.writeHead(400);
-        res.end();
-        return;
-      }
-      const entry = controllers.get(String(task?.turnId ?? ""));
-      if (entry?.ac) entry.ac.abort();
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end('{"ok":true}');
-      return;
-    }
-    if (req.method !== "POST" || !req.url.startsWith("/task")) {
+    if (req.method !== "POST" || !["/task", "/cancel"].includes(req.url)) {
       res.writeHead(404);
       res.end();
       return;
     }
-    const gotKey =
-      String(req.headers["x-sawap-key"] ?? "") ||
-      String(req.headers["x-swap-key"] ?? "");
-    if (gotKey !== cfg.key) {
-      log("task: 401 (неверный ключ)");
+    let rawBody;
+    try {
+      rawBody = await readBody(req);
+    } catch (_) {
+      res.writeHead(400);
+      res.end();
+      return;
+    }
+    const authorized = authorizeRequest(cfg, req.method, req.url, rawBody);
+    if (!authorized) {
       res.writeHead(401);
       res.end("unauthorized");
       return;
     }
+    rawBody = authorized.body;
+    const originalEnd = res.end.bind(res);
+    res.end = (body = "", ...args) => originalEnd(authorized.encryptResponse(res.statusCode, Buffer.isBuffer(body) ? body : Buffer.from(String(body))), ...args);
+    if (req.url === "/cancel") {
+      let command;
+      try { command = JSON.parse(rawBody.toString("utf8")); }
+      catch (_) { res.writeHead(400); res.end(); return; }
+      if (command?.jobId && command?.attemptId) {
+        jobRuntime?.cancel(String(command.jobId), String(command.attemptId));
+      } else {
+        const entry = controllers.get(String(command?.turnId ?? ""));
+        if (entry?.ac && String(entry.nonce) === String(command?.nonce ?? "")) entry.ac.abort();
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end('{"ok":true}');
+      return;
+    }
     let task;
     try {
-      task = JSON.parse((await readBody(req)).toString("utf8"));
+      task = JSON.parse(rawBody.toString("utf8"));
     } catch (_) {
       res.writeHead(400);
       res.end("bad json");
+      return;
+    }
+    if (task?.type === "job_status") {
+      const status = jobRuntime?.status(task) ?? "unknown";
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, state: status, ...(status === "absent" ? { fenced: true } : {}) }));
+      return;
+    }
+    if (task?.type === "job") {
+      try {
+        if (!jobRuntime) throw new Error("job runtime unavailable");
+        jobRuntime.accept(task);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end('{"ok":true,"accepted":true}');
+      } catch (_) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end('{"ok":false,"accepted":false}');
+      }
       return;
     }
     if (task?.path === "/models") {
@@ -3668,6 +4209,7 @@ function createAgentServer() {
       try {
         const up = await fetch(`${NVIDIA_BASE}/models`, {
           method: "GET",
+          redirect: "error",
           headers: { Authorization: `Bearer ${cfg.nvidiaKey}` },
           signal: ac.signal,
         });
@@ -3683,7 +4225,7 @@ function createAgentServer() {
     if (task?.type === "ask_answer") {
       // Ответ пользователя на ask_user: будим ожидающий runTask. Синхронный
       // короткий ответ; сервер по нему скрывает карточку или закрывает ход.
-      const ok = resolveAsk(task.turnId, task.nonce, task.answers);
+      const ok = task.jobId ? Boolean(jobRuntime?.resolveAnswer(task)) : resolveAsk(task.turnId, task.nonce, task.answers);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(ok ? { ok: true } : { ok: false, reason: "not_waiting" }));
       log("ask_answer:", task.turnId, ok ? "resolved" : "not waiting");
@@ -3692,6 +4234,12 @@ function createAgentServer() {
     if (task?.type !== "llm" || !Array.isArray(task.messages)) {
       res.writeHead(400);
       res.end("bad task");
+      return;
+    }
+    const existing = controllers.get(String(task.turnId ?? ""));
+    if (existing && existing.nonce === String(task.nonce ?? "")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end('{"ok":true,"accepted":true}');
       return;
     }
     // Мгновенное подтверждение: изолят не ждёт ни миллисекунды стрима.
@@ -3717,6 +4265,11 @@ function createAgentServer() {
   }
 });
 
+  // Ограничения применяются до аутентификации, в том числе при медленной загрузке тела.
+  server.maxConnections = 32;
+  server.headersTimeout = 15000;
+  server.requestTimeout = 60000;
+  server.timeout = 60000;
   server.on("error", (e) => {
     log("FATAL: сервер не смог занять порт", port(), "—", String(e?.message ?? e));
     process.exit(1);
@@ -3759,6 +4312,22 @@ function main() {
   }
 
   loadConfig();
+  if (cfg.relaySecret == null && cfg.RELAY_SECRET == null) {
+    const recover = async () => {
+      if (!(await bootstrapRelaySecret(cfg, CFG_PATH))) {
+        setTimeout(recover, 60000).unref();
+      }
+    };
+    void recover();
+  }
+  try {
+    const dir = path.join(HOME, ".sawap", "queue");
+    jobRuntime = createJobRuntime({ store: new DurableJobStore(path.join(dir, "jobs")), journal: new EventJournal(path.join(dir, "events")) });
+    jobRuntime.recover();
+  } catch (e) {
+    log("FATAL: повреждена или недоступна очередь заданий", String(e?.message ?? e).slice(0, 120));
+    process.exit(1);
+  }
   log("СТАРТ", AGENT_VERSION);
   // Свой wake-lock: не зависим от супервизора — его lock исчезает вместе с ним.
   try { spawnSync("termux-wake-lock", { stdio: "ignore" }); } catch (_) {}
@@ -3813,8 +4382,7 @@ function main() {
   let heartbeatCount = 0;
   const checkRelease = () => {
     heartbeatCount += 1;
-    if (shouldSkipHeartbeat({ now: Date.now(), lastIngestOkAt })) return;
-    const payload = { heartbeat: true, tunnel: state.tunnelUrl ? 1 : 0 };
+    const payload = { heartbeat: true, tunnel: state.tunnelUrl ? 1 : 0, capacity: jobRuntime?.capacity() };
     const snapshot = heartbeatStateGate.next();
     if (snapshot) payload.state = snapshot;
     manageRun("endpoints/phoneRegister", REGISTER_MODULE, payload)

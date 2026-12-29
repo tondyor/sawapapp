@@ -5,13 +5,14 @@
 // обратного канала нет: эндпоинты платформы принимают только Telegram initData.
 // Прямых обращений сервера к NVIDIA не существует: ключ NVIDIA на сервере
 // не хранится и в задеплоенный код не попадает.
-// Аутентификация вебхука — заголовок X-SAWAP-KEY с BOT_TOKEN из secrets.js.
+// Конверт AES-GCM обеспечивает конфиденциальность и подлинность запроса и ответа.
 import { fetch } from "sdk";
 import { db } from "sdk";
 import { eq } from "sdk/db";
 import { settings } from "../schema.js";
 import { postJson } from "./relayHttp.js";
-import { BOT_TOKEN } from "./secrets.js";
+import { RELAY_SECRET } from "./secrets.js";
+import { sealRequest, openResponse } from "./relayCrypto.js";
 
 export const RELAY_SETTING_KEY = "PHONE_RELAY_URL";
 
@@ -51,135 +52,67 @@ export async function getRelayUrl() {
   }
 }
 
-// Отправляет задание на телефон и возвращает Response (SSE-стрим модели
-// либо JSON для служебных путей). Телефон не зарегистрирован — жёсткая
-// ошибка: обходного пути к нейросетям нет и не должно быть.
-export async function relayChat(
-  body,
-  path = "/chat/completions",
-) {
-  const url = await getRelayUrl();
-  if (!url) {
-    const e = new Error(
-      "Ответ задерживается. Попробуйте ещё раз немного позже.",
-    );
-    e.code = "RELAY_NOT_CONFIGURED";
-    throw e;
-  }
-  const res = await postJson(
-    fetch,
-    `${url}/task`,
-    { path, body },
-    {
-      "Content-Type": "application/json",
-      "X-SAWAP-KEY": BOT_TOKEN || "",
-      "X-Swap-Key": BOT_TOKEN || "",
-      Accept: "text/event-stream",
-    },
-  );
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    // В интерфейс уходит человеческий текст; технические детали остаются
-    // в журнале телефона.
-    console.log("relay error", path, res.status, String(text).slice(0, 200));
-    throw new Error("Ответ задерживается. Попробуйте ещё раз немного позже.");
-  }
-  return res;
+// Разрешены только адреса временных туннелей; путь, порт, userinfo и query запрещены.
+function allowedRelayUrl(url) {
+  return /^https:\/\/[a-z0-9-]+\.(?:trycloudflare\.com|loca\.lt|localtunnel\.me)$/i.test(url);
 }
-
-// Служебные JSON-запросы через телефон (например, список моделей /models).
+async function exchange(path, payload) {
+  const url = await getRelayUrl();
+  if (!allowedRelayUrl(url)) throw new Error("Ответ задерживается. Попробуйте ещё раз немного позже.");
+  const envelope = await sealRequest(RELAY_SECRET, path, payload);
+  const res = await postJson(fetch, `${url}${path}`, envelope, { "Content-Type": "application/json" });
+  let parsed;
+  try { parsed = JSON.parse(await res.text()); } catch (_) { throw new Error("relay: invalid response"); }
+  const text = await openResponse(RELAY_SECRET, path, envelope, res.status, parsed);
+  if (!res.ok) throw new Error("Ответ задерживается. Попробуйте ещё раз немного позже.");
+  return text;
+}
+export async function relayChat(body, path = "/chat/completions") {
+  const text = await exchange("/task", { path, body });
+  return { ok: true, text: async () => text };
+}
 export async function relayJson(path, body = {}) {
-  const res = await relayChat(body, path);
-  const text = await res.text();
-  try {
-    return JSON.parse(text);
-  } catch (_) {
-    throw new Error(`relay ${path}: некорректный JSON в ответе`);
-  }
+  try { return JSON.parse(await exchange("/task", { path, body })); }
+  catch (_) { throw new Error("Ответ задерживается. Попробуйте ещё раз немного позже."); }
 }
-
-// АСИНХРОННАЯ отправка задания на телефон: телефон отвечает «принято» сразу,
-// стрим модели живёт на телефоне сколько угодно; куски приходят обратно
-// короткими колбэками manage/run (phoneIngest), финал — phoneAdvance.
-// Изолят НИКОГДА не ждёт модель — нарезки размышлений больше нет.
 export async function sendTaskAsync(payload) {
-  const url = await getRelayUrl();
-  if (!url) {
-    const e = new Error(
-      "Ответ задерживается. Попробуйте ещё раз немного позже.",
-    );
-    e.code = "RELAY_NOT_CONFIGURED";
-    throw e;
-  }
-  const res = await postJson(
-    fetch,
-    `${url}/task`,
-    payload,
-    {
-      "Content-Type": "application/json",
-      "X-SAWAP-KEY": BOT_TOKEN || "",
-      "X-Swap-Key": BOT_TOKEN || "",
-    },
-  );
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    // В интерфейс уходит человеческий текст; технические детали остаются
-    // в журнале телефона.
-    console.log("relay task error", payload?.kind, res.status, String(text).slice(0, 200));
-    throw new Error("Ответ задерживается. Попробуйте ещё раз немного позже.");
-  }
-  return res;
+  const text = await exchange("/task", payload);
+  let result;
+  try { result = JSON.parse(text); } catch (_) { throw new Error("relay: invalid response"); }
+  if (result?.ok !== true || result?.accepted !== true) throw new Error("relay: task not accepted");
+  return result;
 }
-
-// Доставка ответа пользователя на ask_user: вебхук /task type=ask_answer
-// будит ожидающее задание на телефоне. Телефон отвечает коротким JSON.
 export async function sendAskAnswer({ turnId, nonce, answers }) {
-  const url = await getRelayUrl();
-  if (!url) {
-    const e = new Error("Ответ задерживается. Попробуйте ещё раз немного позже.");
-    e.code = "RELAY_NOT_CONFIGURED";
-    throw e;
-  }
-  const res = await postJson(
-    fetch,
-    `${url}/task`,
-    {
-      type: "ask_answer",
-      turnId,
-      nonce,
-      answers: Array.isArray(answers) ? answers : [],
-    },
-    {
-      "Content-Type": "application/json",
-      "X-SAWAP-KEY": BOT_TOKEN || "",
-      "X-Swap-Key": BOT_TOKEN || "",
-    },
-  );
-  const text = await res.text().catch(() => "");
-  if (!res.ok) {
-    console.log("relay ask_answer error", res.status, String(text).slice(0, 200));
-    throw new Error("Ответ задерживается. Попробуйте ещё раз немного позже.");
-  }
+  const text = await exchange("/task", { type: "ask_answer", turnId, nonce, answers: Array.isArray(answers) ? answers : [] });
+  try { return JSON.parse(text); } catch (_) { throw new Error("relay: invalid response"); }
+}
+export async function sendCancel(turnOrJob, nonce) {
+  const isJob = turnOrJob && typeof turnOrJob === "object";
+  const payload = isJob
+    ? { jobId: turnOrJob.jobId, attemptId: turnOrJob.attemptId }
+    : { turnId: turnOrJob, nonce };
+  if (isJob ? (!payload.jobId || !payload.attemptId) : (!payload.turnId || !payload.nonce)) return false;
   try {
-    return JSON.parse(text);
-  } catch (_) {
-    return { ok: true };
-  }
+    const result = JSON.parse(await exchange("/cancel", payload));
+    return result?.ok === true;
+  } catch (_) { return false; }
 }
 
-// Отмена текущей генерации на телефоне (пользователь остановил ход).
-export async function sendCancel(turnId) {
+// Сверка не трактует ошибку сети как отсутствие попытки. Ответ absent
+// допускается только при атомарной блокировке запоздавшего приёма телефоном.
+export async function reconcileJobAttempt({ jobId, tgId, conversationId, attemptId }) {
+  if (![jobId, attemptId].every(v => typeof v === "string" && v.length > 0) ||
+      ![tgId, conversationId].every(v => Number.isSafeInteger(v) && v > 0)) throw new Error("Некорректная попытка задания");
   try {
-    const url = await getRelayUrl();
-    if (!url) return;
-    await fetch(`${url}/cancel`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-SAWAP-KEY": BOT_TOKEN || "",
-        "X-Swap-Key": BOT_TOKEN || "",
-      },
-      body: JSON.stringify({ turnId }),
-    });
-  } catch (_) {}
+    const response = JSON.parse(await exchange("/task", { type: "job_status", jobId, tgId, conversationId, attemptId }));
+    if (response?.ok !== true || !["active", "terminal", "absent", "unknown"].includes(response.state)) return "unknown";
+    if (response.state === "absent" && response.fenced !== true) return "unknown";
+    return response.state;
+  } catch (_) { return "unknown"; }
+}
+export async function sendJobAnswer({ jobId, attemptId, tgId, conversationId, nonce, answers }) {
+  if (![jobId, attemptId, nonce].every(v => typeof v === "string" && v) ||
+      ![tgId, conversationId].every(v => Number.isSafeInteger(v) && v > 0) || !Array.isArray(answers)) throw new Error("Некорректный ответ на вопрос");
+  const text = await exchange("/task", { type: "ask_answer", jobId, attemptId, tgId, conversationId, nonce, answers });
+  return JSON.parse(text);
 }
