@@ -120,7 +120,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v43";
+export const AGENT_VERSION = "sawap-agent-v44";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -638,13 +638,72 @@ export const REGISTER_MODULE = [
   '    .onConflictDoUpdate({ target: settings.key, set: { value: seen, updatedAt: now } }).run();',
   '  const shaRow = await db.select().from(settings).where(eq(settings.key, "PHONE_AGENT_SHA")).get();',
   '  const verRow = await db.select().from(settings).where(eq(settings.key, "PHONE_AGENT_VERSION")).get();',
+  "  let pullJob = null;",
+  "  let pullLarge = null;",
+  "  try {",
+  "    if (input?.heartbeat && input?.pull === true && input?.capacity?.ready === 1 && input?.capacity?.canPull === true && input?.capacity?.freeSlots > 0) {",
+  "      const cutoff = Date.now() - 15000;",
+  "      const rows = await db.all(sql`SELECT j.job_id AS jobId, j.tg_id AS tgId, j.conversation_id AS conversationId, j.attempt_id AS attemptId, length(CAST(j.input_snapshot AS BLOB)) AS bytes, CASE WHEN length(CAST(j.input_snapshot AS BLOB)) <= 700000 THEN j.input_snapshot ELSE NULL END AS snapshot FROM jobs j JOIN job_attempts a ON a.attempt_id=j.attempt_id AND a.job_id=j.job_id AND a.tg_id=j.tg_id AND a.conversation_id=j.conversation_id WHERE j.status='dispatching' AND j.event_seq=0 AND coalesce(j.stop_requested,0)=0 AND a.state='reserved' AND a.created_at <= ${cutoff} AND j.lease_until > ${Date.now()} AND length(CAST(j.input_snapshot AS BLOB)) <= 20971520 AND EXISTS (SELECT 1 FROM conversations c WHERE c.id=j.conversation_id AND c.tg_id=j.tg_id AND c.deleting_at IS NULL AND c.history_version=j.history_version) AND EXISTS (SELECT 1 FROM messages m WHERE m.id=j.input_message_id AND m.tg_id=j.tg_id AND m.conversation_id=j.conversation_id AND m.role='user') ORDER BY a.created_at, j.job_id LIMIT 1`);",
+  "      const row = rows?.[0];",
+  "      if (row) {",
+  '        if (Number(row.bytes) > 700000) pullLarge = { jobId: row.jobId, tgId: Number(row.tgId), conversationId: Number(row.conversationId), attemptId: row.attemptId, bytes: Number(row.bytes) };',
+  '        else { const snapshot = typeof row.snapshot === "string" ? JSON.parse(row.snapshot) : row.snapshot; if (snapshot?.payload && typeof snapshot.payload === "object") pullJob = { type: "job", jobId: row.jobId, tgId: Number(row.tgId), conversationId: Number(row.conversationId), attemptId: row.attemptId, payload: snapshot.payload }; }',
+  "      }",
+  "    }",
+  "  } catch (_) {}",
+  "  let cancelJob = null;",
+  "  try {",
+  "    const active = input?.activeJob;",
+  '    if (input?.heartbeat && input?.capacity?.ready === 1 && active && typeof active.jobId === "string" && typeof active.attemptId === "string" && Number.isSafeInteger(active.tgId) && Number.isSafeInteger(active.conversationId)) {',
+  "      const rows = await db.all(sql`SELECT j.job_id AS jobId, j.attempt_id AS attemptId FROM jobs j JOIN job_attempts a ON a.attempt_id=j.attempt_id AND a.job_id=j.job_id AND a.tg_id=j.tg_id AND a.conversation_id=j.conversation_id WHERE j.job_id=${active.jobId} AND j.attempt_id=${active.attemptId} AND j.tg_id=${active.tgId} AND j.conversation_id=${active.conversationId} AND (j.status='stopped' OR j.stop_requested=1 OR a.state='cancel_pending') LIMIT 1`);",
+  "      if (rows?.[0]) cancelJob = { jobId: rows[0].jobId, attemptId: rows[0].attemptId };",
+  "    }",
+  "  } catch (_) {}",
   "  return {",
   "    ok: true,",
   "    agentSha: shaRow?.value ?? null,",
   "    agentVersion: verRow?.value ?? null,",
+  "    pullJob,",
+  "    pullLarge,",
+  "    cancelJob,",
   "  };",
   "}",
 ].join("\n");
+
+export const PULL_CHUNK_MODULE = `import { db } from "sdk";
+import { sql } from "sdk/db";
+export default async function (p) {
+  if (!p || typeof p.jobId !== "string" || typeof p.attemptId !== "string" ||
+      !Number.isSafeInteger(p.tgId) || !Number.isSafeInteger(p.conversationId) ||
+      !Number.isSafeInteger(p.bytes) || p.bytes <= 700000 || p.bytes > 20971520 ||
+      !Number.isSafeInteger(p.offset) || p.offset < 0 || p.offset >= p.bytes) return { valid: false };
+  const now = Date.now();
+  const renewed = await db.run(sql\`UPDATE jobs SET lease_until=\${now + 300000}
+    WHERE job_id=\${p.jobId} AND attempt_id=\${p.attemptId} AND tg_id=\${p.tgId} AND conversation_id=\${p.conversationId}
+    AND status='dispatching' AND event_seq=0 AND coalesce(stop_requested,0)=0 AND lease_until > \${now}
+    AND length(CAST(input_snapshot AS BLOB))=\${p.bytes}
+    AND EXISTS (SELECT 1 FROM job_attempts a WHERE a.attempt_id=jobs.attempt_id AND a.job_id=jobs.job_id AND a.tg_id=jobs.tg_id AND a.conversation_id=jobs.conversation_id AND a.state='reserved' AND a.created_at <= \${now - 15000})
+    AND EXISTS (SELECT 1 FROM conversations c WHERE c.id=jobs.conversation_id AND c.tg_id=jobs.tg_id AND c.deleting_at IS NULL AND c.history_version=jobs.history_version)
+    AND EXISTS (SELECT 1 FROM messages m WHERE m.id=jobs.input_message_id AND m.tg_id=jobs.tg_id AND m.conversation_id=jobs.conversation_id AND m.role='user')\`);
+  if (Number(renewed?.rowsAffected) !== 1) {
+    const pending = await db.all(sql\`SELECT 1 AS pending FROM jobs j JOIN job_attempts a ON a.attempt_id=j.attempt_id AND a.job_id=j.job_id AND a.tg_id=j.tg_id AND a.conversation_id=j.conversation_id
+      WHERE j.job_id=\${p.jobId} AND j.attempt_id=\${p.attemptId} AND j.tg_id=\${p.tgId} AND j.conversation_id=\${p.conversationId}
+      AND j.status='dispatching' AND j.event_seq=0 AND coalesce(j.stop_requested,0)=0 AND a.state='reserved'
+      AND a.created_at <= \${now - 15000} AND j.lease_until <= \${now} AND length(CAST(j.input_snapshot AS BLOB))=\${p.bytes}
+      AND EXISTS (SELECT 1 FROM conversations c WHERE c.id=j.conversation_id AND c.tg_id=j.tg_id AND c.deleting_at IS NULL AND c.history_version=j.history_version)
+      AND EXISTS (SELECT 1 FROM messages m WHERE m.id=j.input_message_id AND m.tg_id=j.tg_id AND m.conversation_id=j.conversation_id AND m.role='user') LIMIT 1\`);
+    return pending?.[0] ? { pause: true } : { valid: false };
+  }
+  const rows = await db.all(sql\`SELECT hex(substr(CAST(j.input_snapshot AS BLOB), \${p.offset + 1}, 262144)) AS chunk
+    FROM jobs j JOIN job_attempts a ON a.attempt_id=j.attempt_id AND a.job_id=j.job_id AND a.tg_id=j.tg_id AND a.conversation_id=j.conversation_id
+    WHERE j.job_id=\${p.jobId} AND j.attempt_id=\${p.attemptId} AND j.tg_id=\${p.tgId} AND j.conversation_id=\${p.conversationId}
+    AND j.status='dispatching' AND j.event_seq=0 AND coalesce(j.stop_requested,0)=0 AND a.state='reserved'
+    AND a.created_at <= \${Date.now() - 15000} AND j.lease_until > \${Date.now()}
+    AND length(CAST(j.input_snapshot AS BLOB))=\${p.bytes}
+    AND EXISTS (SELECT 1 FROM conversations c WHERE c.id=j.conversation_id AND c.tg_id=j.tg_id AND c.deleting_at IS NULL AND c.history_version=j.history_version)
+    AND EXISTS (SELECT 1 FROM messages m WHERE m.id=j.input_message_id AND m.tg_id=j.tg_id AND m.conversation_id=j.conversation_id AND m.role='user') LIMIT 1\`);
+  return rows?.[0] ? { valid: true, chunk: rows[0].chunk } : { valid: false };
+}`;
 
 // Приёмник токенов (manage/run, самодостаточный ~1.5 КБ): память хода +
 // черновики Telegram в реальном времени. Обычный диалог: только answerText.
@@ -819,12 +878,12 @@ async function manageRunDirect(moduleName, moduleSrc, args, { attempts = 3 } = {
       const j = JSON.parse(text);
       return j?.result?.result;
     }
-    lastErr = new Error(`manage/run ${res.status}: ${text.slice(0, 200)}`);
+    lastErr = new Error(`manage/run ${res.status}`);
     // Лимит платформы: ждём ровно столько, сколько он велит (плюс секунда).
     const retryAfter = res.status === 429 ? (parseRetryAfter(text) ?? 17) : null;
     if (retryAfter == null) break;
-    await new Promise((r) => setTimeout(r, (Math.min(retryAfter, 300) + 1) * 1000));
     if (i === attempts - 1) break;
+    await new Promise((r) => setTimeout(r, (Math.min(retryAfter, 300) + 1) * 1000));
   }
   throw lastErr;
 }
@@ -850,7 +909,7 @@ export function createManageRunScheduler(execute, { maxPending = 128 } = {}) {
   return (...args) => new Promise((resolve, reject) => {
     if (queue.length >= maxPending) { reject(new Error("manage/run queue full")); return; }
     const data = args[2] ?? {};
-    const priority = data.done || data.ask || data.events?.some?.(e => ["final", "error", "ask"].includes(e.type)) ? 2 : data.url ? 1 : 0;
+    const priority = data.done || data.ask || data.events?.some?.(e => ["final", "error", "ask"].includes(e.type)) ? 2 : data.url || data.heartbeat ? 1 : data.pullChunk ? -1 : 0;
     queue.push({ args, resolve, reject, priority, order: order++ });
     void drain();
   });
@@ -859,6 +918,55 @@ const manageRun = createManageRunScheduler(manageRunDirect);
 
 const state = { tunnelUrl: null, registering: false };
 let jobRuntime = null;
+let pullTransfer = null;
+let pullTimer = null;
+
+function schedulePullChunk(delay = 1000) {
+  if (pullTimer || !pullTransfer) return;
+  pullTimer = setTimeout(() => { pullTimer = null; void receivePullChunk(); }, delay);
+  pullTimer.unref?.();
+}
+
+function startPullTransfer(meta) {
+  if (pullTransfer || !meta || typeof meta.jobId !== "string" || !meta.jobId ||
+      typeof meta.attemptId !== "string" || !meta.attemptId ||
+      !Number.isSafeInteger(meta.tgId) || meta.tgId <= 0 ||
+      !Number.isSafeInteger(meta.conversationId) || meta.conversationId <= 0 ||
+      !Number.isSafeInteger(meta.bytes) || meta.bytes <= 700000 || meta.bytes > 20 * 1024 * 1024) return;
+  pullTransfer = { meta, offset: 0, parts: [] };
+  schedulePullChunk();
+}
+
+async function receivePullChunk() {
+  const transfer = pullTransfer;
+  if (!transfer) return;
+  if (!jobRuntime || jobRuntime.busy() || !/^[0-9a-f]{64}$/.test(cfg?.relaySecret ?? cfg?.RELAY_SECRET ?? "")) {
+    pullTransfer = null;
+    return;
+  }
+  try {
+    const reply = await manageRun("endpoints/phonePullChunk", PULL_CHUNK_MODULE,
+      { ...transfer.meta, offset: transfer.offset, pullChunk: true }, { attempts: 1 });
+    if (pullTransfer !== transfer) return;
+    if (reply?.pause === true) { schedulePullChunk(18000); return; }
+    if (!reply?.valid) { pullTransfer = null; return; }
+    const expected = Math.min(262144, transfer.meta.bytes - transfer.offset);
+    if (typeof reply.chunk !== "string" || reply.chunk.length !== expected * 2 || !/^[0-9A-F]+$/.test(reply.chunk)) { pullTransfer = null; return; }
+    const chunk = Buffer.from(reply.chunk, "hex");
+    transfer.parts.push(chunk);
+    transfer.offset += chunk.length;
+    if (transfer.offset < transfer.meta.bytes) { schedulePullChunk(1000); return; }
+    const data = Buffer.concat(transfer.parts, transfer.meta.bytes);
+    if (data.length !== transfer.meta.bytes) { pullTransfer = null; return; }
+    const snapshot = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
+    if (!snapshot?.payload || typeof snapshot.payload !== "object" || jobRuntime.busy()) { pullTransfer = null; return; }
+    const { jobId, tgId, conversationId, attemptId } = transfer.meta;
+    pullTransfer = null;
+    jobRuntime.accept({ type: "job", jobId, tgId, conversationId, attemptId, payload: snapshot.payload });
+  } catch (_) {
+    if (pullTransfer === transfer) schedulePullChunk(18000);
+  }
+}
 const AGENT_PATH = `${HOME}/.sawap/agent.mjs`;
 const FAILED_PATH = `${HOME}/.sawap/agent.failed`;
 const RUN_PATH = `${HOME}/.sawap/run.sh`;
@@ -3388,6 +3496,7 @@ export function jobCapacityDecision({ maxJobs, occupied, freeBytes, totalBytes, 
 }
 export function createJobRuntime({ store, journal, run = runTask, send = events => manageRun("endpoints/jobIngest", JOB_INGEST_MODULE, { events }), check = job => manageRun("endpoints/jobStatus", JOB_STATUS_MODULE, { jobId: job.jobId, tgId: job.tgId, conversationId: job.conversationId, attemptId: job.attemptId }), resources = currentResourceSnapshot, ready = () => true, maxBatchBytes = 1200 * 1024 }) {
   const running = new Map();
+  let cancelPollIndex = 0;
   let sending = false;
   let timer = null;
   const schedule = () => { if (!timer) { timer = setTimeout(() => { timer = null; void flush(); }, 1000); timer.unref?.(); } };
@@ -3518,6 +3627,11 @@ export function createJobRuntime({ store, journal, run = runTask, send = events 
     },
     flush,
     busy() { return store.count() > 0 || journal.events.length > 0; },
+    activeJob() {
+      const jobs = store.list().filter(j => running.has(j.attemptId));
+      const job = jobs.length ? jobs[cancelPollIndex++ % jobs.length] : null;
+      return job ? { jobId: job.jobId, attemptId: job.attemptId, tgId: job.tgId, conversationId: job.conversationId } : null;
+    },
     capacity() {
       const snapshot = resources();
       const occupied = store.count();
@@ -3525,7 +3639,7 @@ export function createJobRuntime({ store, journal, run = runTask, send = events 
       const decision = jobCapacityDecision({ ...snapshot, maxJobs: store.maxJobs, occupied });
       const freeSlots = isReady ? decision.freeSlots : 0;
       const metric = n => Number.isFinite(n) && n >= 0 ? n : 0;
-      return { freeSlots, maxBatchBytes, freeMiB: Math.floor(metric(snapshot.freeBytes) / 1024 ** 2), totalMiB: Math.floor(metric(snapshot.totalBytes) / 1024 ** 2), cpuCount: metric(snapshot.cpuCount), load1: metric(snapshot.load1), occupied, ready: Number(isReady), ...(!freeSlots ? { reason: isReady ? decision.reason : "secret" } : {}) };
+      return { freeSlots, maxBatchBytes, freeMiB: Math.floor(metric(snapshot.freeBytes) / 1024 ** 2), totalMiB: Math.floor(metric(snapshot.totalBytes) / 1024 ** 2), cpuCount: metric(snapshot.cpuCount), load1: metric(snapshot.load1), occupied, ready: Number(isReady), canPull: isReady, ...(!freeSlots ? { reason: isReady ? decision.reason : "secret" } : {}) };
     },
   };
 }
@@ -4436,11 +4550,18 @@ function main() {
   let heartbeatCount = 0;
   const checkRelease = () => {
     heartbeatCount += 1;
-    const payload = { heartbeat: true, tunnel: state.tunnelUrl ? 1 : 0, capacity: jobRuntime?.capacity() };
+    const payload = { heartbeat: true, tunnel: state.tunnelUrl ? 1 : 0, capacity: jobRuntime?.capacity(), pull: Boolean(jobRuntime && !jobRuntime.busy()), activeJob: jobRuntime?.activeJob() };
     const snapshot = heartbeatStateGate.next();
     if (snapshot) payload.state = snapshot;
     manageRun("endpoints/phoneRegister", REGISTER_MODULE, payload)
       .then(async (r) => {
+        if (r?.cancelJob && jobRuntime) {
+          try { jobRuntime.cancel(r.cancelJob.jobId, r.cancelJob.attemptId); } catch (_) {}
+        }
+        if (r?.pullJob && jobRuntime && !jobRuntime.busy()) {
+          try { jobRuntime.accept(r.pullJob); } catch (_) {}
+        }
+        if (r?.pullLarge && jobRuntime && !jobRuntime.busy()) startPullTransfer(r.pullLarge);
         const applied = await maybeApplyRelease(
           { sha: r?.agentSha, version: r?.agentVersion },
           updateDeps(),
