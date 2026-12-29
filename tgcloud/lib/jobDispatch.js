@@ -28,12 +28,13 @@ export async function dispatchJob({ send = sendTaskAsync } = {}) {
   const map = Object.fromEntries(values.map(row => [row.key, row.value]));
   let capacity; try { capacity = JSON.parse(map.PHONE_CAPACITY); } catch (_) { return { dispatched: false }; }
   const capacityAt = Number(map.PHONE_CAPACITY_AT), freeSlots = Number(capacity?.freeSlots);
+  const pullReady = capacity?.canPull === true && capacity?.ready === 1;
   if (!Number.isSafeInteger(capacityAt) || capacityAt > now || now - capacityAt > CAPACITY_MAX_AGE ||
-      !Number.isSafeInteger(freeSlots) || freeSlots <= 0 || map.PHONE_TUNNEL_OK === "0") return { dispatched: false };
+      !Number.isSafeInteger(freeSlots) || freeSlots <= 0 || (map.PHONE_TUNNEL_OK === "0" && !pullReady)) return { dispatched: false };
   // Учитываем уже захваченные после последнего heartbeat места до создания
   // новых записей журнала. Атомарную повторную проверку делает reserveAttempt.
   const used = await db.all(sql`SELECT count(*) AS n FROM jobs j JOIN job_attempts a ON a.attempt_id=j.attempt_id
-    WHERE j.status IN ('dispatching','running','waiting_question') AND a.created_at >= ${capacityAt}`);
+    WHERE j.status='dispatching' OR (j.status IN ('running','waiting_question') AND a.created_at >= ${capacityAt})`);
   if (Number(used?.[0]?.n || 0) >= freeSlots) return { dispatched: false };
   // Не загружаем содержимое и всю очередь. По одному старейшему заданию на
   // владельца, приоритет владельцам, которых давно не обслуживали.
@@ -64,6 +65,12 @@ export async function dispatchJob({ send = sendTaskAsync } = {}) {
         eq(jobs.jobId, row.jobId), eq(jobs.tgId, row.tgId), eq(jobs.conversationId, row.conversationId), eq(jobs.attemptId, attemptId), eq(jobs.status, "dispatching"))).run();
       return { dispatched: false, reason: "PAYLOAD_TOO_LARGE" };
     }
+    // При неработающем туннеле телефон забирает именно эту попытку сам.
+    // Повторно читаем признак перед отправкой: heartbeat мог изменить его
+    // после резервирования. Неопределённость сохраняет dispatching.
+    const tunnel = await db.select().from(settings).where(eq(settings.key, "PHONE_TUNNEL_OK")).get();
+    if (map.PHONE_TUNNEL_OK === "0" || tunnel?.value === "0")
+      return { dispatched: false, reason: "awaiting_pull" };
     try {
       await send(command);
       await db.update(jobs).set({ status: "running", updatedAt: new Date() }).where(and(

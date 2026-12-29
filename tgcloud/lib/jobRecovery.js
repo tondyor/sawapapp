@@ -1,6 +1,6 @@
 import { db } from "sdk";
 import { and, eq, inArray, or, lte, isNull, sql } from "sdk/db";
-import { jobs, jobAttempts } from "../schema.js";
+import { jobs, jobAttempts, settings } from "../schema.js";
 import { reconcileJobAttempt, sendJobAnswer } from "./relay.js";
 import { SAVE_STOPPED_SQL, PROJECT_STOPPED_SQL } from "./jobStop.js";
 import { ATTEMPT_LEASE_MS } from "./jobDispatch.js";
@@ -15,9 +15,19 @@ export async function recoverAttempts({ reconcile = reconcileJobAttempt, now = D
     .orderBy(jobs.leaseUntil).limit(1).get();
   if (!row) return { checked: false };
   const identity = { jobId: row.jobId, tgId: row.tgId, conversationId: row.conversationId, attemptId: row.attemptId };
-  const state = await reconcile(identity);
   const owner = and(eq(jobs.jobId, row.jobId), eq(jobs.tgId, row.tgId), eq(jobs.conversationId, row.conversationId),
     eq(jobs.attemptId, row.attemptId), eq(jobs.eventSeq, row.eventSeq), eq(jobs.status, row.status));
+  if (row.status === "dispatching") {
+    const capacity = await db.select().from(settings).where(eq(settings.key, "PHONE_CAPACITY")).get();
+    let canPull = false;
+    try { canPull = JSON.parse(capacity?.value ?? "null")?.canPull === true; } catch (_) {}
+    if (canPull) {
+      // job_status(absent) блокирует attemptId, который pull уже мог прочитать.
+      await db.update(jobs).set({ leaseUntil: new Date(now + ATTEMPT_LEASE_MS) }).where(owner).run();
+      return { checked: true, state: "pull_pending" };
+    }
+  }
+  const state = await reconcile(identity);
   if (state === "absent") {
     await db.update(jobAttempts).set({ state: "fenced", updatedAt: new Date(now) }).where(and(eq(jobAttempts.attemptId, row.attemptId),
       eq(jobAttempts.jobId, row.jobId), eq(jobAttempts.tgId, row.tgId), eq(jobAttempts.conversationId, row.conversationId))).run();

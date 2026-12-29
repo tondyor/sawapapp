@@ -49,11 +49,11 @@ for (const raw of readFileSync(envPath, "utf8").split(/\r?\n/)) {
   values[k] = v;
 }
 // Управляющие режимы не генерируют secrets.js и не запускают сборку.
-const rolloutModes = ["--prod-status", "--enable-queue", "--pause-queue", "--smoke-start", "--smoke-status"];
+const rolloutModes = ["--prod-status", "--enable-queue", "--pause-queue", "--smoke-start", "--smoke-status", "--relay-diagnose"];
 const argv = process.argv.slice(2);
 const requested = argv.filter(x => rolloutModes.includes(x) || ["--migrate-preview", "--migrate-apply"].includes(x));
 if (requested.length) {
-  if (requested.length !== 1 || argv.length !== (requested[0] === "--smoke-status" ? 2 : 1) || argv[0] !== requested[0]) die("Некорректные параметры режима");
+  if (requested.length !== 1 || argv.length !== (["--smoke-status", "--relay-diagnose"].includes(requested[0]) ? 2 : 1) || argv[0] !== requested[0]) die("Некорректные параметры режима");
   const mode = requested[0];
   const token = values.TGCLOUD_TOKEN || process.env.TGCLOUD_TOKEN || "";
   if (!/^app\d+:[A-Za-z0-9_-]+$/.test(token)) die("нет корректного TGCLOUD_TOKEN");
@@ -68,8 +68,7 @@ if (requested.length) {
     try { console.log(JSON.stringify(await rollout(mode, token, argv[1], values.RELAY_SECRET), null, 2)); }
     catch (error) { die(String(error?.message || "Ошибка операции")); }
   }
-  process.exit(0);
-}
+} else {
 // Одноразовая диагностика возможностей изолятора. Никакие данные БД не читаются.
 if (process.argv.includes("--probe-runtime")) {
   const token = values.TGCLOUD_TOKEN || process.env.TGCLOUD_TOKEN || "";
@@ -234,4 +233,6 @@ try {
     unlinkSync(secretsPath);
     console.log("secrets: артефакт удалён — на диске только .env");
   } catch {}
+}
+
 }

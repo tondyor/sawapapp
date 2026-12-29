@@ -22,9 +22,14 @@ export const CLAIM_ATTEMPT_SQL = `UPDATE jobs SET status = 'dispatching',
       AND CAST(s.value AS INTEGER) = :capacityAt AND :capacityAt >= :now - :capacityMaxAge)
     AND EXISTS (SELECT 1 FROM settings s WHERE s.key = 'PHONE_CAPACITY'
       AND json_extract(s.value, '$.freeSlots') = :freeSlots)
+    AND (NOT EXISTS (SELECT 1 FROM settings s WHERE s.key = 'PHONE_TUNNEL_OK' AND s.value = '0')
+      OR EXISTS (SELECT 1 FROM settings s WHERE s.key = 'PHONE_CAPACITY'
+        AND CASE WHEN json_valid(s.value) THEN
+          json_type(s.value, '$.canPull') = 'true' AND json_type(s.value, '$.ready') = 'integer'
+          AND json_extract(s.value, '$.ready') = 1 ELSE 0 END))
     AND (SELECT count(*) FROM jobs active JOIN job_attempts a ON a.attempt_id = active.attempt_id
-      WHERE active.status IN ('dispatching','running','waiting_question')
-        AND a.created_at >= :capacityAt) < :freeSlots`;
+      WHERE active.status = 'dispatching' OR (active.status IN ('running','waiting_question')
+        AND a.created_at >= :capacityAt)) < :freeSlots`;
 
 export async function reserveAttempt({ jobId, tgId, conversationId, attemptId, leaseUntil, capacityAt, freeSlots, capacityMaxAge }) {
   if (typeof jobId !== "string" || !jobId || typeof attemptId !== "string" || !attemptId ||

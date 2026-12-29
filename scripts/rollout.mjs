@@ -11,6 +11,93 @@ if (process.env.SAWAP_MIGRATE_GUARD === "1") {
   };
 }
 
+const diagnosticSource = String.raw`import { db, fetch } from "sdk";
+import { sealRequest, openResponse } from "../lib/relayCrypto.js";
+import { RELAY_SECRET } from "../lib/secrets.js";
+
+export default async function(input) {
+  const rows = await db.all("SELECT j.job_id,j.tg_id,j.conversation_id,j.attempt_id,j.input_snapshot,j.status,j.history_version,j.input_message_id,j.lease_until,j.request_id,j.request_snapshot,a.created_at AS attempt_created_at,a.state AS attempt_state,CASE WHEN c.id IS NOT NULL AND c.deleting_at IS NULL AND c.history_version=j.history_version THEN 1 ELSE 0 END AS conversation_valid,CASE WHEN EXISTS (SELECT 1 FROM messages m WHERE m.id=j.input_message_id AND m.tg_id=j.tg_id AND m.conversation_id=j.conversation_id AND m.role='user') THEN 1 ELSE 0 END AS message_valid FROM jobs j JOIN conversations c ON c.id=j.conversation_id AND c.tg_id=j.tg_id AND c.creation_request_id=j.request_id LEFT JOIN job_attempts a ON a.attempt_id=j.attempt_id AND a.job_id=j.job_id AND a.tg_id=j.tg_id AND a.conversation_id=j.conversation_id WHERE j.tg_id=1707415385 AND j.turn_id=:turnId AND j.request_id LIKE 'rollout-smoke-%'", {":turnId":input.turnId});
+  if (rows.length !== 1) return {stage:"job",error:"smoke_not_found"};
+  const j = rows[0];
+  let request, snapshot;
+  try { request=JSON.parse(j.request_snapshot); } catch (_) { return {stage:"job",error:"invalid_snapshot"}; } try { snapshot=JSON.parse(j.input_snapshot); } catch (_) { snapshot=null; }
+  if (!/^rollout-smoke-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(j.request_id) || request?.request?.text !== "Сколько будет 2 + 2? Ответь одним числом.") return {stage:"job",error:"smoke_not_found"};
+  const validStatus = ["preparing","queued","dispatching","running","waiting_question","result_ready","finalizing","done","error","stopped"].includes(j.status) ? j.status : null;
+  const now = Date.now();
+  const created = Number(j.attempt_created_at), lease = Number(j.lease_until);
+  const payloadPresent = !!snapshot?.payload;
+  const command = payloadPresent ? {type:"job",jobId:j.job_id,tgId:j.tg_id,conversationId:j.conversation_id,attemptId:j.attempt_id,payload:snapshot.payload} : null;
+  const report = {stage:"job",jobStatus:validStatus,hasAttempt:typeof j.attempt_id === "string" && j.attempt_id.length > 0,attemptReserved:j.attempt_state === "reserved",attemptAgeSeconds:Number.isFinite(created) && created > 0 ? Math.max(0,Math.floor((now-created)/1000)) : null,leaseRemainingSeconds:Number.isFinite(lease) && lease > 0 ? Math.floor((lease-now)/1000) : null,dispatchStatus:j.status === "dispatching",conversationValid:j.conversation_valid === 1,messageValid:j.message_valid === 1,payloadPresent,payloadBytes:command ? new TextEncoder().encode(JSON.stringify(command)).length : null,relay:{stage:"url",httpStatus:null,encryptedValid:false,tunnelType:null,testStatus:null,redirectOption:"unverified",finalUrlMatches:null,error:null},health:null};
+  const settings = await db.all("SELECT value FROM settings WHERE key='PHONE_RELAY_URL'");
+  const url = typeof settings[0]?.value === "string" ? settings[0].value.replace(/\/+$/, "") : "";
+  const match = /^https:\/\/[a-z0-9-]+\.(trycloudflare\.com|loca\.lt|localtunnel\.me)$/i.exec(url);
+  if (!match) { report.relay.error="url_not_allowed"; return report; }
+  report.relay.tunnelType = match[1].toLowerCase() === "trycloudflare.com" ? "cloudflare" : "localtunnel";
+  function safeError(error) {
+    const chain = [error,error?.cause,error?.cause?.cause].filter(Boolean);
+    const text = chain.map(e => String(e?.message || "") + " " + String(e?.code || "") + " " + String(e?.name || "")).join(" ").toLowerCase();
+    const knownCodes = ["ENOTFOUND","EAI_AGAIN","EAI_FAIL","ECONNREFUSED","ECONNRESET","ETIMEDOUT","CERT_HAS_EXPIRED","DEPTH_ZERO_SELF_SIGNED_CERT","UNABLE_TO_VERIFY_LEAF_SIGNATURE","ERR_TLS_CERT_ALTNAME_INVALID","ERR_INVALID_ARG_VALUE","ERR_INVALID_ARG_TYPE","UND_ERR_CONNECT_TIMEOUT"];
+    const code = knownCodes.find(c => chain.some(e => e?.code === c) || text.includes(c.toLowerCase())) || null;
+    const type = ["TypeError","Error","FetchError","AbortError","TimeoutError"].find(n => chain.some(e => e?.name === n)) || "other";
+    let category = "other";
+    if (/enotfound|eai_again|eai_fail|dns|name resolution|resolve host|getaddrinfo/.test(text)) category="dns";
+    else if (/certificate|cert_|tls|ssl|handshake|self.signed/.test(text)) category="tls";
+    else if (/redirect/.test(text) && /invalid|unsupported|not supported|unknown option|unrecognized/.test(text)) category="redirect_option";
+    else if (/domain|host/.test(text) && /not allowed|disallowed|forbidden|blocked|denied|allowlist|whitelist/.test(text)) category="domain_restricted";
+    else if (/timed? ?out|timeout|abort/.test(text)) category="timeout";
+    else if (/econn|network|socket|fetch failed/.test(text)) category="network";
+    const keywords=[];
+    for (const term of ["dns","tls","ssl","certificate","redirect","unsupported","forbidden","blocked","timeout","network"]) if (text.includes(term)) keywords.push(term);
+    return {type,code,category,keywords};
+  }
+  async function health(useRedirect) {
+    const out = {httpStatus:null,version:null,ready:null,finalUrlMatches:null,error:null};
+    let res;
+    try {res=await fetch(url+"/health", {method:"GET",...(useRedirect ? {redirect:"error"} : {})});}
+    catch (error) {out.error=safeError(error); return out;}
+    out.httpStatus=Number.isInteger(res.status) ? res.status : null;
+    out.finalUrlMatches=typeof res.url === "string" ? res.url === url+"/health" : null;
+    if (out.finalUrlMatches !== true) {out.error={type:"other",code:null,category:"final_url_unverified",keywords:[]}; return out;}
+    if (!res.ok) {out.error={type:"other",code:null,category:"http",keywords:[]}; return out;}
+    try {
+      const data=JSON.parse(await res.text());
+      out.version=typeof data?.v === "string" && /^(?:sawap-agent-)?v?[0-9]+(?:\.[0-9]+){0,3}$/.test(data.v) ? data.v : null;
+      out.ready=typeof data?.ready === "boolean" ? data.ready : null;
+    } catch (_) {out.error={type:"other",code:null,category:"response_invalid",keywords:[]};}
+    return out;
+  }
+  async function probe(useRedirect) {
+    const out={stage:"seal",httpStatus:null,encryptedValid:false,finalUrlMatches:null,testStatus:null,error:null};
+    try {
+      const randomHex = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2,"0")).join("");
+      const fake = {type:"job_status",jobId:"diagnostic-"+randomHex(24),tgId:1707415385,conversationId:parseInt(randomHex(6),16)+1,attemptId:randomHex(24)};
+      const envelope=await sealRequest(RELAY_SECRET,"/task",fake);
+      out.stage="fetch";
+      const res=await fetch(url+"/task",{method:"POST",...(useRedirect ? {redirect:"error"} : {}),headers:{"Content-Type":"application/json"},body:JSON.stringify(envelope)});
+      out.httpStatus=Number.isInteger(res.status) ? res.status : null;
+      out.finalUrlMatches=typeof res.url === "string" ? res.url === url+"/task" : null;
+      if (out.finalUrlMatches !== true) {out.error={type:"other",code:null,category:"final_url_unverified",keywords:[]}; return out;}
+      out.stage="response_json";
+      let body; try {body=JSON.parse(await res.text());} catch (_) {out.error={type:"other",code:null,category:"response_invalid",keywords:[]}; return out;}
+      out.stage="decrypt";
+      let text; try {text=await openResponse(RELAY_SECRET,"/task",envelope,res.status,body);} catch (_) {out.error={type:"other",code:null,category:"response_authentication_failed",keywords:[]}; return out;}
+      out.encryptedValid=true;
+      if (!res.ok) {out.error={type:"other",code:null,category:"http",keywords:[]}; return out;}
+      out.stage="test_status";
+      let answer; try {answer=JSON.parse(text);} catch (_) {out.error={type:"other",code:null,category:"response_invalid",keywords:[]}; return out;}
+      if (answer?.ok !== true || !["active","terminal","absent","unknown"].includes(answer.state)) {out.error={type:"other",code:null,category:"response_invalid",keywords:[]}; return out;}
+      out.testStatus=answer.state;
+      out.stage="complete";
+    } catch (error) {out.error=out.stage === "seal" ? {type:"other",code:null,category:"seal_failed",keywords:[]} : safeError(error);}
+    return out;
+  }
+  report.health={withRedirectError:await health(true),withoutRedirectOption:await health(false)};
+  report.relay.withRedirectError=await probe(true);
+  if (report.relay.withRedirectError.stage !== "complete" && report.health.withoutRedirectOption.error === null) report.relay.withoutRedirectOption=await probe(false);
+  return report;
+}
+`;
+
 const source = `import { db } from "sdk";
 import { table, integer, text, boolean, eq } from "sdk/db";
 const users = table("users", { tgId: integer("tg_id"), name: text("name"), lastName: text("last_name"), username: text("username"), languageCode: text("language_code"), photoUrl: text("photo_url"), isPremium: boolean("is_premium") });
@@ -45,20 +132,21 @@ export default async function(input) {
     const ready = cap.ready === true || cap.ready === 1 ? true : cap.ready === false || cap.ready === 0 ? false : null;
     const turns = await all("SELECT status,count(*) AS n FROM turns WHERE status NOT IN ('done','error','stopped') GROUP BY status");
     const jobs = hasJobs ? await all("SELECT status,count(*) AS n FROM jobs GROUP BY status") : null;
-    return { activeTurns:counts(turns), jobs:jobs === null ? null : counts(jobs), enabled:s.JOB_QUEUE_ENABLED === '1', accepting:s.JOB_QUEUE_ACCEPTING === '1', announcedVersion:version(s.PHONE_AGENT_VERSION), runningVersion:version(state.agentVersion), heartbeatAgeSeconds:age(s.RELAY_LAST_SEEN), stateAgeSeconds:age(s.PHONE_STATE_AT), capacityAgeSeconds:age(s.PHONE_CAPACITY_AT), freeSlots:number(cap.freeSlots), freeMiB:number(cap.freeMiB), totalMiB:number(cap.totalMiB), cpuCount:number(cap.cpuCount), load1:number(cap.load1), occupied:number(cap.occupied), ready, zero, tunnelOk:s.PHONE_TUNNEL_OK == null ? null : s.PHONE_TUNNEL_OK === '1', underSupervisor:boolean(state.underSupervisor), runShHasWakeLock:boolean(state.guards?.runShHasWakeLock), hasRelayUrl:!!s.PHONE_RELAY_URL };
+    return { activeTurns:counts(turns), jobs:jobs === null ? null : counts(jobs), enabled:s.JOB_QUEUE_ENABLED === '1', accepting:s.JOB_QUEUE_ACCEPTING === '1', announcedVersion:version(s.PHONE_AGENT_VERSION), runningVersion:version(state.agentVersion), heartbeatAgeSeconds:age(s.RELAY_LAST_SEEN), stateAgeSeconds:age(s.PHONE_STATE_AT), capacityAgeSeconds:age(s.PHONE_CAPACITY_AT), freeSlots:number(cap.freeSlots), freeMiB:number(cap.freeMiB), totalMiB:number(cap.totalMiB), cpuCount:number(cap.cpuCount), load1:number(cap.load1), occupied:number(cap.occupied), ready, canPull:cap.canPull === true, zero, tunnelOk:s.PHONE_TUNNEL_OK == null ? null : s.PHONE_TUNNEL_OK === '1', underSupervisor:boolean(state.underSupervisor), runShHasWakeLock:boolean(state.guards?.runShHasWakeLock), hasRelayUrl:!!s.PHONE_RELAY_URL };
   }
   if (input.mode === "smoke") {
     if (!hasJobs) return null;
-    const rows = await all("SELECT j.status AS job_status,j.answer_text,j.conversation_id,j.request_id,j.turn_id,j.request_snapshot,j.job_id,j.attempt_id,j.event_seq,j.created_at,j.error,j.answer_message_id,t.status AS turn_status FROM jobs j JOIN conversations c ON c.id=j.conversation_id AND c.tg_id=j.tg_id AND c.creation_request_id=j.request_id LEFT JOIN turns t ON t.turn_id=j.turn_id AND t.tg_id=j.tg_id AND t.conversation_id=j.conversation_id WHERE j.tg_id=1707415385 AND (j.turn_id=:identity OR j.request_id=:identity) AND j.request_id LIKE 'rollout-smoke-%'", {":identity":input.identity});
+    const rows = await all("SELECT j.status AS job_status,j.answer_text,j.conversation_id,j.request_id,j.turn_id,j.request_snapshot,j.job_id,j.event_seq,j.created_at,j.error,j.answer_message_id,t.status AS turn_status FROM jobs j JOIN conversations c ON c.id=j.conversation_id AND c.tg_id=j.tg_id AND c.creation_request_id=j.request_id LEFT JOIN turns t ON t.turn_id=j.turn_id AND t.tg_id=j.tg_id AND t.conversation_id=j.conversation_id WHERE j.tg_id=1707415385 AND (j.turn_id=:identity OR j.request_id=:identity) AND j.request_id LIKE 'rollout-smoke-%'", {":identity":input.identity});
     if (rows.length !== 1) return null;
     const r = rows[0];
     let snapshot; try { snapshot = JSON.parse(r.request_snapshot); } catch (_) { return null; }
     if (!/^rollout-smoke-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(r.request_id) || snapshot?.request?.text !== "Сколько будет 2 + 2? Ответь одним числом.") return null;
     const m = await all("SELECT role,count(*) AS n FROM messages WHERE tg_id=1707415385 AND conversation_id=:id GROUP BY role", {":id":r.conversation_id});
+    const attempts = await all("SELECT count(*) AS n FROM job_attempts WHERE job_id=:jobId AND conversation_id=:id AND tg_id=1707415385", {":jobId":r.job_id, ":id":r.conversation_id});
     const finalRows = await all("SELECT count(*) AS n FROM messages WHERE tg_id=1707415385 AND conversation_id=:id AND id=:messageId AND job_id=:jobId AND role='assistant' AND content=:answer", {":id":r.conversation_id, ":messageId":r.answer_message_id, ":jobId":r.job_id, ":answer":r.answer_text});
     const created = Number(r.created_at);
     const validStatus = x => ["planning","generating","preparing","queued","dispatching","running","waiting_question","result_ready","finalizing","done","error","stopped"].includes(x) ? x : null;
-    return {turnId:r.turn_id,requestId:r.request_id,jobStatus:validStatus(r.job_status),turnStatus:validStatus(r.turn_status),hasAttemptId:typeof r.attempt_id === 'string' && r.attempt_id.length > 0,eventSeq:r.event_seq != null && Number.isSafeInteger(Number(r.event_seq)) && Number(r.event_seq) >= 0 ? Number(r.event_seq) : null,ageSeconds:Number.isFinite(created) && created > 0 ? Math.max(0,Math.floor((Date.now()-created)/1000)) : null,hasError:r.error != null && String(r.error).length > 0,finalMessageMatches:r.answer_message_id == null || r.answer_text == null ? null : Number(finalRows[0]?.n) === 1,answer:r.answer_text, messages:{user:Number(m.find(x=>x.role==='user')?.n || 0),assistant:Number(m.find(x=>x.role==='assistant')?.n || 0)}};
+    return {turnId:r.turn_id,requestId:r.request_id,jobStatus:validStatus(r.job_status),turnStatus:validStatus(r.turn_status),attemptCount:Number(attempts[0]?.n || 0),eventSeq:r.event_seq != null && Number.isSafeInteger(Number(r.event_seq)) && Number(r.event_seq) >= 0 ? Number(r.event_seq) : null,ageSeconds:Number.isFinite(created) && created > 0 ? Math.max(0,Math.floor((Date.now()-created)/1000)) : null,hasError:r.error != null && String(r.error).length > 0,finalMessageMatches:r.answer_message_id == null || r.answer_text == null ? null : Number(finalRows[0]?.n) === 1,answer:r.answer_text, messages:{user:Number(m.find(x=>x.role==='user')?.n || 0),assistant:Number(m.find(x=>x.role==='assistant')?.n || 0)}};
   }
   throw new Error("Неизвестный режим");
 }`;
@@ -126,6 +214,20 @@ export async function rollout(mode, token, arg, localSecret) {
     const result = await inspect({mode:"smoke",identity:arg});
     if (!result) throw new Error("Тестовый ход не найден");
     return result;
+  }
+  if (mode === "--relay-diagnose") {
+    if (!/^q-[0-9a-f-]{36}$/i.test(arg || "")) throw new Error("Некорректный идентификатор тестового хода");
+    let deployed;
+    try {
+      const response = await fetch(`https://cloud.telegram.org/${token.split(":")[0]}/manage/get`, {redirect:"error",headers:{Authorization:`Bearer ${token}`}});
+      if (!response.ok) throw new Error("HTTP error");
+      const payload = await response.json();
+      const modules = payload?.result?.canonical_modules;
+      if (!modules || typeof modules !== "object" || Array.isArray(modules) || typeof modules["lib/secrets"] !== "string" || typeof modules["lib/relayCrypto"] !== "string") throw new Error("Missing modules");
+      deployed = Object.fromEntries(Object.entries(modules).filter(([key,value]) => typeof value === "string" && /^[A-Za-z0-9_./-]+$/.test(key)));
+    } catch (_) { throw new Error("Не удалось получить развёрнутые модули"); }
+    deployed["endpoints/relayDiagnose"] = diagnosticSource;
+    return call("endpoints/relayDiagnose", {turnId:arg}, deployed);
   }
   if (mode === "--smoke-start") {
     const status = await inspect({mode:"status"});
