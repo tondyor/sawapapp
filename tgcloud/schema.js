@@ -1,4 +1,4 @@
-import { table, integer, text, boolean, json, index, check, sql } from "sdk/db";
+import { table, integer, text, boolean, json, index, uniqueIndex, check, sql } from "sdk/db";
 
 // users — данные пользователя, полученные из initData при открытии Mini App
 // (по строке на пользователя, создаётся/обновляется при каждом открытии).
@@ -28,6 +28,8 @@ export const users = table(
     // Общий портрет пользователя: привычки, предпочтения, манера общения,
     // темы, заметки. Пишет фоновый таск digestProfile, хранится одним текстом.
     portrait: text("portrait"),
+    portraitVersion: integer("portrait_version").notNull().default(0),
+    portraitSnapshot: text("portrait_snapshot"),
     agentId: text("agent_id")
       .default("chat")
       .deprecated("режимы агентов удалены — остался один общий диалог"),
@@ -49,7 +51,13 @@ export const conversations = table(
     userId: integer("user_id").notNull(),
     tgId: integer("tg_id").notNull(),
     title: text("title"),
+    creationRequestId: text("creation_request_id"),
+    // Версия меняется при каждом изменении истории; удаляемый диалог
+    // помечается до физического удаления всех дочерних записей.
+    historyVersion: integer("history_version").notNull().default(0),
+    deletingAt: integer("deleting_at", { mode: "timestamp_ms" }),
     checkpoint: text("checkpoint"),
+    checkpointAttempt: text("checkpoint_attempt"),
     // Курсор компактизации: id последнего сообщения, покрытого checkpoint.
     // Сжатие инкрементальное — следующий проход берёт сообщения после него.
     checkpointUpto: integer("checkpoint_upto"),
@@ -60,6 +68,7 @@ export const conversations = table(
     // Короткое резюме всего чата (память о переписке). Пишет фоновый таск
     // digestChats один раз для чатов без резюме; вход для портрета.
     summary: text("summary"),
+    summaryAttempt: text("summary_attempt"),
     agentId: text("agent_id").deprecated("режимы агентов удалены"),
     reasoning: text("reasoning")
       .default("fast")
@@ -76,6 +85,7 @@ export const conversations = table(
       t.tgId,
       t.updatedAt,
     ),
+    creationRequest: uniqueIndex("uidx_conversations_creation_request").on(t.tgId, t.creationRequestId),
   }),
 );
 
@@ -91,6 +101,8 @@ export const messages = table(
     conversationId: integer("conversation_id").notNull(),
     role: text("role").notNull(),
     content: text("content").notNull(),
+    // Идемпотентный якорь финала новой очереди; старые сообщения имеют null.
+    jobId: text("job_id"),
     meta: json("meta"),
     agentId: text("agent_id").deprecated("режимы агентов удалены"),
     attachments: json("attachments").deprecated(
@@ -103,6 +115,7 @@ export const messages = table(
   (t) => ({
     convIdx: index("idx_messages_conv").on(t.conversationId, t.id),
     tgIdx: index("idx_messages_tg").on(t.tgId, t.id),
+    jobIdx: uniqueIndex("uidx_messages_job_role").on(t.jobId, t.role),
   }),
 );
 
@@ -184,6 +197,74 @@ export const turns = table(
     statusIdx: index("idx_turns_status").on(t.tgId, t.status),
   }),
 );
+
+// Новая очередь изолирована от старых turns до переключения потребителей.
+// Частичный индекс защищает занятый диалог даже при параллельном создании.
+export const jobs = table("jobs", {
+  jobId: text("job_id").primaryKey(),
+  tgId: integer("tg_id").notNull(),
+  conversationId: integer("conversation_id").notNull(),
+  requestId: text("request_id").notNull(),
+  turnId: text("turn_id").notNull(),
+  draftId: integer("draft_id").notNull(),
+  inputMessageId: integer("input_message_id"),
+  historyVersion: integer("history_version"),
+  requestSnapshot: json("request_snapshot").notNull(),
+  inputSnapshot: json("input_snapshot"),
+  reservedBytes: integer("reserved_bytes").notNull().default(0),
+  finalReserveBytes: integer("final_reserve_bytes").notNull().default(0),
+  ownerByteLimit: integer("owner_byte_limit").notNull().default(0),
+  globalByteLimit: integer("global_byte_limit").notNull().default(0),
+  answerMessageId: integer("answer_message_id"),
+  status: text("status").notNull().default("preparing"),
+  stopRequested: integer("stop_requested").notNull().default(0),
+  attemptId: text("attempt_id"),
+  eventSeq: integer("event_seq").notNull().default(0),
+  answerText: text("answer_text"),
+  result: json("result"),
+  question: json("question"),
+  error: text("error"),
+  leaseUntil: integer("lease_until", { mode: "timestamp_ms" }),
+  availableAt: integer("available_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).default(sql`(unixepoch() * 1000)`),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).default(sql`(unixepoch() * 1000)`),
+}, (t) => ({
+  ownerRequest: uniqueIndex("uidx_jobs_owner_request").on(t.tgId, t.requestId),
+  turnJob: uniqueIndex("uidx_jobs_turn").on(t.turnId),
+  activeConversation: uniqueIndex("uidx_jobs_active_conversation")
+    .on(t.tgId, t.conversationId)
+    .where(sql`status in ('preparing', 'queued', 'dispatching', 'running', 'waiting_question', 'result_ready', 'finalizing')`),
+  activeDraft: uniqueIndex("uidx_jobs_active_draft").on(t.tgId, t.draftId)
+    .where(sql`status in ('preparing', 'queued', 'dispatching', 'running', 'waiting_question', 'result_ready', 'finalizing')`),
+  answerMessage: uniqueIndex("uidx_jobs_answer_message").on(t.tgId, t.conversationId, t.answerMessageId),
+  currentAttempt: uniqueIndex("uidx_jobs_current_attempt").on(t.attemptId),
+  queued: index("idx_jobs_status_available").on(t.status, t.availableAt, t.createdAt),
+}));
+
+export const jobAttempts = table("job_attempts", {
+  attemptId: text("attempt_id").primaryKey(),
+  // После удаления чата эти поля очищаются; attempt_id остаётся занятым.
+  jobId: text("job_id"),
+  tgId: integer("tg_id"),
+  conversationId: integer("conversation_id"),
+  state: text("state").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).default(sql`(unixepoch() * 1000)`),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).default(sql`(unixepoch() * 1000)`),
+}, (t) => ({ jobAttempt: index("idx_job_attempts_job").on(t.tgId, t.conversationId, t.jobId) }));
+
+// Доставка отделена от сохранения ответа: неуспешная отправка не меняет job.
+export const jobDeliveries = table("job_deliveries", {
+  deliveryId: text("delivery_id").primaryKey(),
+  jobId: text("job_id").notNull(),
+  tgId: integer("tg_id").notNull(),
+  conversationId: integer("conversation_id").notNull(),
+  draftId: integer("draft_id").notNull(),
+  state: text("state").notNull().default("pending"),
+  attempts: integer("attempts").notNull().default(0),
+  nextAttemptAt: integer("next_attempt_at", { mode: "timestamp_ms" }),
+  sentMessageId: integer("sent_message_id"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).default(sql`(unixepoch() * 1000)`),
+}, (t) => ({ jobDelivery: uniqueIndex("uidx_job_delivery").on(t.jobId) }));
 
 // settings — не-секретные настройки (DEFAULT_MODEL, PHONE_RELAY_URL,
 // RELAY_LAST_SEEN). Секреты в settings не хранятся и не принимаются.
