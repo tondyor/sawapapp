@@ -755,6 +755,12 @@ export function Message({
 // Состояние хода ТОЛЬКО по фактическим данным сервера: стадия телефона,
 // номер перевыдачи, ошибка доставки, наличие токенов. Никаких выдумок.
 function stageOf(turn, busy, hasText, lastTool) {
+  if (turn?.status === "stopping" || turn?.stopPending)
+    return {
+      state: "stopping",
+      label: "Останавливаю…",
+      hint: "Ход остановлен — подтверждение придёт от сервера.",
+    };
   if (turn?.askUser?.state === "asked")
     return {
       state: "tool",
@@ -846,6 +852,7 @@ export function TurnStage({ turn, stage, shown, elapsed, busy, onStop }) {
         {turn?.turnId ? (
           <button
             className="stop-pill"
+            disabled={stage.state === "stopping"}
             onClick={() => {
               haptic();
               onStop?.();
@@ -1817,12 +1824,14 @@ export default function Chat({
                 haptic();
                 onStopTurn?.();
               }}
-              disabled={!liveTurn?.turnId}
+              disabled={!liveTurn?.turnId || liveTurn?.status === "stopping" || liveTurn?.stopPending}
               aria-label="Остановить"
               title={
-                liveTurn?.turnId
-                  ? "Остановить ответ"
-                  : "Дождитесь подключения"
+                liveTurn?.status === "stopping" || liveTurn?.stopPending
+                  ? "Останавливаю — ждём подтверждения сервера"
+                  : liveTurn?.turnId
+                    ? "Остановить ответ"
+                    : "Дождитесь подключения"
               }
             >
               <span className="stop-square" />

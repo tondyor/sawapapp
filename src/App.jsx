@@ -27,6 +27,7 @@ import {
 } from "./lib/models.js";
 import { openConversationHistory, mergeFinalIntoHistory } from "./lib/openChat.js";
 import { markFailedSend } from "./lib/failedSend.js";
+import { applyStopResponse } from "./lib/turnControl.js";
 import Drawer from "./components/Drawer.jsx";
 import ProfileSheet, { userInitials } from "./components/ProfileSheet.jsx";
 import Avatar from "./components/Avatar.jsx";
@@ -618,12 +619,12 @@ export default function App() {
     const tid = turnMapRef.current[key]?.turnId;
     if (!tid) return;
     try {
-      await apiStopTurn(tid);
-      updateTurnMap((m) => {
-        const next = { ...m };
-        delete next[key];
-        return next;
-      });
+      const resp = await apiStopTurn(tid);
+      // stopPending (задание ещё готовится) не удаляет ход: он честно
+      // переходит в «Останавливаю…» до терминального статуса от sweep.
+      const { turnMap: next, confirmed } = applyStopResponse(turnMapRef.current, key, resp);
+      updateTurnMap(() => next);
+      if (!confirmed) return;
       setStoppedAt(Date.now());
       const cid = convIdRef.current;
       if (cid) {

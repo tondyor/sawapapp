@@ -5,6 +5,37 @@ import {
   resolveOpenSync,
   mergeFinalIntoHistory,
 } from "../src/lib/openChat.js";
+import { applyStopResponse } from "../src/lib/turnControl.js";
+
+// Этап 5: кнопка «Стоп» не зависает — stopPending переводит ход в
+// «Останавливаю…», подтверждённый останов убирает ход из ленты.
+
+test("stopPending оставляет ход в состоянии stopping без удалений", () => {
+  const turnMap = { "11": { turnId: "t1", status: "generating", answerText: "" } };
+  const { turnMap: next, confirmed } = applyStopResponse(turnMap, "11", { status: "generating", stopPending: true });
+  assert.equal(confirmed, false);
+  assert.equal(next["11"].status, "stopping");
+  assert.equal(next["11"].turnId, "t1");
+  // Исходный словарь не мутируется.
+  assert.equal(turnMap["11"].status, "generating");
+});
+
+test("подтверждённая остановка убирает ход; другой чат не трогается", () => {
+  const turnMap = { "11": { turnId: "t1", status: "generating" }, "22": { turnId: "t2", status: "generating" } };
+  const { turnMap: next, confirmed } = applyStopResponse(turnMap, "11", { status: "stopped", saved: true });
+  assert.equal(confirmed, true);
+  assert.equal(next["11"], undefined);
+  assert.equal(next["22"].turnId, "t2");
+});
+
+test("done/error ответы тоже терминальны; пустой ответ не роняет", () => {
+  const { confirmed: doneConfirmed } = applyStopResponse({ "1": {} }, "1", { status: "done" });
+  const { confirmed: errConfirmed } = applyStopResponse({ "1": {} }, "1", { status: "error" });
+  const { confirmed: noneConfirmed } = applyStopResponse({}, "1", undefined);
+  assert.equal(doneConfirmed, true);
+  assert.equal(errConfirmed, true);
+  assert.equal(noneConfirmed, false);
+});
 
 // Этап 4: открытие чата грузит историю независимо от фонового опроса;
 // сбой опроса не роняет открытие, а свежий финал не теряется при
