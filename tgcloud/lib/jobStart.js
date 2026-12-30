@@ -37,11 +37,12 @@ export async function queueMode() {
 
 async function newConversationForRequest(tgUser, requestId) {
   const user = await ensureUser(tgUser);
-  await db.run(`INSERT INTO conversations(user_id,tg_id,creation_request_id,created_at,updated_at)
+  const inserted = await db.run(`INSERT INTO conversations(user_id,tg_id,creation_request_id,created_at,updated_at)
     VALUES(:userId,:tgId,:requestId,:now,:now) ON CONFLICT(tg_id,creation_request_id) DO NOTHING`,
     { ":userId":user.id, ":tgId":tgUser.id, ":requestId":requestId, ":now":Math.floor(Date.now()/1000) });
-  return db.select().from(conversations).where(and(eq(conversations.tgId,tgUser.id),
+  const conversation = await db.select().from(conversations).where(and(eq(conversations.tgId,tgUser.id),
     eq(conversations.creationRequestId,requestId))).get();
+  return { conversation, created: Number(inserted?.rowsAffected) === 1 };
 }
 
 export async function startQueuedTurn({ tgUser, text, conversationId, attachments = null, requestId,
@@ -52,6 +53,9 @@ export async function startQueuedTurn({ tgUser, text, conversationId, attachment
   if (!Number.isSafeInteger(userId) || userId <= 0)
     throw error("UNAUTHORIZED", "Не удалось определить пользователя.");
   tgUser = { ...tgUser, id: userId };
+  // Старые версии Mini App не передают идентификатор. Каждое такое обращение
+  // получает новый ID; повтор старого клиента нельзя надёжно распознать.
+  if (requestId == null) requestId = makeId();
   if (typeof requestId !== "string" || !/^[a-zA-Z0-9._:-]{1,140}$/.test(requestId))
     throw error("BAD_REQUEST_ID","Некорректный идентификатор запроса");
   const request = { text:String(text ?? ""), attachments:attachments ?? null, fromMessageId:fromMessageId ?? null,
@@ -68,20 +72,21 @@ export async function startQueuedTurn({ tgUser, text, conversationId, attachment
   }
   const mode = await queueMode();
   if (!mode.accepting) throw error("QUEUE_PAUSED","Приём сообщений временно приостановлен");
-  const conv = conversationId ? await getConversationById(Number(conversationId),tgUser.id)
-    : await newConversationForRequest(tgUser,requestId);
-  if (!conv || conv.deletingAt) throw error("CONV_NOT_FOUND","Диалог не найден");
   const clean = String(text ?? "").trim();
   if (!fromMessageId && !clean && !(Array.isArray(attachments) && attachments.length)) throw error("EMPTY_MESSAGE","Пустое сообщение");
   if (clean.length > MAX_MESSAGE_CHARS || (editContent != null && String(editContent).trim().length > MAX_MESSAGE_CHARS))
     throw error("TOO_LONG","Сообщение слишком длинное");
+  let conv, created = false;
+  if (conversationId) conv = await getConversationById(Number(conversationId),tgUser.id);
+  else ({ conversation:conv, created } = await newConversationForRequest(tgUser,requestId));
+  if (!conv || conv.deletingAt) throw error("CONV_NOT_FOUND","Диалог не найден");
   if (fromMessageId) {
     const original = await db.select().from(messages).where(and(eq(messages.id,Number(fromMessageId)),
       eq(messages.tgId,tgUser.id),eq(messages.conversationId,conv.id),eq(messages.role,"user"))).get();
     if (!original) throw error("MESSAGE_NOT_FOUND","Сообщение не найдено");
     if (editContent != null && !String(editContent).trim()) throw error("EMPTY_MESSAGE","Пустое сообщение");
   }
-  let history = await getHistory(conv.id,tgUser.id);
+  let history = created ? [] : await getHistory(conv.id,tgUser.id);
   if (fromMessageId) history = history.filter(m => Number(m.id) <= Number(fromMessageId));
   const requestSnapshot = { request, delivery:"miniapp" };
   const requestBytes = new TextEncoder().encode(JSON.stringify(requestSnapshot)).byteLength;
