@@ -66,12 +66,18 @@ export default async function ingestJobEvents(input) {
     } else if (event.type === "final") {
       if (event.text != null) patch.answerText = event.text;
       patch.status = "result_ready";
+      // Отвеченный вопрос уходит в результат: метаданные финала покажут
+      // вопросы и выбранные ответы вместе с ответом модели.
+      const answered = row.question && row.question.state === "answered" ? row.question : null;
       patch.question = null;
       const finalResult = event.result ?? null;
       const thinking = event.thinking ?? finalResult?.thinking ?? row.result?.thinking;
       patch.result = typeof thinking === "string"
         ? { ...(finalResult && typeof finalResult === "object" && !Array.isArray(finalResult) ? finalResult : {}), thinking }
         : finalResult;
+      if (answered) {
+        patch.result = { ...(patch.result && typeof patch.result === "object" && !Array.isArray(patch.result) ? patch.result : {}), ask: answered };
+      }
     } else if (event.type === "error") {
       if (event.text != null) patch.answerText = event.text;
       patch.status = "result_ready";

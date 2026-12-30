@@ -75,7 +75,16 @@ export async function finalizeJob({ jobId, tgId, conversationId, meta = null }) 
   await db.run(MARK_FAILURE_SQL, params);
   await db.run(PROJECT_FAILURE_SQL, { ...params, ":humanError": humanizeResultError(job.error) });
   const thinking = typeof job.result?.thinking === "string" ? job.result.thinking : null;
-  const finalMeta = thinking ? { ...(meta ?? {}), thinking: buildMeta({ thinking }).thinking } : meta;
+  const finalMeta = meta == null
+    ? buildMeta({
+        started: job.createdAt ? new Date(job.createdAt).getTime() : null,
+        model: job.inputSnapshot?.payload?.model ?? null,
+        usage: job.result?.usage ?? null,
+        reasoningEffort: job.inputSnapshot?.payload?.opts?.reasoningEffort ?? null,
+        thinking,
+        ask: job.result?.ask ?? null,
+      })
+    : (thinking ? { ...meta, thinking: buildMeta({ thinking }).thinking } : meta);
   await db.run(INSERT_FINAL_SQL, { ...params, ":meta": finalMeta == null ? null : JSON.stringify(finalMeta) });
   // Активность диалога двигает и финальный ответ (как appendMessage в старом потоке).
   if (job.answerText) { try { await touchConversation({ tgId, conversationId, content: job.answerText }); } catch (_) {} }
