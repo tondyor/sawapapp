@@ -26,6 +26,7 @@ import {
   contextWindowOf,
 } from "./lib/models.js";
 import { openConversationHistory, mergeFinalIntoHistory } from "./lib/openChat.js";
+import { markFailedSend } from "./lib/failedSend.js";
 import Drawer from "./components/Drawer.jsx";
 import ProfileSheet, { userInitials } from "./components/ProfileSheet.jsx";
 import Avatar from "./components/Avatar.jsx";
@@ -584,7 +585,17 @@ export default function App() {
       } catch (e) {
         if (e?.type === "ABORTED") return false;
         if (e?.type === "DELIVERY_UNKNOWN") {
-          if (activeKeyRef.current === key) setError("Не удалось подтвердить отправку. Повторите проверку соединения.");
+          // Доставка не подтверждена: сообщение остаётся «Не отправлено»,
+          // повтор шлёт тот же requestId (сервер отвечает идемпотентно).
+          updateTurnMap((m) => {
+            const next = { ...m };
+            delete next[key];
+            return next;
+          });
+          if (activeKeyRef.current === key) {
+            setMessages((prev) => markFailedSend(prev, tmpId, "Не удалось подтвердить отправку. Повторите проверку соединения."));
+            setError("Не удалось подтвердить отправку. Повторите проверку соединения.");
+          }
           return false;
         }
         updateTurnMap((m) => {
@@ -593,8 +604,7 @@ export default function App() {
           return next;
         });
         if (activeKeyRef.current === key) {
-          setMessages((prev) => prev.filter((m) => m.id !== tmpId));
-          delete lastSent.current[activeKeyRef.current];
+          setMessages((prev) => markFailedSend(prev, tmpId, errorText(e)));
           setError(errorText(e));
         }
         return false;
