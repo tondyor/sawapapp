@@ -48,10 +48,12 @@ export const RESIZE_JOB_SQL = `UPDATE jobs SET reserved_bytes=:requiredBytes,upd
   WHERE job_id=:jobId AND tg_id=:tgId AND conversation_id=:conversationId AND status='preparing'
     AND :requiredBytes <= owner_byte_limit AND :requiredBytes <= global_byte_limit
     AND (SELECT coalesce(sum(other.reserved_bytes),0) FROM jobs other WHERE other.tg_id=jobs.tg_id
-      AND other.job_id<>jobs.job_id AND other.status IN ('preparing','queued','dispatching','running','waiting_question','result_ready','finalizing'))
+      AND other.job_id<>jobs.job_id AND other.status IN ('preparing','queued','dispatching','running','waiting_question','result_ready','finalizing')
+      AND NOT (other.status='preparing' AND coalesce(json_extract(other.input_snapshot,'$.waitingCapacity'),0)=1))
       + :requiredBytes <= owner_byte_limit
     AND (SELECT coalesce(sum(other.reserved_bytes),0) FROM jobs other WHERE other.job_id<>jobs.job_id
-      AND other.status IN ('preparing','queued','dispatching','running','waiting_question','result_ready','finalizing'))
+      AND other.status IN ('preparing','queued','dispatching','running','waiting_question','result_ready','finalizing')
+      AND NOT (other.status='preparing' AND coalesce(json_extract(other.input_snapshot,'$.waitingCapacity'),0)=1))
       + :requiredBytes <= global_byte_limit`;
 
 // Проекция создаётся до перевода jobs в queued. Повтор после сбоя находит
@@ -137,6 +139,14 @@ export async function resumePreparingJob({ jobId, tgId, conversationId }) {
   const fileCount = await db.get(`SELECT count(*) AS n FROM message_files WHERE message_id=:messageId AND tg_id=:tgId`,
     { ":messageId":msg.id, ":tgId":tgId });
   if (!fromMessageId && Number(fileCount?.n) !== attachments.length) return { activated:false };
+  if (job.inputSnapshot?.waitingCapacity === true) {
+    await db.run(PROJECT_PREPARED_SQL, { ...params, ':messageId':msg.id,
+      ':historyVersion':Number(job.historyVersion), ':question':content || '(вложение)' });
+    await db.update(jobs).set({ inputMessageId:msg.id }).where(and(eq(jobs.jobId,jobId),
+      eq(jobs.tgId,tgId),eq(jobs.conversationId,conversationId),eq(jobs.status,'preparing'))).run();
+    try { await tasks.enqueue('jobRecover', {}); } catch (_) {}
+    return { activated:false, waitingCapacity:true, userMessageId:msg.id };
+  }
   const conv = await getConversationById(conversationId, tgId);
   if (!conv || Number(conv.historyVersion) !== Number(job.historyVersion)) return { activated:false };
   const history = await getHistory(conversationId, tgId);

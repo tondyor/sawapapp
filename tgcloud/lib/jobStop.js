@@ -3,7 +3,7 @@ import { and, eq, sql } from "sdk/db";
 import { jobs, jobAttempts, messages } from "../schema.js";
 import { sendCancel } from "./relay.js";
 
-export const STOP_JOB_SQL = `UPDATE jobs SET status=CASE WHEN status='preparing' THEN status ELSE 'stopped' END,
+export const STOP_JOB_SQL = `UPDATE jobs SET status=CASE WHEN status='preparing' AND coalesce(json_extract(input_snapshot,'$.waitingCapacity'),0)<>1 THEN status ELSE 'stopped' END,
   stop_requested=1, question=NULL, updated_at=:now
   WHERE job_id=:jobId AND tg_id=:tgId AND conversation_id=:conversationId
     AND status IN ('preparing','queued','dispatching','running','waiting_question','result_ready','finalizing')`;

@@ -12,7 +12,7 @@ test("SQLite резервирует диалог до записи сообще�
       CREATE TABLE jobs (job_id TEXT PRIMARY KEY, tg_id INTEGER NOT NULL, conversation_id INTEGER NOT NULL,
         request_id TEXT NOT NULL, turn_id TEXT NOT NULL, draft_id INTEGER NOT NULL, status TEXT NOT NULL, stop_requested INTEGER NOT NULL,
         event_seq INTEGER NOT NULL, reserved_bytes INTEGER NOT NULL, final_reserve_bytes INTEGER, owner_byte_limit INTEGER,
-        global_byte_limit INTEGER, request_snapshot TEXT, history_version INTEGER, created_at INTEGER, updated_at INTEGER);
+        global_byte_limit INTEGER, request_snapshot TEXT, input_snapshot TEXT, history_version INTEGER, created_at INTEGER, updated_at INTEGER);
       CREATE UNIQUE INDEX owner_request ON jobs(tg_id, request_id);
       CREATE UNIQUE INDEX active_conversation ON jobs(tg_id, conversation_id)
         WHERE status IN ('preparing','queued','dispatching','running','waiting_question','result_ready','finalizing');

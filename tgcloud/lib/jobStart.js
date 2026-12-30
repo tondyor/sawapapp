@@ -2,7 +2,7 @@ import { db } from "sdk";
 import { and, eq, inArray } from "sdk/db";
 import { conversations, jobs, settings, messages } from "../schema.js";
 import { ensureUser, getConversationById, getHistory } from "./chat.js";
-import { reserveJob } from "./jobReservation.js";
+import { reserveJob, reserveWaitingJob } from "./jobReservation.js";
 import { resumePreparingJob } from "./jobPrepare.js";
 import { MAX_MESSAGE_CHARS } from "./config.js";
 
@@ -64,10 +64,13 @@ export async function startQueuedTurn({ tgUser, text, conversationId, attachment
   if (existing) {
     if (JSON.stringify(existing.requestSnapshot?.request) !== JSON.stringify(request)) throw error("REQUEST_CONFLICT","Идентификатор запроса уже использован");
     if (existing.status === "preparing") {
-      await resumePreparingJob({ jobId:existing.jobId,tgId:tgUser.id,conversationId:existing.conversationId });
+      const prepared = await resumePreparingJob({ jobId:existing.jobId,tgId:tgUser.id,conversationId:existing.conversationId });
       existing = await db.select().from(jobs).where(and(eq(jobs.jobId,existing.jobId),eq(jobs.tgId,tgUser.id),
         eq(jobs.conversationId,existing.conversationId))).get() ?? existing;
+      if (prepared.userMessageId && !existing.inputMessageId) existing = { ...existing, inputMessageId:prepared.userMessageId };
     }
+    if (!conversationId && !fromMessageId && existing.status === "preparing" && !existing.inputMessageId)
+      throw new Error("Не удалось сохранить сообщение. Повторите отправку.");
     return response(existing);
   }
   const mode = await queueMode();
@@ -105,6 +108,11 @@ export async function startQueuedTurn({ tgUser, text, conversationId, attachment
     inputBytes,finalReserveBytes:16*1024*1024,ownerByteLimit:96*1024*1024,
     globalByteLimit:Math.max(96,capacity * 48)*1024*1024,inputSnapshot:requestSnapshot });
   existing = result.job;
+  if (!existing && !conversationId && !fromMessageId) {
+    existing = await reserveWaitingJob({ jobId,tgId:tgUser.id,conversationId:conv.id,requestId,turnId,
+      inputBytes,finalReserveBytes:16*1024*1024,ownerByteLimit:96*1024*1024,
+      globalByteLimit:Math.max(96,capacity*48)*1024*1024,inputSnapshot:requestSnapshot });
+  }
   if (!existing) {
     const busy = await db.select().from(jobs).where(and(eq(jobs.tgId,tgUser.id),eq(jobs.conversationId,conv.id),inArray(jobs.status,ACTIVE))).get();
     throw busy ? error("CONVERSATION_BUSY","В этом диалоге уже выполняется запрос") : error("QUEUE_FULL","Очередь сейчас заполнена");
@@ -112,5 +120,8 @@ export async function startQueuedTurn({ tgUser, text, conversationId, attachment
   const prepared = await resumePreparingJob({ jobId:existing.jobId,tgId:tgUser.id,conversationId:existing.conversationId });
   const current = await db.select().from(jobs).where(and(eq(jobs.jobId,existing.jobId),eq(jobs.tgId,tgUser.id),
     eq(jobs.conversationId,existing.conversationId))).get() ?? existing;
+  if (!conversationId && !fromMessageId && current.status === "preparing" &&
+      !current.inputMessageId && !prepared.userMessageId)
+    throw new Error("Не удалось сохранить сообщение. Повторите отправку.");
   return response({ ...current, inputMessageId:current.inputMessageId ?? prepared.userMessageId ?? null });
 }

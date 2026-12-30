@@ -33,8 +33,8 @@ test("пересчёт байтов атомарно учитывает влад
   try {
     const { RESIZE_JOB_SQL } = await sandbox.import("lib/jobPrepare.js");
     db.exec(`CREATE TABLE jobs(job_id TEXT,tg_id INTEGER,conversation_id INTEGER,status TEXT,reserved_bytes INTEGER,
-      updated_at INTEGER,owner_byte_limit INTEGER,global_byte_limit INTEGER);
-      INSERT INTO jobs VALUES('a',1,1,'preparing',20,0,100,100),('b',2,2,'queued',50,0,100,100);`);
+      updated_at INTEGER,owner_byte_limit INTEGER,global_byte_limit INTEGER,input_snapshot TEXT);
+      INSERT INTO jobs VALUES('a',1,1,'preparing',20,0,100,100,NULL),('b',2,2,'queued',50,0,100,100,NULL);`);
     const q=db.prepare(RESIZE_JOB_SQL), p={jobId:'a',tgId:1,conversationId:1,now:1};
     assert.equal(q.run({...p,requiredBytes:51}).changes,0);
     assert.equal(q.run({...p,requiredBytes:50}).changes,1);
