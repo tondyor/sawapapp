@@ -82,6 +82,43 @@ test("finalizeJob строит полные метаданные ответа и
   } finally { box.cleanup(); }
 });
 
+test("пустой финал завершает ход ошибкой без пустого сообщения", async () => {
+  const { box, db, finalizeJob } = await metaSandbox({
+    jobId: "j3", tgId: 1, conversationId: 2, turnId: "t3", status: "result_ready", error: null,
+    historyVersion: 4, inputMessageId: 7, answerText: "   ", createdAt: Date.now() - 1000, updatedAt: Date.now(),
+    requestSnapshot: { request: { text: "вопрос" }, delivery: "miniapp" },
+    inputSnapshot: { payload: { model: "m3", opts: {} } },
+    result: { content: "  " },
+  });
+  try {
+    await finalizeJob({ jobId: "j3", tgId: 1, conversationId: 2 });
+    const job = db.prepare("SELECT status,error FROM jobs").get();
+    assert.equal(job.status, "error");
+    assert.ok(job.error, "задание с пустым ответом помечено ошибкой");
+    const turn = db.prepare("SELECT status,error FROM turns").get();
+    assert.equal(turn.status, "error");
+    assert.match(turn.error, /Ответ не получен/);
+    assert.equal(db.prepare("SELECT count(*) n FROM messages WHERE role='assistant'").get().n, 0, "пустого сообщения нет");
+    // Финал с текстом, но без thinking — по-прежнему сохраняется.
+  } finally { box.cleanup(); }
+});
+
+test("финал из одних пробелов с thinking не создаёт пустого сообщения (трасса добавит размышления)", async () => {
+  const { box, db, finalizeJob } = await metaSandbox({
+    jobId: "j4", tgId: 1, conversationId: 2, turnId: "t4", status: "result_ready", error: null,
+    historyVersion: 4, inputMessageId: 7, answerText: "", createdAt: Date.now() - 1000, updatedAt: Date.now(),
+    requestSnapshot: { request: { text: "вопрос" }, delivery: "miniapp" },
+    inputSnapshot: { payload: { model: "m4", opts: {} } },
+    result: { content: "", thinking: "модель размышляла" },
+  });
+  try {
+    await finalizeJob({ jobId: "j4", tgId: 1, conversationId: 2 });
+    assert.equal(db.prepare("SELECT count(*) n FROM messages WHERE role='assistant'").get().n, 0);
+    const job = db.prepare("SELECT status,error FROM jobs").get();
+    assert.equal(job.status, "error");
+  } finally { box.cleanup(); }
+});
+
 test("finalizeJob без usage и вопросов пишет метаданные с null-полями", async () => {
   const { box, db, finalizeJob } = await metaSandbox({
     jobId: "j2", tgId: 1, conversationId: 2, turnId: "t2", status: "result_ready", error: null,

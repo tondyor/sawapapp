@@ -14,7 +14,7 @@ export const INSERT_FINAL_SQL = `INSERT INTO messages
   SELECT j.tg_id, j.conversation_id, 'assistant', j.answer_text, :meta, j.job_id, :now
   FROM jobs j JOIN conversations c ON c.id = j.conversation_id AND c.tg_id = j.tg_id
   WHERE j.job_id = :jobId AND j.tg_id = :tgId AND j.conversation_id = :conversationId
-    AND j.status = 'result_ready' AND j.error IS NULL AND j.answer_text IS NOT NULL
+    AND j.status = 'result_ready' AND j.error IS NULL AND length(trim(j.answer_text)) > 0
     AND c.deleting_at IS NULL AND c.history_version = j.history_version
     AND EXISTS (SELECT 1 FROM messages m WHERE m.id = j.input_message_id
       AND m.tg_id = j.tg_id AND m.conversation_id = j.conversation_id AND m.role = 'user')
@@ -58,6 +58,12 @@ export const MARK_FAILURE_SQL = `UPDATE jobs SET status='error', question=NULL, 
   WHERE job_id=:jobId AND tg_id=:tgId AND conversation_id=:conversationId
     AND status='result_ready' AND error IS NOT NULL`;
 
+// Пустой ответ — завершённый результат без содержимого: повторно генерацию
+// не запускаем, ход закрывается честной ошибкой, пустое сообщение не пишется.
+export const EMPTY_ANSWER_SQL = `UPDATE jobs SET error='EMPTY_ANSWER', updated_at=:now
+  WHERE job_id=:jobId AND tg_id=:tgId AND conversation_id=:conversationId
+    AND status='result_ready' AND error IS NULL AND length(trim(coalesce(answer_text,'')))=0`;
+
 export const PROJECT_FAILURE_SQL = `UPDATE turns SET status='error',
   error=:humanError,
   answer_text=(SELECT j.answer_text FROM jobs j WHERE j.job_id=:jobId AND j.tg_id=:tgId AND j.conversation_id=:conversationId),
@@ -72,6 +78,7 @@ export async function finalizeJob({ jobId, tgId, conversationId, meta = null }) 
   const job = await db.select().from(jobs).where(and(eq(jobs.jobId, jobId), eq(jobs.tgId, tgId),
     eq(jobs.conversationId, conversationId))).get();
   if (!job) return { linked: false };
+  await db.run(EMPTY_ANSWER_SQL, params);
   await db.run(MARK_FAILURE_SQL, params);
   await db.run(PROJECT_FAILURE_SQL, { ...params, ":humanError": humanizeResultError(job.error) });
   const thinking = typeof job.result?.thinking === "string" ? job.result.thinking : null;
