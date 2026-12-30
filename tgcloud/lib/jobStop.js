@@ -6,7 +6,7 @@ import { touchConversation } from "./conversationActivity.js";
 import { buildMeta } from "./chat.js";
 
 export const STOP_JOB_SQL = `UPDATE jobs SET status=CASE WHEN status='preparing' AND coalesce(json_extract(input_snapshot,'$.waitingCapacity'),0)<>1 THEN status ELSE 'stopped' END,
-  stop_requested=1, question=NULL, updated_at=:now
+  stop_requested=1, updated_at=:now
   WHERE job_id=:jobId AND tg_id=:tgId AND conversation_id=:conversationId
     AND status IN ('preparing','queued','dispatching','running','waiting_question','result_ready','finalizing')`;
 export const SAVE_STOPPED_SQL = `INSERT INTO messages(tg_id,conversation_id,role,content,meta,job_id,created_at)

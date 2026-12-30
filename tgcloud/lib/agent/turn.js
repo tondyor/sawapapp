@@ -30,7 +30,7 @@ import { resolveSelection } from "../nvidia.js";
 import { humanizeResultError } from "../agentErrors.js";
 import { MAX_MESSAGE_CHARS } from "../config.js";
 import { stopJob } from "../jobStop.js";
-import { findJobQuestion, saveJobAnswer } from "../jobQuestion.js";
+import { findJobQuestion, saveJobAnswer, cancelJobQuestionByTurn, cancelJobQuestionByConversation } from "../jobQuestion.js";
 import { queueMode, startQueuedTurn } from "../jobStart.js";
 import { startLegacyTurn, RELEASE_LEGACY_SQL, LEGACY_CLAIM_MS } from "../legacyRecovery.js";
 
@@ -738,6 +738,9 @@ export async function cancelAsk({ turnId, tgId }) {
     throw e;
   }
   const turn = await loadOwnedTurn(tid, tgId);
+  // Живая карточка задания: помечаем вопрос отменённым и останавливаем задание.
+  const jobResult = await cancelJobQuestionByTurn({ turnId: tid, tgId }).catch(() => null);
+  if (jobResult) return jobResult;
   if (!turn) return { ok: true, status: "gone" }; // хода нет — карточки всё равно не должно быть
   return cancelAskTurn(turn, tgId);
 }
@@ -748,6 +751,9 @@ export async function cancelAsk({ turnId, tgId }) {
 export async function cancelAskForConversation({ conversationId, tgId }) {
   const convId = Number(conversationId);
   if (!Number.isFinite(convId) || convId <= 0) return { ok: true, status: "gone" };
+  // Живая карточка задания диалога имеет приоритет над трассами старых ходов.
+  const jobResult = await cancelJobQuestionByConversation({ conversationId: convId, tgId }).catch(() => null);
+  if (jobResult) return jobResult;
   const rows = await db
     .select()
     .from(turns)
