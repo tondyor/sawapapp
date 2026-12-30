@@ -14,7 +14,6 @@ import {
   fetchUserTools,
   fetchMe,
   retryAmbiguous,
-  waitForNewSweep,
 } from "./lib/api.js";
 import {
   loadCachedOptions,
@@ -26,6 +25,7 @@ import {
   fmtTokens,
   contextWindowOf,
 } from "./lib/models.js";
+import { openConversationHistory, mergeFinalIntoHistory } from "./lib/openChat.js";
 import Drawer from "./components/Drawer.jsx";
 import ProfileSheet, { userInitials } from "./components/ProfileSheet.jsx";
 import Avatar from "./components/Avatar.jsx";
@@ -204,6 +204,10 @@ export default function App() {
   // финалы несколько минут (защита от потерянного ответа), повторная
   // обработка должна быть бесплатной.
   const finalizedTurns = useRef(new Set());
+  // Последние финалы ходов (turnId → сообщение): открытие чата применяет
+  // снимок истории, а финал, пришедший во время загрузки, не должен
+  // исчезнуть вместе со снимком (mergeFinalIntoHistory).
+  const finalMessagesRef = useRef(new Map());
   // Карточка, которую только что отменили: { convId, askedAt } — её не
   // показываем до подтверждения сервера (и до нового сообщения/чата).
   const askDismissedRef = useRef(null);
@@ -339,6 +343,8 @@ export default function App() {
               finalizedTurns.current.add(t.turnId);
               if (finalizedTurns.current.size > 200)
                 finalizedTurns.current.clear();
+              if (t.message?.id)
+                finalMessagesRef.current.set(t.turnId, { ...t.message, turnId: t.turnId, conversationId: t.conversationId });
               updateTurnMap((m) => {
                 const next = { ...m };
                 if (next[cidKey]?.turnId === t.turnId) delete next[cidKey];
@@ -745,8 +751,6 @@ export default function App() {
     const req = ++openRequestRef.current;
     // Открываем чат сразу: видео-заставка, лента догружается следом.
     // Если ролик кончился раньше истории — в центре кольцо загрузки.
-    const floor = sweepSequence.current;
-    const sweepResult = waitForNewSweep(window, floor);
     setConversationId(id);
     convIdRef.current = id;
     activeKeyRef.current = String(id);
@@ -756,25 +760,29 @@ export default function App() {
     setCompaction(null);
     setOpening(true);
     setRestoreFailed(false);
-    try {
-      const [hist, synced] = await Promise.all([fetchHistory(id), sweepResult]);
-      if (openRequestRef.current !== req) return;
-      if (!synced) throw new Error("Не удалось восстановить состояние диалога. Повторите открытие."); // открыли другой чат
-      setConversationId(hist.conversationId ?? id);
-      setMessages(hist.messages ?? []);
-      setCtxInfo(hist.context ?? null);
-      setCompaction(hist.context?.compaction ?? null);
-      setAskCard(hist.ask ?? null);
-    } catch (e) {
-      if (openRequestRef.current !== req) return;
-      // История не загрузилась — честно говорим об этом в открытом чате,
-      // кнопка «Повторить» в ленте переоткроет диалог.
-      setMessages([]);
-      setRestoreFailed(true);
-      setError(errorText(e));
-    } finally {
-      if (openRequestRef.current === req) setOpening(false);
-    }
+    // История грузится независимо от фонового опроса: сбой sweepTurns
+    // не роняет открытие, синхронизацию хода продолжит фоновый цикл.
+    const result = await openConversationHistory({
+      conversationId: id,
+      fetchHistory,
+      isStale: () => openRequestRef.current !== req,
+      onApply: (hist) => {
+        setConversationId(hist.conversationId ?? id);
+        setMessages(mergeFinalIntoHistory(hist.messages ?? [], finalMessagesRef.current, hist.conversationId ?? id));
+        setCtxInfo(hist.context ?? null);
+        setCompaction(hist.context?.compaction ?? null);
+        setAskCard(hist.ask ?? null);
+      },
+      onError: (e) => {
+        // История не загрузилась — честно говорим об этом в открытом чате,
+        // кнопка «Повторить» в ленте переоткроет диалог.
+        setMessages([]);
+        setRestoreFailed(true);
+        setError(errorText(e));
+      },
+    });
+    if (!result.applied) return;
+    if (openRequestRef.current === req) setOpening(false);
   }, [startChatSplash]);
 
   const handleDeleteConversation = useCallback(
