@@ -45,6 +45,17 @@ async function newConversationForRequest(tgUser, requestId) {
   return { conversation, created: Number(inserted?.rowsAffected) === 1 };
 }
 
+// Отказ очереди не должен оставлять пустой диалог в списке: созданный под
+// запрос диалог удаляется, пока в нём нет ни сообщений, ни заданий.
+async function discardEmptyConversation(conversationId, tgId) {
+  if (!Number.isSafeInteger(conversationId) || conversationId <= 0) return;
+  await db.run(`DELETE FROM conversations WHERE id=:conversationId AND tg_id=:tgId
+    AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=conversations.id AND m.tg_id=conversations.tg_id)
+    AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.conversation_id=conversations.id AND j.tg_id=conversations.tg_id
+      AND j.status IN ('preparing','queued','dispatching','running','waiting_question','result_ready','finalizing'))`,
+    { ":conversationId":conversationId, ":tgId":tgId });
+}
+
 export async function startQueuedTurn({ tgUser, text, conversationId, attachments = null, requestId,
   fromMessageId, editContent = null, model, effort, ask = null }) {
   const rawUserId = tgUser?.id;
@@ -114,6 +125,7 @@ export async function startQueuedTurn({ tgUser, text, conversationId, attachment
       globalByteLimit:Math.max(96,capacity*48)*1024*1024,inputSnapshot:requestSnapshot });
   }
   if (!existing) {
+    if (created) await discardEmptyConversation(conv.id, tgUser.id).catch(() => {});
     const busy = await db.select().from(jobs).where(and(eq(jobs.tgId,tgUser.id),eq(jobs.conversationId,conv.id),inArray(jobs.status,ACTIVE))).get();
     throw busy ? error("CONVERSATION_BUSY","В этом диалоге уже выполняется запрос") : error("QUEUE_FULL","Очередь сейчас заполнена");
   }
@@ -121,7 +133,9 @@ export async function startQueuedTurn({ tgUser, text, conversationId, attachment
   const current = await db.select().from(jobs).where(and(eq(jobs.jobId,existing.jobId),eq(jobs.tgId,tgUser.id),
     eq(jobs.conversationId,existing.conversationId))).get() ?? existing;
   if (!conversationId && !fromMessageId && current.status === "preparing" &&
-      !current.inputMessageId && !prepared.userMessageId)
+      !current.inputMessageId && !prepared.userMessageId) {
+    if (created) await discardEmptyConversation(conv.id, tgUser.id).catch(() => {});
     throw new Error("Не удалось сохранить сообщение. Повторите отправку.");
+  }
   return response({ ...current, inputMessageId:current.inputMessageId ?? prepared.userMessageId ?? null });
 }
