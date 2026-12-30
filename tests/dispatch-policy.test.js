@@ -67,13 +67,13 @@ test("срок вопроса считается с записи карточк�
 test("потерянное подтверждение и сутки офлайна не перевыдают попытку", async () => {
   const sandbox = await createSandbox();
   try {
-    const state = reset({jobs:[{jobId:"j",tgId:1,conversationId:2,attemptId:"a",eventSeq:0,status:"dispatching",leaseUntil:1}],
+    const state = reset({jobs:[{jobId:"j",tgId:1,conversationId:2,attemptId:"a",eventSeq:0,status:"running",leaseUntil:1}],
       job_attempts:[{jobId:"j",tgId:1,conversationId:2,attemptId:"a",state:"reserved"}]});
     const { recoverAttempts, ATTEMPT_LEASE_MS } = await sandbox.import("lib/jobRecovery.js").then(async m => ({...m,...await sandbox.import("lib/jobDispatch.js")}));
     let now = 1_000_000;
     for (let i=0;i<300;i++) { await recoverAttempts({now,reconcile:async () => "unknown"}); now += ATTEMPT_LEASE_MS; }
     assert.equal(state.tables.get("jobs")[0].attemptId,"a");
-    assert.equal(state.tables.get("jobs")[0].status,"dispatching");
+    assert.equal(state.tables.get("jobs")[0].status,"running");
     await recoverAttempts({now,reconcile:async () => "absent"});
     assert.equal(state.tables.get("jobs")[0].status,"queued");
     assert.equal(state.tables.get("jobs")[0].attemptId,null);

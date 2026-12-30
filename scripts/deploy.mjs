@@ -34,6 +34,18 @@ function die(msg) {
   process.exit(1);
 }
 
+// Любой неизвестный или лишний параметр останавливает выполнение до чтения .env.
+const argv = process.argv.slice(2);
+const rolloutModes = ["--prod-status", "--enable-queue", "--pause-queue", "--smoke-start", "--smoke-status", "--relay-diagnose", "--inspect-recovery"];
+const migrationModes = ["--migrate-preview", "--migrate-apply"];
+const oneArgumentModes = ["--smoke-status", "--relay-diagnose", "--inspect-recovery"];
+const standaloneModes = ["--gen-only", "--probe-runtime", "--check-config", "--keep-bu"];
+const mode = argv[0];
+const known = [...rolloutModes, ...migrationModes, ...standaloneModes];
+if (argv.length && (!known.includes(mode) || argv.length !== (oneArgumentModes.includes(mode) ? 2 : 1) || (oneArgumentModes.includes(mode) && (!argv[1] || argv[1].startsWith("-"))))) {
+  die("Неизвестный параметр или неверное число аргументов");
+}
+
 if (!existsSync(envPath)) {
   die(".env не найден в корне проекта — это единственный файл секретов. Создайте его и повторите.");
 }
@@ -49,11 +61,9 @@ for (const raw of readFileSync(envPath, "utf8").split(/\r?\n/)) {
   values[k] = v;
 }
 // Управляющие режимы не генерируют secrets.js и не запускают сборку.
-const rolloutModes = ["--prod-status", "--enable-queue", "--pause-queue", "--smoke-start", "--smoke-status", "--relay-diagnose"];
-const argv = process.argv.slice(2);
 const requested = argv.filter(x => rolloutModes.includes(x) || ["--migrate-preview", "--migrate-apply"].includes(x));
 if (requested.length) {
-  if (requested.length !== 1 || argv.length !== (["--smoke-status", "--relay-diagnose"].includes(requested[0]) ? 2 : 1) || argv[0] !== requested[0]) die("Некорректные параметры режима");
+  if (requested.length !== 1 || argv.length !== (["--smoke-status", "--relay-diagnose", "--inspect-recovery"].includes(requested[0]) ? 2 : 1) || argv[0] !== requested[0]) die("Некорректные параметры режима");
   const mode = requested[0];
   const token = values.TGCLOUD_TOKEN || process.env.TGCLOUD_TOKEN || "";
   if (!/^app\d+:[A-Za-z0-9_-]+$/.test(token)) die("нет корректного TGCLOUD_TOKEN");

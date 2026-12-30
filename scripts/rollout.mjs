@@ -98,6 +98,71 @@ export default async function(input) {
 }
 `;
 
+const recoverySource = String.raw`import { db } from "sdk";
+import { and, eq, lte, sql } from "sdk/db";
+import { jobs } from "../schema.js";
+import recoveryModule from "../tasks/jobRecover.js";
+
+function safeError(e) {
+  const message=String(e?.message || "").toLowerCase();
+  const type=["TypeError","ReferenceError","RangeError","Error"].includes(e?.name) ? e.name : "unknown";
+  const code=["SQLITE_ERROR","SQLITE_BUSY","SQLITE_RANGE","SQLITE_MISUSE"].includes(e?.code) ? e.code : null;
+  const reason=/no such column/.test(message) ? "missing_column" : /no such table/.test(message) ? "missing_table" : /not a function/.test(message) ? "not_a_function" : /syntax error/.test(message) ? "syntax" : /bind|parameter/.test(message) ? "parameter" : "unclassified";
+  const keywords=["date","number","timestamp","integer","bind","parameter","function","type","invalid","unsupported","string","object","undefined","null","undefined is not an object","cannot convert","gettime","toISOString","mapToDriverValue"];
+  const details=keywords.filter(k=>message.includes(k.toLowerCase()));
+  const valueType=typeof e;
+  const causeType=e?.cause == null ? null : typeof e.cause;
+  const messageType=typeof e?.message;
+  return {type,code,reason,keywords:details,valueType,causeType,messageType};
+}
+export default async function(input) {
+  const owner=1707415385;
+  const rows=await db.all("SELECT j.request_id,j.request_snapshot,j.lease_until FROM jobs j JOIN conversations c ON c.id=j.conversation_id AND c.tg_id=j.tg_id AND c.creation_request_id=j.request_id WHERE j.tg_id=:owner AND j.turn_id=:turnId AND j.request_id LIKE 'rollout-smoke-%'",{":owner":owner,":turnId":input.turnId});
+  if (rows.length !== 1) return {error:"smoke_not_found"};
+  const row=rows[0];
+  let request; try {request=JSON.parse(row.request_snapshot);} catch (_) {return {error:"smoke_not_found"};}
+  if (!/^rollout-smoke-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(row.request_id) || request?.request?.text !== "Сколько будет 2 + 2? Ответь одним числом.") return {error:"smoke_not_found"};
+  const result={moduleLoad:{loaded:true,exportIsFunction:typeof recoveryModule === "function"},leaseComparison:null,columns:{},jsonType:null};
+  const lease=Number(row.lease_until);
+  if (row.lease_until != null && Number.isSafeInteger(lease) && lease > 0 && Number.isFinite(new Date(lease+1000).getTime())) {
+    const cutoff=lease+1000;
+    let sdkMatches=null, sqlMatches=null, sdkError=null, sqlError=null;
+    try {const sdk=await db.select({turnId:jobs.turnId}).from(jobs).where(and(eq(jobs.tgId,owner),eq(jobs.turnId,input.turnId),lte(jobs.leaseUntil,new Date(cutoff)))).all(); sdkMatches=sdk.length === 1;} catch (e) {sdkError=safeError(e);}
+    try {const sql=await db.all("SELECT count(*) AS n FROM jobs WHERE tg_id=:owner AND turn_id=:turnId AND lease_until<=:cutoff",{":owner":owner,":turnId":input.turnId,":cutoff":cutoff}); sqlMatches=Number(sql[0]?.n) === 1;} catch (e) {sqlError=safeError(e);}
+    const comparisons={};
+    async function compare(name,condition) {
+      try {const found=await db.select({turnId:jobs.turnId}).from(jobs).where(and(eq(jobs.tgId,owner),eq(jobs.turnId,input.turnId),...(condition ? [condition()] : []))).all(); comparisons[name]={matches:found.length === 1,error:null};}
+      catch (e) {comparisons[name]={matches:null,error:safeError(e)};}
+    }
+    await compare("base",null);
+    await compare("lteNumber",()=>lte(jobs.leaseUntil,cutoff));
+    await compare("eqNumber",()=>eq(jobs.leaseUntil,lease));
+    await compare("sqlNumber",()=>__SQL_CONDITION__);
+    result.leaseComparison={sdkMatches,sqlMatches,different:sdkMatches == null || sqlMatches == null ? null : sdkMatches !== sqlMatches,sdkError,sqlError,comparisons};
+  }
+  const required={
+    jobs:["job_id","tg_id","conversation_id","turn_id","request_id","request_snapshot","attempt_id","event_seq","status","lease_until","input_message_id","history_version","updated_at","question","error","answer_text","answer_message_id"],
+    job_attempts:["attempt_id","job_id","tg_id","conversation_id","state","created_at","updated_at"],
+    turns:["turn_id","tg_id","conversation_id","status","answer_text","answer_message_id","updated_at"],
+    conversations:["id","tg_id","creation_request_id","deleting_at","history_version"],
+    messages:["id","tg_id","conversation_id","job_id","role","content"],
+    settings:["key","value"],
+    job_deliveries:["delivery_id","job_id","tg_id","conversation_id","state","updated_at"]
+  };
+  for (const [name,columns] of Object.entries(required)) {
+    try {
+      const actual=await db.all("SELECT name FROM pragma_table_info(:tableName)",{":tableName":name});
+      const names=new Set(actual.map(x=>x.name));
+      result.columns[name]={available:actual.length > 0,missing:columns.filter(c=>!names.has(c))};
+    } catch (e) {result.columns[name]={available:null,error:safeError(e)};}
+  }
+  try {
+    const values=await db.all("SELECT json_type('{\"canPull\":true}', '$.canPull') AS boolean_type, json_type('{\"storedAt\":7}', '$.storedAt') AS integer_type");
+    result.jsonType={available:true,booleanRecognized:values[0]?.boolean_type === "true",integerRecognized:values[0]?.integer_type === "integer"};
+  } catch (_) {result.jsonType={available:false,booleanRecognized:false,integerRecognized:false};}
+  return result;
+}`.replace("__SQL_CONDITION__", 'sql`${jobs.leaseUntil} <= ${cutoff}`');
+
 const source = `import { db } from "sdk";
 import { table, integer, text, boolean, eq } from "sdk/db";
 const users = table("users", { tgId: integer("tg_id"), name: text("name"), lastName: text("last_name"), username: text("username"), languageCode: text("language_code"), photoUrl: text("photo_url"), isPremium: boolean("is_premium") });
@@ -132,21 +197,25 @@ export default async function(input) {
     const ready = cap.ready === true || cap.ready === 1 ? true : cap.ready === false || cap.ready === 0 ? false : null;
     const turns = await all("SELECT status,count(*) AS n FROM turns WHERE status NOT IN ('done','error','stopped') GROUP BY status");
     const jobs = hasJobs ? await all("SELECT status,count(*) AS n FROM jobs GROUP BY status") : null;
-    return { activeTurns:counts(turns), jobs:jobs === null ? null : counts(jobs), enabled:s.JOB_QUEUE_ENABLED === '1', accepting:s.JOB_QUEUE_ACCEPTING === '1', announcedVersion:version(s.PHONE_AGENT_VERSION), runningVersion:version(state.agentVersion), heartbeatAgeSeconds:age(s.RELAY_LAST_SEEN), stateAgeSeconds:age(s.PHONE_STATE_AT), capacityAgeSeconds:age(s.PHONE_CAPACITY_AT), freeSlots:number(cap.freeSlots), freeMiB:number(cap.freeMiB), totalMiB:number(cap.totalMiB), cpuCount:number(cap.cpuCount), load1:number(cap.load1), occupied:number(cap.occupied), ready, canPull:cap.canPull === true, zero, tunnelOk:s.PHONE_TUNNEL_OK == null ? null : s.PHONE_TUNNEL_OK === '1', underSupervisor:boolean(state.underSupervisor), runShHasWakeLock:boolean(state.guards?.runShHasWakeLock), hasRelayUrl:!!s.PHONE_RELAY_URL };
+    return { activeTurns:counts(turns), jobs:jobs === null ? null : counts(jobs), enabled:s.JOB_QUEUE_ENABLED === '1', accepting:s.JOB_QUEUE_ACCEPTING === '1', announcedVersion:version(s.PHONE_AGENT_VERSION), runningVersion:version(state.agentVersion), heartbeatAgeSeconds:age(s.RELAY_LAST_SEEN), stateAgeSeconds:age(s.PHONE_STATE_AT), capacityAgeSeconds:age(s.PHONE_CAPACITY_AT), freeSlots:number(cap.freeSlots), freeMiB:number(cap.freeMiB), totalMiB:number(cap.totalMiB), cpuCount:number(cap.cpuCount), load1:number(cap.load1), occupied:number(cap.occupied), ready, canPull:cap.canPull === true, pullStage:["idle","waiting","candidate","receiving","accepted"].includes(cap.pullStage) ? cap.pullStage : null, pullError:["none","query","snapshot","chunk","accept","transport"].includes(cap.pullError) ? cap.pullError : null, zero, tunnelOk:s.PHONE_TUNNEL_OK == null ? null : s.PHONE_TUNNEL_OK === '1', underSupervisor:boolean(state.underSupervisor), runShHasWakeLock:boolean(state.guards?.runShHasWakeLock), hasRelayUrl:!!s.PHONE_RELAY_URL };
   }
   if (input.mode === "smoke") {
     if (!hasJobs) return null;
-    const rows = await all("SELECT j.status AS job_status,j.answer_text,j.conversation_id,j.request_id,j.turn_id,j.request_snapshot,j.job_id,j.event_seq,j.created_at,j.error,j.answer_message_id,t.status AS turn_status FROM jobs j JOIN conversations c ON c.id=j.conversation_id AND c.tg_id=j.tg_id AND c.creation_request_id=j.request_id LEFT JOIN turns t ON t.turn_id=j.turn_id AND t.tg_id=j.tg_id AND t.conversation_id=j.conversation_id WHERE j.tg_id=1707415385 AND (j.turn_id=:identity OR j.request_id=:identity) AND j.request_id LIKE 'rollout-smoke-%'", {":identity":input.identity});
+    const rows = await all("SELECT j.status AS job_status,j.answer_text,j.conversation_id,j.request_id,j.turn_id,j.request_snapshot,j.job_id,j.attempt_id,j.event_seq,j.created_at,j.updated_at,j.lease_until,j.error,j.answer_message_id,t.status AS turn_status FROM jobs j JOIN conversations c ON c.id=j.conversation_id AND c.tg_id=j.tg_id AND c.creation_request_id=j.request_id LEFT JOIN turns t ON t.turn_id=j.turn_id AND t.tg_id=j.tg_id AND t.conversation_id=j.conversation_id WHERE j.tg_id=1707415385 AND (j.turn_id=:identity OR j.request_id=:identity) AND j.request_id LIKE 'rollout-smoke-%'", {":identity":input.identity});
     if (rows.length !== 1) return null;
     const r = rows[0];
     let snapshot; try { snapshot = JSON.parse(r.request_snapshot); } catch (_) { return null; }
     if (!/^rollout-smoke-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(r.request_id) || snapshot?.request?.text !== "Сколько будет 2 + 2? Ответь одним числом.") return null;
     const m = await all("SELECT role,count(*) AS n FROM messages WHERE tg_id=1707415385 AND conversation_id=:id GROUP BY role", {":id":r.conversation_id});
     const attempts = await all("SELECT count(*) AS n FROM job_attempts WHERE job_id=:jobId AND conversation_id=:id AND tg_id=1707415385", {":jobId":r.job_id, ":id":r.conversation_id});
+    const currentAttempt = await all("SELECT state FROM job_attempts WHERE attempt_id=:attemptId AND job_id=:jobId AND conversation_id=:id AND tg_id=1707415385", {":attemptId":r.attempt_id, ":jobId":r.job_id, ":id":r.conversation_id});
     const finalRows = await all("SELECT count(*) AS n FROM messages WHERE tg_id=1707415385 AND conversation_id=:id AND id=:messageId AND job_id=:jobId AND role='assistant' AND content=:answer", {":id":r.conversation_id, ":messageId":r.answer_message_id, ":jobId":r.job_id, ":answer":r.answer_text});
     const created = Number(r.created_at);
+    const safeAttemptStates=["reserved","fenced","cancel_pending","cancelled","completed"];
+    const errorCodes=["PAYLOAD_TOO_LARGE","OUTPUT_TOO_LARGE","QUESTION_TIMEOUT","QUEUE_FULL","CONVERSATION_BUSY"];
+    const errorCategory=r.error == null || r.error === "" ? null : errorCodes.includes(r.error) ? r.error : "other";
     const validStatus = x => ["planning","generating","preparing","queued","dispatching","running","waiting_question","result_ready","finalizing","done","error","stopped"].includes(x) ? x : null;
-    return {turnId:r.turn_id,requestId:r.request_id,jobStatus:validStatus(r.job_status),turnStatus:validStatus(r.turn_status),attemptCount:Number(attempts[0]?.n || 0),eventSeq:r.event_seq != null && Number.isSafeInteger(Number(r.event_seq)) && Number(r.event_seq) >= 0 ? Number(r.event_seq) : null,ageSeconds:Number.isFinite(created) && created > 0 ? Math.max(0,Math.floor((Date.now()-created)/1000)) : null,hasError:r.error != null && String(r.error).length > 0,finalMessageMatches:r.answer_message_id == null || r.answer_text == null ? null : Number(finalRows[0]?.n) === 1,answer:r.answer_text, messages:{user:Number(m.find(x=>x.role==='user')?.n || 0),assistant:Number(m.find(x=>x.role==='assistant')?.n || 0)}};
+    return {turnId:r.turn_id,requestId:r.request_id,jobStatus:validStatus(r.job_status),turnStatus:validStatus(r.turn_status),attemptCount:Number(attempts[0]?.n || 0),attemptStatus:safeAttemptStates.includes(currentAttempt[0]?.state) ? currentAttempt[0].state : null,leaseRemainingSeconds:r.lease_until != null && Number.isFinite(Number(r.lease_until)) ? Math.floor((Number(r.lease_until)-Date.now())/1000) : null,updatedAgeSeconds:r.updated_at != null && Number(r.updated_at) > 0 ? Math.max(0,Math.floor((Date.now()-Number(r.updated_at))/1000)) : null,errorCategory,eventSeq:r.event_seq != null && Number.isSafeInteger(Number(r.event_seq)) && Number(r.event_seq) >= 0 ? Number(r.event_seq) : null,ageSeconds:Number.isFinite(created) && created > 0 ? Math.max(0,Math.floor((Date.now()-created)/1000)) : null,hasError:r.error != null && String(r.error).length > 0,finalMessageMatches:r.answer_message_id == null || r.answer_text == null ? null : Number(finalRows[0]?.n) === 1,answer:r.answer_text, messages:{user:Number(m.find(x=>x.role==='user')?.n || 0),assistant:Number(m.find(x=>x.role==='assistant')?.n || 0)}};
   }
   throw new Error("Неизвестный режим");
 }`;
@@ -214,6 +283,34 @@ export async function rollout(mode, token, arg, localSecret) {
     const result = await inspect({mode:"smoke",identity:arg});
     if (!result) throw new Error("Тестовый ход не найден");
     return result;
+  }
+  if (mode === "--inspect-recovery") {
+    if (!/^q-[0-9a-f-]{36}$/i.test(arg || "")) throw new Error("Некорректный идентификатор тестового хода");
+    let deployed;
+    try {
+      const response=await fetch(`https://cloud.telegram.org/${token.split(":")[0]}/manage/get`, {redirect:"error",headers:{Authorization:`Bearer ${token}`}});
+      if (!response.ok) throw new Error("HTTP error");
+      const payload=await response.json();
+      const modules=payload?.result?.canonical_modules;
+      if (!modules || typeof modules !== "object" || Array.isArray(modules) || typeof modules["tasks/jobRecover"] !== "string") throw new Error("Missing modules");
+      deployed=Object.fromEntries(Object.entries(modules).filter(([key,value])=>typeof value === "string" && /^[A-Za-z0-9_./-]+$/.test(key)));
+    } catch (_) { throw new Error("Не удалось получить развёрнутые модули"); }
+    deployed["endpoints/inspectRecovery"]=recoverySource;
+    let response;
+    try {
+      response=await fetch(`https://cloud.telegram.org/${token.split(":")[0]}/manage/run`,{method:"POST",redirect:"error",headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},body:JSON.stringify({module:"endpoints/inspectRecovery",sources:deployed,args:{turnId:arg}})});
+    } catch (_) {throw new Error("Платформа недоступна");}
+    let payload; try {payload=await response.json();} catch (_) {throw new Error(`Некорректный ответ платформы HTTP ${response.status}`);}
+    if (!response.ok || payload?.ok === false) {
+      const detail=String(payload?.description || "");
+      const moduleNames=Object.keys(deployed).filter(k=>k!=="lib/secrets").sort((a,b)=>b.length-a.length);
+      const named=moduleNames.find(k=>detail.includes(k)) || null;
+      const errorType=typeof payload?.error_type === "string" && /^[A-Z0-9_]{1,60}$/.test(payload.error_type) ? payload.error_type : null;
+      const reason=/cannot find|not found|unresolved/i.test(detail) ? "missing_module" : /syntax/i.test(detail) ? "syntax" : /export/i.test(detail) ? "export" : "unclassified";
+      return {moduleLoad:{loaded:reason !== "unclassified" && /module|import|export/i.test(detail) ? false : null,module:named,errorType,reason,httpStatus:response.status}};
+    }
+    if (!payload?.result || !("result" in payload.result)) throw new Error("Платформа вернула некорректный ответ");
+    return payload.result.result;
   }
   if (mode === "--relay-diagnose") {
     if (!/^q-[0-9a-f-]{36}$/i.test(arg || "")) throw new Error("Некорректный идентификатор тестового хода");

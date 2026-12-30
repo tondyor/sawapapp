@@ -120,7 +120,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v44";
+export const AGENT_VERSION = "sawap-agent-v45";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -640,17 +640,25 @@ export const REGISTER_MODULE = [
   '  const verRow = await db.select().from(settings).where(eq(settings.key, "PHONE_AGENT_VERSION")).get();',
   "  let pullJob = null;",
   "  let pullLarge = null;",
+  '  let pullStatus = "waiting";',
   "  try {",
   "    if (input?.heartbeat && input?.pull === true && input?.capacity?.ready === 1 && input?.capacity?.canPull === true && input?.capacity?.freeSlots > 0) {",
   "      const cutoff = Date.now() - 15000;",
-  "      const rows = await db.all(sql`SELECT j.job_id AS jobId, j.tg_id AS tgId, j.conversation_id AS conversationId, j.attempt_id AS attemptId, length(CAST(j.input_snapshot AS BLOB)) AS bytes, CASE WHEN length(CAST(j.input_snapshot AS BLOB)) <= 700000 THEN j.input_snapshot ELSE NULL END AS snapshot FROM jobs j JOIN job_attempts a ON a.attempt_id=j.attempt_id AND a.job_id=j.job_id AND a.tg_id=j.tg_id AND a.conversation_id=j.conversation_id WHERE j.status='dispatching' AND j.event_seq=0 AND coalesce(j.stop_requested,0)=0 AND a.state='reserved' AND a.created_at <= ${cutoff} AND j.lease_until > ${Date.now()} AND length(CAST(j.input_snapshot AS BLOB)) <= 20971520 AND EXISTS (SELECT 1 FROM conversations c WHERE c.id=j.conversation_id AND c.tg_id=j.tg_id AND c.deleting_at IS NULL AND c.history_version=j.history_version) AND EXISTS (SELECT 1 FROM messages m WHERE m.id=j.input_message_id AND m.tg_id=j.tg_id AND m.conversation_id=j.conversation_id AND m.role='user') ORDER BY a.created_at, j.job_id LIMIT 1`);",
+  "      const chosen = await db.all(sql`SELECT j.job_id AS jobId, j.tg_id AS tgId, j.conversation_id AS conversationId, j.attempt_id AS attemptId FROM jobs j JOIN job_attempts a ON a.attempt_id=j.attempt_id AND a.job_id=j.job_id AND a.tg_id=j.tg_id AND a.conversation_id=j.conversation_id WHERE j.status='dispatching' AND j.event_seq=0 AND coalesce(j.stop_requested,0)=0 AND a.state='reserved' AND a.created_at <= ${cutoff} AND length(CAST(j.input_snapshot AS BLOB)) BETWEEN 1 AND 20971520 AND EXISTS (SELECT 1 FROM conversations c WHERE c.id=j.conversation_id AND c.tg_id=j.tg_id AND c.deleting_at IS NULL AND c.history_version=j.history_version) AND EXISTS (SELECT 1 FROM messages m WHERE m.id=j.input_message_id AND m.tg_id=j.tg_id AND m.conversation_id=j.conversation_id AND m.role='user') ORDER BY a.created_at, j.job_id LIMIT 1`);",
+  "      const id = chosen?.[0];",
+  "      if (id) {",
+  "        const nowMs = Date.now();",
+  "        await db.run(sql`UPDATE jobs SET lease_until=${nowMs + 300000} WHERE job_id=${id.jobId} AND tg_id=${id.tgId} AND conversation_id=${id.conversationId} AND attempt_id=${id.attemptId} AND status='dispatching' AND event_seq=0 AND coalesce(stop_requested,0)=0 AND (lease_until IS NULL OR lease_until <= ${nowMs}) AND EXISTS (SELECT 1 FROM job_attempts a WHERE a.attempt_id=jobs.attempt_id AND a.job_id=jobs.job_id AND a.tg_id=jobs.tg_id AND a.conversation_id=jobs.conversation_id AND a.state='reserved' AND a.created_at <= ${cutoff}) AND EXISTS (SELECT 1 FROM conversations c WHERE c.id=jobs.conversation_id AND c.tg_id=jobs.tg_id AND c.deleting_at IS NULL AND c.history_version=jobs.history_version) AND EXISTS (SELECT 1 FROM messages m WHERE m.id=jobs.input_message_id AND m.tg_id=jobs.tg_id AND m.conversation_id=jobs.conversation_id AND m.role='user')`);",
+  "      }",
+  "      const rows = id ? await db.all(sql`SELECT j.job_id AS jobId, j.tg_id AS tgId, j.conversation_id AS conversationId, j.attempt_id AS attemptId, length(CAST(j.input_snapshot AS BLOB)) AS bytes, CASE WHEN length(CAST(j.input_snapshot AS BLOB)) <= 700000 THEN j.input_snapshot ELSE NULL END AS snapshot FROM jobs j JOIN job_attempts a ON a.attempt_id=j.attempt_id AND a.job_id=j.job_id AND a.tg_id=j.tg_id AND a.conversation_id=j.conversation_id WHERE j.job_id=${id.jobId} AND j.tg_id=${id.tgId} AND j.conversation_id=${id.conversationId} AND j.attempt_id=${id.attemptId} AND j.status='dispatching' AND j.event_seq=0 AND coalesce(j.stop_requested,0)=0 AND a.state='reserved' AND a.created_at <= ${cutoff} AND j.lease_until > ${Date.now()} AND length(CAST(j.input_snapshot AS BLOB)) BETWEEN 1 AND 20971520 AND EXISTS (SELECT 1 FROM conversations c WHERE c.id=j.conversation_id AND c.tg_id=j.tg_id AND c.deleting_at IS NULL AND c.history_version=j.history_version) AND EXISTS (SELECT 1 FROM messages m WHERE m.id=j.input_message_id AND m.tg_id=j.tg_id AND m.conversation_id=j.conversation_id AND m.role='user') LIMIT 1`) : [];",
   "      const row = rows?.[0];",
   "      if (row) {",
+  '        pullStatus = "candidate";',
   '        if (Number(row.bytes) > 700000) pullLarge = { jobId: row.jobId, tgId: Number(row.tgId), conversationId: Number(row.conversationId), attemptId: row.attemptId, bytes: Number(row.bytes) };',
-  '        else { const snapshot = typeof row.snapshot === "string" ? JSON.parse(row.snapshot) : row.snapshot; if (snapshot?.payload && typeof snapshot.payload === "object") pullJob = { type: "job", jobId: row.jobId, tgId: Number(row.tgId), conversationId: Number(row.conversationId), attemptId: row.attemptId, payload: snapshot.payload }; }',
+  '        else { try { const snapshot = typeof row.snapshot === "string" ? JSON.parse(row.snapshot) : row.snapshot; if (snapshot?.payload && typeof snapshot.payload === "object") pullJob = { type: "job", jobId: row.jobId, tgId: Number(row.tgId), conversationId: Number(row.conversationId), attemptId: row.attemptId, payload: snapshot.payload }; else pullStatus = "snapshot"; } catch (_) { pullStatus = "snapshot"; } }',
   "      }",
   "    }",
-  "  } catch (_) {}",
+  '  } catch (_) { pullStatus = "query"; }',
   "  let cancelJob = null;",
   "  try {",
   "    const active = input?.activeJob;",
@@ -665,6 +673,7 @@ export const REGISTER_MODULE = [
   "    agentVersion: verRow?.value ?? null,",
   "    pullJob,",
   "    pullLarge,",
+  "    pullStatus,",
   "    cancelJob,",
   "  };",
   "}",
@@ -918,6 +927,7 @@ const manageRun = createManageRunScheduler(manageRunDirect);
 
 const state = { tunnelUrl: null, registering: false };
 let jobRuntime = null;
+const pullTelemetry = { stage: "idle", error: "none" };
 let pullTransfer = null;
 let pullTimer = null;
 
@@ -934,6 +944,8 @@ function startPullTransfer(meta) {
       !Number.isSafeInteger(meta.conversationId) || meta.conversationId <= 0 ||
       !Number.isSafeInteger(meta.bytes) || meta.bytes <= 700000 || meta.bytes > 20 * 1024 * 1024) return;
   pullTransfer = { meta, offset: 0, parts: [] };
+  pullTelemetry.stage = "receiving";
+  pullTelemetry.error = "none";
   schedulePullChunk();
 }
 
@@ -949,9 +961,9 @@ async function receivePullChunk() {
       { ...transfer.meta, offset: transfer.offset, pullChunk: true }, { attempts: 1 });
     if (pullTransfer !== transfer) return;
     if (reply?.pause === true) { schedulePullChunk(18000); return; }
-    if (!reply?.valid) { pullTransfer = null; return; }
+    if (!reply?.valid) { pullTransfer = null; pullTelemetry.error = "chunk"; return; }
     const expected = Math.min(262144, transfer.meta.bytes - transfer.offset);
-    if (typeof reply.chunk !== "string" || reply.chunk.length !== expected * 2 || !/^[0-9A-F]+$/.test(reply.chunk)) { pullTransfer = null; return; }
+    if (typeof reply.chunk !== "string" || reply.chunk.length !== expected * 2 || !/^[0-9A-F]+$/.test(reply.chunk)) { pullTransfer = null; pullTelemetry.error = "chunk"; return; }
     const chunk = Buffer.from(reply.chunk, "hex");
     transfer.parts.push(chunk);
     transfer.offset += chunk.length;
@@ -962,9 +974,12 @@ async function receivePullChunk() {
     if (!snapshot?.payload || typeof snapshot.payload !== "object" || jobRuntime.busy()) { pullTransfer = null; return; }
     const { jobId, tgId, conversationId, attemptId } = transfer.meta;
     pullTransfer = null;
-    jobRuntime.accept({ type: "job", jobId, tgId, conversationId, attemptId, payload: snapshot.payload });
+    const added = jobRuntime.accept({ type: "job", jobId, tgId, conversationId, attemptId, payload: snapshot.payload });
+    pullTelemetry.stage = added ? "accepted" : "waiting";
+    pullTelemetry.error = "none";
   } catch (_) {
-    if (pullTransfer === transfer) schedulePullChunk(18000);
+    if (pullTransfer === transfer) { pullTelemetry.error = "transport"; schedulePullChunk(18000); }
+    else pullTelemetry.error = "accept";
   }
 }
 const AGENT_PATH = `${HOME}/.sawap/agent.mjs`;
@@ -3554,6 +3569,10 @@ export function createJobRuntime({ store, journal, run = runTask, send = events 
       if (prior && (prior.jobId !== String(job.jobId) || prior.tgId !== String(job.tgId) || prior.conversationId !== String(job.conversationId))) throw new Error("attempt identity conflict");
       if (prior?.terminal && !store.list().some(j => j.attemptId === job.attemptId)) return false;
       const alreadyStored = store.list().some(j => j.attemptId === job.attemptId);
+      if (prior && !alreadyStored) return false;
+      // Повторная доставка лишь сверяет байты сохранённой попытки. Повторный
+      // запуск после перезапуска разрешён только через recover и сверку сервера.
+      if (alreadyStored) return store.accept(job);
       if (!alreadyStored) {
         const decision = jobCapacityDecision({ ...resources(), maxJobs: store.maxJobs, occupied: store.count() });
         if (!ready() || decision.freeSlots < 1) throw new Error("job capacity reached");
@@ -3639,7 +3658,7 @@ export function createJobRuntime({ store, journal, run = runTask, send = events 
       const decision = jobCapacityDecision({ ...snapshot, maxJobs: store.maxJobs, occupied });
       const freeSlots = isReady ? decision.freeSlots : 0;
       const metric = n => Number.isFinite(n) && n >= 0 ? n : 0;
-      return { freeSlots, maxBatchBytes, freeMiB: Math.floor(metric(snapshot.freeBytes) / 1024 ** 2), totalMiB: Math.floor(metric(snapshot.totalBytes) / 1024 ** 2), cpuCount: metric(snapshot.cpuCount), load1: metric(snapshot.load1), occupied, ready: Number(isReady), canPull: isReady, ...(!freeSlots ? { reason: isReady ? decision.reason : "secret" } : {}) };
+      return { freeSlots, maxBatchBytes, freeMiB: Math.floor(metric(snapshot.freeBytes) / 1024 ** 2), totalMiB: Math.floor(metric(snapshot.totalBytes) / 1024 ** 2), cpuCount: metric(snapshot.cpuCount), load1: metric(snapshot.load1), occupied, ready: Number(isReady), canPull: isReady, pullStage: pullTelemetry.stage, pullError: pullTelemetry.error, ...(!freeSlots ? { reason: isReady ? decision.reason : "secret" } : {}) };
     },
   };
 }
@@ -4555,11 +4574,15 @@ function main() {
     if (snapshot) payload.state = snapshot;
     manageRun("endpoints/phoneRegister", REGISTER_MODULE, payload)
       .then(async (r) => {
+        if (payload.pull && ["waiting", "candidate"].includes(r?.pullStatus)) {
+          if (!pullTransfer) pullTelemetry.stage = r.pullStatus;
+          pullTelemetry.error = "none";
+        } else if (payload.pull && ["query", "snapshot"].includes(r?.pullStatus)) pullTelemetry.error = r.pullStatus;
         if (r?.cancelJob && jobRuntime) {
           try { jobRuntime.cancel(r.cancelJob.jobId, r.cancelJob.attemptId); } catch (_) {}
         }
         if (r?.pullJob && jobRuntime && !jobRuntime.busy()) {
-          try { jobRuntime.accept(r.pullJob); } catch (_) {}
+          try { const added = jobRuntime.accept(r.pullJob); pullTelemetry.stage = added ? "accepted" : "waiting"; pullTelemetry.error = "none"; } catch (_) { pullTelemetry.error = "accept"; }
         }
         if (r?.pullLarge && jobRuntime && !jobRuntime.busy()) startPullTransfer(r.pullLarge);
         const applied = await maybeApplyRelease(
@@ -4568,7 +4591,7 @@ function main() {
         );
         if (applied.status !== "none") log("release check:", JSON.stringify(applied));
       })
-      .catch((e) => log("heartbeat error:", String(e?.message ?? e).slice(0, 120)));
+      .catch(() => { pullTelemetry.error = "transport"; log("heartbeat error"); });
   };
   setTimeout(checkRelease, 3000).unref();
   setInterval(checkRelease, 60000).unref();

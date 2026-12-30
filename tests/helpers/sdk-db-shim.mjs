@@ -141,12 +141,16 @@ export const index = () => ({ on: () => ({}) });
 export const uniqueIndex = () => ({ on: () => ({}) });
 export const check = () => ({});
 
-export const eq = (c, v) => ({ op: "eq", col: c, val: v });
+function rejectLeaseDate(c, v) {
+  if (colProp(c) === "leaseUntil" && v instanceof Date)
+    throw new TypeError("leaseUntil сравнивается числом миллисекунд, не Date");
+}
+export const eq = (c, v) => { rejectLeaseDate(c, v); return { op: "eq", col: c, val: v }; };
 export const ne = (c, v) => ({ op: "ne", col: c, val: v });
 export const gt = (c, v) => ({ op: "gt", col: c, val: v });
 export const gte = (c, v) => ({ op: "gte", col: c, val: v });
 export const lt = (c, v) => ({ op: "lt", col: c, val: v });
-export const lte = (c, v) => ({ op: "lte", col: c, val: v });
+export const lte = (c, v) => { rejectLeaseDate(c, v); return { op: "lte", col: c, val: v }; };
 export const inArray = (c, v) => ({ op: "inArray", col: c, val: v });
 export const notInArray = (c, v) => ({ op: "notInArray", col: c, val: v });
 export const isNull = (c) => ({ op: "isNull", col: c });

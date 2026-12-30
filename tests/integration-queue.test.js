@@ -59,8 +59,12 @@ test('неизвестный отказ телефона и восстановл
   let job=db.prepare('SELECT * FROM jobs').get(); const attempt=job.attempt_id;
   assert.equal(job.status,'dispatching'); assert.ok(attempt);
   const {recoverAttempts}=await box.load('lib/jobRecovery.js');
+  await recoverAttempts({now:now+400000,reconcile:async()=>{throw Error('dispatching нельзя сверять');}});
+  assert.equal(db.prepare('SELECT status FROM jobs').get().status,'dispatching');
+  // Телефон подтвердил запуск прежней попытки.
+  db.prepare("UPDATE jobs SET status='running' WHERE job_id=? AND attempt_id=?").run(job.job_id,attempt);
   await recoverAttempts({now:now+400000,reconcile:async identity=>{assert.equal(identity.attemptId,attempt);return 'unknown';}});
-  job=db.prepare('SELECT * FROM jobs').get(); assert.equal(job.attempt_id,attempt); assert.equal(job.status,'dispatching');
+  job=db.prepare('SELECT * FROM jobs').get(); assert.equal(job.attempt_id,attempt); assert.equal(job.status,'running');
   await recoverAttempts({now:now+800000,reconcile:async()=> 'absent'});
   job=db.prepare('SELECT * FROM jobs').get(); assert.equal(job.status,'queued'); assert.equal(job.attempt_id,null);
   assert.equal(db.prepare('SELECT state FROM job_attempts WHERE attempt_id=?').get(attempt).state,'fenced');

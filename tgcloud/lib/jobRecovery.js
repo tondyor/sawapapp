@@ -1,37 +1,57 @@
 import { db } from "sdk";
-import { and, eq, inArray, or, lte, isNull, sql } from "sdk/db";
-import { jobs, jobAttempts, settings } from "../schema.js";
+import { and, eq, or, lte, isNull, sql } from "sdk/db";
+import { jobs, jobAttempts } from "../schema.js";
 import { reconcileJobAttempt, sendJobAnswer } from "./relay.js";
 import { SAVE_STOPPED_SQL, PROJECT_STOPPED_SQL } from "./jobStop.js";
 import { ATTEMPT_LEASE_MS } from "./jobDispatch.js";
 
+// Один атомарный проход по просроченным попыткам, ожидающим pull. Целочисленные
+// миллисекунды соответствуют timestamp_ms и не зависят от преобразования Date.
+export const RENEW_PULL_LEASES_SQL = `UPDATE jobs SET lease_until=:leaseUntil
+  WHERE status='dispatching' AND event_seq=0 AND coalesce(stop_requested,0)=0
+    AND (lease_until IS NULL OR lease_until<=:now)
+    AND EXISTS (SELECT 1 FROM settings s WHERE s.key='PHONE_CAPACITY_AT'
+      AND CAST(s.value AS INTEGER) BETWEEN :oldest AND :now)
+    AND EXISTS (SELECT 1 FROM settings s WHERE s.key='PHONE_CAPACITY' AND CASE
+      WHEN json_valid(s.value) THEN json_type(s.value,'$.canPull')='true'
+        AND json_type(s.value,'$.ready')='integer' AND json_extract(s.value,'$.ready')=1
+      ELSE 0 END)
+    AND EXISTS (SELECT 1 FROM job_attempts a WHERE a.attempt_id=jobs.attempt_id
+      AND a.job_id=jobs.job_id AND a.tg_id=jobs.tg_id AND a.conversation_id=jobs.conversation_id AND a.state='reserved')
+    AND EXISTS (SELECT 1 FROM conversations c WHERE c.id=jobs.conversation_id AND c.tg_id=jobs.tg_id
+      AND c.deleting_at IS NULL AND c.history_version=jobs.history_version)
+    AND EXISTS (SELECT 1 FROM messages m WHERE m.id=jobs.input_message_id AND m.tg_id=jobs.tg_id
+      AND m.conversation_id=jobs.conversation_id AND m.role='user')`;
+
+export async function renewPullLeases(now = Date.now()) {
+  return db.run(RENEW_PULL_LEASES_SQL, { ':now': now, ':leaseUntil': now + ATTEMPT_LEASE_MS,
+    ':oldest': now - 180000 });
+}
+
 // Только положительное доказательство fenced отсутствия позволяет повторить
 // выдачу. Любая неопределённость сохраняет прежний attemptId.
 export async function recoverAttempts({ reconcile = reconcileJobAttempt, now = Date.now() } = {}) {
+  // dispatching может быть уже прочитан телефоном независимо от текущего
+  // heartbeat. job_status(absent) заблокировал бы ещё не принятую попытку.
+  // Обрабатываем её только проверяющим SQL выше, не вызывая reconcile.
   const row = await db.select({ jobId: jobs.jobId, tgId: jobs.tgId, conversationId: jobs.conversationId,
     attemptId: jobs.attemptId, status: jobs.status, eventSeq: jobs.eventSeq, leaseUntil: jobs.leaseUntil }).from(jobs)
-    .where(and(inArray(jobs.status, ["dispatching", "running"]),
-      or(isNull(jobs.leaseUntil), lte(jobs.leaseUntil, new Date(now)))))
+    .where(and(eq(jobs.status, "running"),
+      or(isNull(jobs.leaseUntil), lte(jobs.leaseUntil, now))))
     .orderBy(jobs.leaseUntil).limit(1).get();
   if (!row) return { checked: false };
+  const leaseMs = row.leaseUntil == null ? null : Number(row.leaseUntil);
+  if (leaseMs != null && !Number.isSafeInteger(leaseMs)) return { checked: false };
   const identity = { jobId: row.jobId, tgId: row.tgId, conversationId: row.conversationId, attemptId: row.attemptId };
   const owner = and(eq(jobs.jobId, row.jobId), eq(jobs.tgId, row.tgId), eq(jobs.conversationId, row.conversationId),
-    eq(jobs.attemptId, row.attemptId), eq(jobs.eventSeq, row.eventSeq), eq(jobs.status, row.status));
-  if (row.status === "dispatching") {
-    const capacity = await db.select().from(settings).where(eq(settings.key, "PHONE_CAPACITY")).get();
-    let canPull = false;
-    try { canPull = JSON.parse(capacity?.value ?? "null")?.canPull === true; } catch (_) {}
-    if (canPull) {
-      // job_status(absent) блокирует attemptId, который pull уже мог прочитать.
-      await db.update(jobs).set({ leaseUntil: new Date(now + ATTEMPT_LEASE_MS) }).where(owner).run();
-      return { checked: true, state: "pull_pending" };
-    }
-  }
+    eq(jobs.attemptId, row.attemptId), eq(jobs.eventSeq, row.eventSeq), eq(jobs.status, row.status),
+    leaseMs == null ? isNull(jobs.leaseUntil) : eq(jobs.leaseUntil, leaseMs));
   const state = await reconcile(identity);
   if (state === "absent") {
-    await db.update(jobAttempts).set({ state: "fenced", updatedAt: new Date(now) }).where(and(eq(jobAttempts.attemptId, row.attemptId),
-      eq(jobAttempts.jobId, row.jobId), eq(jobAttempts.tgId, row.tgId), eq(jobAttempts.conversationId, row.conversationId))).run();
-    await db.update(jobs).set({ status: "queued", attemptId: null, leaseUntil: null, availableAt: new Date(now), updatedAt: new Date(now) }).where(owner).run();
+    const changed = await db.update(jobs).set({ status: "queued", attemptId: null, leaseUntil: null, availableAt: new Date(now), updatedAt: new Date(now) }).where(owner).run();
+    if (Number(changed?.rowsAffected) === 1)
+      await db.update(jobAttempts).set({ state: "fenced", updatedAt: new Date(now) }).where(and(eq(jobAttempts.attemptId, row.attemptId),
+        eq(jobAttempts.jobId, row.jobId), eq(jobAttempts.tgId, row.tgId), eq(jobAttempts.conversationId, row.conversationId))).run();
   } else {
     // terminal ждёт доставки событий из постоянного журнала телефона.
     await db.update(jobs).set({ leaseUntil: new Date(now + ATTEMPT_LEASE_MS) }).where(owner).run();
