@@ -52,7 +52,7 @@ export async function startLegacyTurn({turnId,tgId,conversationId,send=sendTaskA
   if (Number(committed?.rowsAffected)!==1) return {started:false};
   const payload={type:"llm",turnId,tgId,nonce,kind:"chat",ingest:"chat",model:task.model,messages:task.messages,
     opts:task.opts ?? {}, ...(task.files ? {files:task.files} : {}), ...(task.messageId ? {messageId:task.messageId} : {}),
-    ...(task.skills ? {skills:task.skills} : {})};
+    ...(task.skills ? {skills:task.skills} : {}), ...(task.tools ? {tools:task.tools} : {})};
   try { await send(payload); return {started:true}; }
   catch (_) { return {started:false,uncertain:true}; }
 }

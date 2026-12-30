@@ -164,7 +164,7 @@ export async function resumePreparingJob({ jobId, tgId, conversationId }) {
     turn:{ llmCtx:{ model:selection.model, effort:selection.effort } } });
   const payload = { kind:task.kind, model:task.model, messages:task.messages, opts:task.opts,
     ...(task.files ? { files:task.files } : {}), ...(task.messageId ? { messageId:task.messageId } : {}),
-    ...(task.skills ? { skills:task.skills } : {}) };
+    ...(task.skills ? { skills:task.skills } : {}), ...(task.tools ? { tools:task.tools } : {}) };
   const payloadBytes = new TextEncoder().encode(JSON.stringify({ type:"job",jobId,tgId,conversationId,
     attemptId:"x".repeat(48),payload })).byteLength;
   if (payloadBytes > 20 * 1024 * 1024) {

@@ -5,7 +5,7 @@
 // шагов и «продолжай с места обрыва» не существует.
 import { db } from "sdk";
 import { eq, and, notInArray } from "sdk/db";
-import { skills, turns } from "../../schema.js";
+import { skills, turns, users } from "../../schema.js";
 import {
   buildLlmMessages,
   finishTurn,
@@ -48,6 +48,22 @@ async function enabledSkills() {
   } catch {
     // Скиллы не критичны для ответа: если таблицы нет/недоступна — работаем без них.
     return [];
+  }
+}
+
+// Встроенные инструменты обычного диалога; телефон исполняет их сам.
+const BUILTIN_TOOLS = ["web_search", "open_url", "calculator", "datetime", "file_inspect"];
+
+// Пользовательские настройки инструментов (меню «+» → tools): отсутствующий
+// ключ, null или битая колонка = инструмент включён; false — выключен.
+async function userAllowedTools(tgId) {
+  try {
+    const row = await db.select({ tools: users.tools }).from(users).where(eq(users.tgId, tgId)).get();
+    const prefs = row?.tools ?? null;
+    const list = BUILTIN_TOOLS.filter((n) => prefs?.[n] !== false);
+    return list.length === BUILTIN_TOOLS.length ? null : list; // всё включено — поле не пишем
+  } catch {
+    return null;
   }
 }
 
@@ -169,6 +185,7 @@ async function chatTask(ctx) {
   // берётся по позиции effort в наборе выбранной модели; не найден —
   // глобальные TEMPERATURE/MAX_OUTPUT_TOKENS.
   const params = effortParamsFor(model, reasoningEffort);
+  const allowedTools = await userAllowedTools(conv.tgId);
   return {
     kind: "chat",
     model,
@@ -180,6 +197,8 @@ async function chatTask(ctx) {
     ...(lastUser?.id ? { messageId: lastUser.id } : {}),
     // Скиллы уходят в задание: телефон строит read_skill и системную заметку.
     skills: await enabledSkills(),
+    // Ограниченный список инструментов — только когда пользователь что-то выключил.
+    ...(allowedTools ? { tools: allowedTools } : {}),
     opts: {
       temperature: params?.temperature ?? TEMPERATURE,
       maxTokens: params?.maxTokens ?? MAX_OUTPUT_TOKENS,
