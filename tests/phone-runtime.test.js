@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import {DurableJobStore,EventJournal,createJobRuntime,controllers,pendingAsks,JOB_INGEST_MODULE,availableJobSlots,runTask} from '../phone/agent.mjs';
+import {createSandbox,reset,rowsOf} from './helpers/tgcloud-sandbox.js';
 const job = {type:'job',jobId:'job-1',tgId:123,conversationId:456,attemptId:'attempt-1',payload:{kind:'chat',model:'model',messages:[]}};
 test('задание записывается до запуска, события доставляются после перезапуска', async () => {
   const dir=mkdtempSync(path.join(tmpdir(),'sawap-runtime-'));
@@ -44,6 +45,91 @@ test('чужая идентичность и неподдерживаемый pa
 
 test('встроенный приёмник совпадает с серверным исходником', () => {
   assert.equal(JOB_INGEST_MODULE, readFileSync(new URL('../tgcloud/lib/jobIngestStandalone.js', import.meta.url), 'utf8').replaceAll('\r\n','\n'));
+});
+
+test('финал не дублирует выстримленный текст и размышления', async () => {
+  const dir=mkdtempSync(path.join(tmpdir(),'sawap-trim-'));
+  try {
+    const store=new DurableJobStore(path.join(dir,'jobs'));
+    const journal=new EventJournal(path.join(dir,'events'));
+    const rt=createJobRuntime({store,journal,send:async events=>({acknowledged:events.map(e=>e.eventId),discarded:[]}),run:async task=>{
+      await task.eventEmitter({content:'привет мир'});
+      await task.eventEmitter({done:true,result:{content:'привет мир',thinking:'мысли',usage:{prompt_tokens:1,completion_tokens:2,total_tokens:3},model:'m1',finish:'stop'}});
+    }});
+    assert.equal(rt.accept({type:'job',jobId:'job-9',tgId:123,conversationId:456,attemptId:'attempt-9',payload:{kind:'chat',model:'model',messages:[]}}),true);
+    for (let i=0;i<10 && journal.events.some(e=>e.type==='final')===false;i++) await new Promise(r=>setTimeout(r,50));
+    const progress=journal.events.find(e=>e.type==='progress');
+    const final=journal.events.find(e=>e.type==='final');
+    assert.equal(progress.text,'привет мир');
+    assert.equal(progress.thinking,'');
+    assert.equal(final.text,null,'полностью выстримленный текст не дублируется');
+    assert.equal(final.thinking,'мысли','размышления, которых не было в стриме, включаются');
+    assert.equal(final.result.content,undefined,'content в result не дублируется');
+    assert.equal(final.result.thinking,undefined,'thinking в result не дублируется');
+    assert.deepEqual(final.result.usage,{prompt_tokens:1,completion_tokens:2,total_tokens:3});
+    assert.equal(final.result.model,'m1');
+  } finally {controllers.clear();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('финал несёт хвост, если стрим не дошёл, и полный текст при ошибке', async () => {
+  const dir=mkdtempSync(path.join(tmpdir(),'sawap-tail-'));
+  try {
+    const store=new DurableJobStore(path.join(dir,'jobs'));
+    const journal=new EventJournal(path.join(dir,'events'));
+    const rt=createJobRuntime({store,journal,send:async events=>({acknowledged:events.map(e=>e.eventId),discarded:[]}),run:async task=>{
+      await task.eventEmitter({content:'начало'});
+      await task.eventEmitter({done:true,result:{content:'начало и хвост'}});
+    }});
+    assert.equal(rt.accept({type:'job',jobId:'job-10',tgId:123,conversationId:456,attemptId:'attempt-10',payload:{kind:'chat',model:'model',messages:[]}}),true);
+    for (let i=0;i<10 && journal.events.some(e=>e.type==='final')===false;i++) await new Promise(r=>setTimeout(r,50));
+    const final=journal.events.find(e=>e.type==='final');
+    assert.equal(final.text,'начало и хвост','недостримленный хвост уходит в финале целиком');
+    assert.equal(final.result.content,undefined);
+  } finally {controllers.clear();rmSync(dir,{recursive:true,force:true});}
+  const dir2=mkdtempSync(path.join(tmpdir(),'sawap-err-'));
+  try {
+    const store=new DurableJobStore(path.join(dir2,'jobs'));
+    const journal=new EventJournal(path.join(dir2,'events'));
+    const rt=createJobRuntime({store,journal,send:async events=>({acknowledged:events.map(e=>e.eventId),discarded:[]}),run:async task=>{
+      await task.eventEmitter({done:true,error:'модель упала',result:{content:'частичный ответ'}});
+    }});
+    assert.equal(rt.accept({type:'job',jobId:'job-11',tgId:123,conversationId:456,attemptId:'attempt-11',payload:{kind:'chat',model:'model',messages:[]}}),true);
+    for (let i=0;i<10 && journal.events.some(e=>e.type==='error')===false;i++) await new Promise(r=>setTimeout(r,50));
+    const err=journal.events.find(e=>e.type==='error');
+    assert.equal(err.text,'частичный ответ','ошибка без стрима несёт частичный ответ целиком');
+    assert.equal(err.error,'модель упала');
+  } finally {controllers.clear();rmSync(dir2,{recursive:true,force:true});}
+  const dir3=mkdtempSync(path.join(tmpdir(),'sawap-err2-'));
+  try {
+    const store=new DurableJobStore(path.join(dir3,'jobs'));
+    const journal=new EventJournal(path.join(dir3,'events'));
+    const rt=createJobRuntime({store,journal,send:async events=>({acknowledged:events.map(e=>e.eventId),discarded:[]}),run:async task=>{
+      await task.eventEmitter({content:'частичный ответ'});
+      await task.eventEmitter({done:true,error:'модель упала',result:{content:'частичный ответ'}});
+    }});
+    assert.equal(rt.accept({type:'job',jobId:'job-12',tgId:123,conversationId:456,attemptId:'attempt-12',payload:{kind:'chat',model:'model',messages:[]}}),true);
+    for (let i=0;i<10 && journal.events.some(e=>e.type==='error')===false;i++) await new Promise(r=>setTimeout(r,50));
+    const err=journal.events.find(e=>e.type==='error');
+    assert.equal(err.text,null,'выстримленный частичный ответ не дублируется в ошибке');
+    assert.equal(err.error,'модель упала');
+  } finally {controllers.clear();rmSync(dir3,{recursive:true,force:true});}
+});
+
+test('сервер принимает финал без text/thinking и хранит выстримленный текст', async () => {
+  const sandbox=await createSandbox();
+  try {
+    const state=reset({jobs:[{jobId:'j',tgId:1,conversationId:2,attemptId:'a',eventSeq:0,status:'running',answerText:'выстримленный текст',result:{thinking:'стрим-мысли'}}],
+      conversations:[{id:2,tgId:1,deletingAt:null}]});
+    const {ingestJobEvents}=await sandbox.import('lib/jobIngest.js');
+    const reply=await ingestJobEvents({events:[{jobId:'j',tgId:1,conversationId:2,attemptId:'a',seq:1,eventId:'a:1',type:'final',
+      text:null,thinking:null,result:{usage:{prompt_tokens:1,completion_tokens:2,total_tokens:3},model:'m1',finish:'stop'}}]});
+    assert.deepEqual(reply,{acknowledged:['a:1'],discarded:[]});
+    const job=rowsOf(state,'jobs')[0];
+    assert.equal(job.status,'result_ready');
+    assert.equal(job.answerText,'выстримленный текст');
+    assert.equal(job.result.thinking,'стрим-мысли');
+    assert.deepEqual(job.result.usage,{prompt_tokens:1,completion_tokens:2,total_tokens:3});
+  } finally {sandbox.cleanup();}
 });
 test('после подтверждения финала незавершённое удаление задания восстанавливается', async () => {
  const dir=mkdtempSync(path.join(tmpdir(),'sawap-recover-'));

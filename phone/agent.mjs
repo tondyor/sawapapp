@@ -120,7 +120,7 @@ function port() {
 
 // Версия видна в /health и в первых строках ~/.sawap/agent.log:
 // установщик по ней проверяет, что работает именно новый файл.
-export const AGENT_VERSION = "sawap-agent-v46";
+export const AGENT_VERSION = "sawap-agent-v47";
 
 const RAW_BASE = "https://raw.githubusercontent.com/tondyor/sawapapp";
 
@@ -3539,6 +3539,20 @@ export function createJobRuntime({ store, journal, run = runTask, send = events 
     if (prior?.terminal) { schedule(); return; }
     let fullText = String(resume?.content ?? "");
     let fullThinking = String(resume?.thinking ?? "");
+    // Лимиты согласованы с сервером: событие журнала никогда не превышает
+    // maxEventBytes, а финал/ошибка не дублируют то, что сервер уже получил
+    // стримом. Длина последнего УСПЕШНОГО progress-события — граница стрима.
+    let streamedTextLen = fullText.length;
+    let streamedThinkingLen = fullThinking.length;
+    // result в терминальном событии несёт только метаданные (usage/model/finish/
+    // ask): текст и размышления живут в полях text/thinking или на сервере.
+    const stripResult = (result) => {
+      if (!result || typeof result !== "object" || Array.isArray(result)) return result ?? null;
+      const out = { ...result };
+      delete out.content;
+      delete out.thinking;
+      return out;
+    };
     const task = { ...job.payload, type: "llm", turnId: job.jobId, nonce: job.attemptId, tgId: job.tgId, convId: job.conversationId };
     task.saveAsk = snapshot => store.saveAsk(job.attemptId, snapshot);
     task.resumeAsk = resume;
@@ -3548,9 +3562,14 @@ export function createJobRuntime({ store, journal, run = runTask, send = events 
       if (!done && !ask && !content && !thinking) return true;
       const attempt = Object.hasOwn(journal.attempts, job.attemptId) ? journal.attempts[job.attemptId] : null;
       const seq = (attempt?.seq ?? 0) + 1;
-      const event = { jobId: job.jobId, tgId: job.tgId, conversationId: job.conversationId, attemptId: job.attemptId, seq, eventId: `${job.attemptId}:${seq}`, type: done ? (error ? "error" : "final") : (ask ? "ask" : "progress"), text: done && typeof result?.content === "string" ? result.content : fullText, thinking: done && typeof result?.thinking === "string" ? result.thinking : fullThinking, ...(done && !error ? {result: result ?? null} : {}), ...(error ? {error: String(error).slice(0,4000)} : {}), ...(ask ? {ask} : {}) };
+      const doneText = done && typeof result?.content === "string" ? result.content : fullText;
+      const doneThinking = done && typeof result?.thinking === "string" ? result.thinking : fullThinking;
+      const includeText = !done || doneText.length > streamedTextLen;
+      const includeThinking = !done || doneThinking.length > streamedThinkingLen;
+      const event = { jobId: job.jobId, tgId: job.tgId, conversationId: job.conversationId, attemptId: job.attemptId, seq, eventId: `${job.attemptId}:${seq}`, type: done ? (error ? "error" : "final") : (ask ? "ask" : "progress"), text: includeText ? doneText : null, thinking: includeThinking ? doneThinking : null,       ...(done && !error ? {result: stripResult(result)} : {}), ...(error ? {error: String(error).slice(0,4000)} : {}), ...(ask ? {ask} : {}) };
       try {
         journal.append(event);
+        if (!done) { streamedTextLen = fullText.length; streamedThinkingLen = fullThinking.length; }
       } catch (error) {
         if (!/^(journal event too large|journal final reserve required|event journal full)$/.test(String(error?.message ?? ""))) throw error;
         const current = Object.hasOwn(journal.attempts, job.attemptId) ? journal.attempts[job.attemptId] : null;
