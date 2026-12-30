@@ -278,6 +278,21 @@ export async function rollout(mode, token, arg, localSecret) {
     return {...result, tasks, relaySecretModuleAvailable:secretModuleAvailable, relaySecretAvailable:secretAvailable, relaySecretMatches:secretMatches};
   }
   if (mode === "--enable-queue" || mode === "--pause-queue") return inspect({mode:"flags",enable:mode === "--enable-queue"});
+  // Однократное восстановление данных чатов (Этап 8): эндпоинт уже развёрнут,
+  // сам гардит ADMIN_TG_IDS; ctx — владелец, как в smoke-прогоне.
+  if (mode === "--repair-chats") {
+    let deployed;
+    try {
+      const response = await fetch(`https://cloud.telegram.org/${token.split(":")[0]}/manage/get`, {redirect:"error",headers:{Authorization:`Bearer ${token}`}});
+      if (!response.ok) throw new Error("Не удалось получить развёрнутые модули");
+      const payload = await response.json();
+      const canonical = payload?.result?.canonical_modules;
+      if (!canonical || typeof canonical !== "object" || Array.isArray(canonical) || typeof canonical["endpoints/adminRepairChats"] !== "string") throw new Error("Развёрнутый endpoint недоступен");
+      deployed = Object.fromEntries(Object.entries(canonical).filter(([key,value]) => typeof value === "string" && /^[A-Za-z0-9_./-]+$/.test(key)));
+    } catch (_) { throw new Error("Не удалось получить развёрнутые модули"); }
+    return call("endpoints/adminRepairChats", {}, deployed,
+      {initData:{user:{id:1707415385},auth_date:String(Math.floor(Date.now()/1000)),chat_type:"private"}});
+  }
   if (mode === "--smoke-status") {
     if (!/^q-[0-9a-f-]{36}$/i.test(arg || "") && !/^rollout-smoke-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(arg || "")) throw new Error("Некорректный идентификатор тестового хода");
     const result = await inspect({mode:"smoke",identity:arg});

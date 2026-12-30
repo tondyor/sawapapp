@@ -36,7 +36,7 @@ function die(msg) {
 
 // Любой неизвестный или лишний параметр останавливает выполнение до чтения .env.
 const argv = process.argv.slice(2);
-const rolloutModes = ["--prod-status", "--enable-queue", "--pause-queue", "--smoke-start", "--smoke-status", "--relay-diagnose", "--inspect-recovery"];
+const rolloutModes = ["--prod-status", "--enable-queue", "--pause-queue", "--smoke-start", "--smoke-status", "--relay-diagnose", "--inspect-recovery", "--repair-chats"];
 const migrationModes = ["--migrate-preview", "--migrate-apply"];
 const oneArgumentModes = ["--smoke-status", "--relay-diagnose", "--inspect-recovery"];
 const standaloneModes = ["--gen-only", "--probe-runtime", "--check-config", "--keep-bu"];
