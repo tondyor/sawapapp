@@ -46,8 +46,14 @@ async function newConversationForRequest(tgUser, requestId) {
 
 export async function startQueuedTurn({ tgUser, text, conversationId, attachments = null, requestId,
   fromMessageId, editContent = null, model, effort, ask = null }) {
-  if (!tgUser || !Number.isSafeInteger(tgUser.id) || tgUser.id <= 0 || typeof requestId !== "string" ||
-      !/^[a-zA-Z0-9._:-]{1,140}$/.test(requestId)) throw error("BAD_REQUEST_ID","Некорректный идентификатор запроса");
+  const rawUserId = tgUser?.id;
+  const userId = typeof rawUserId === "string" && /^[1-9][0-9]*$/.test(rawUserId)
+    ? Number(rawUserId) : rawUserId;
+  if (!Number.isSafeInteger(userId) || userId <= 0)
+    throw error("UNAUTHORIZED", "Не удалось определить пользователя.");
+  tgUser = { ...tgUser, id: userId };
+  if (typeof requestId !== "string" || !/^[a-zA-Z0-9._:-]{1,140}$/.test(requestId))
+    throw error("BAD_REQUEST_ID","Некорректный идентификатор запроса");
   const request = { text:String(text ?? ""), attachments:attachments ?? null, fromMessageId:fromMessageId ?? null,
     editContent, model:model ?? null, effort:effort ?? null, ask, conversationId:conversationId ?? null };
   let existing = await db.select().from(jobs).where(and(eq(jobs.tgId,tgUser.id),eq(jobs.requestId,requestId))).get();

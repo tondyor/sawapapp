@@ -508,7 +508,7 @@ export default function App() {
       if ((!previous && turnMapRef.current[key]) || (askCard && !ask)) return false; // этот чат уже считает
       const requestId = previous?.requestId ?? newTurnId();
       const tmpId = `tmp-${requestId}`;
-      const request = previous ?? { text, conversationId, attachments, model: modelSel?.model, effort: modelSel?.effort, ask, requestId };
+      const request = previous ? { ...previous, requestId } : { text, conversationId, attachments, model: modelSel?.model, effort: modelSel?.effort, ask, requestId };
       lastSent.current[key] = { kind: "send", ...request };
       // Повторная отправка после сбоя: прежняя «не отправлено» уходит,
       // чтобы в ленте не осталось двух одинаковых сообщений.
@@ -875,7 +875,7 @@ export default function App() {
       }));
       try {
         const requestId = newTurnId();
-        const editRequest = previous ?? {
+        const editRequest = previous ? { ...previous, requestId: previous.requestId ?? requestId } : {
           messageId,
           content,
           requestId,
@@ -944,7 +944,7 @@ export default function App() {
         },
       }));
       try {
-        const regenRequest = previous ?? {
+        const regenRequest = previous ? { ...previous, requestId: previous.requestId ?? newTurnId() } : {
           requestId: newTurnId(),
           conversationId,
           messageId,
