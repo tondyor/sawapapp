@@ -103,19 +103,31 @@ test("пустой финал завершает ход ошибкой без п
   } finally { box.cleanup(); }
 });
 
-test("финал из одних пробелов с thinking не создаёт пустого сообщения (трасса добавит размышления)", async () => {
+test("финал с thinking, но без текста — трасса сохраняет размышления, пустого сообщения нет", async () => {
   const { box, db, finalizeJob } = await metaSandbox({
     jobId: "j4", tgId: 1, conversationId: 2, turnId: "t4", status: "result_ready", error: null,
-    historyVersion: 4, inputMessageId: 7, answerText: "", createdAt: Date.now() - 1000, updatedAt: Date.now(),
+    historyVersion: 4, inputMessageId: 7, answerText: "   ", createdAt: Date.now() - 1000, updatedAt: Date.now(),
     requestSnapshot: { request: { text: "вопрос" }, delivery: "miniapp" },
-    inputSnapshot: { payload: { model: "m4", opts: {} } },
-    result: { content: "", thinking: "модель размышляла" },
+    inputSnapshot: { payload: { model: "m4", opts: { reasoningEffort: "low" } } },
+    result: { content: "   ", thinking: "модель размышляла" },
   });
   try {
     await finalizeJob({ jobId: "j4", tgId: 1, conversationId: 2 });
-    assert.equal(db.prepare("SELECT count(*) n FROM messages WHERE role='assistant'").get().n, 0);
     const job = db.prepare("SELECT status,error FROM jobs").get();
     assert.equal(job.status, "error");
+    // Пустого финального сообщения нет, но размышления не выбрасываются —
+    // они сохраняются трассой хода (как saveTurnTrace старого потока).
+    const trace = db.prepare("SELECT content,meta FROM messages WHERE role='assistant'").get();
+    assert.ok(trace, "трасса с размышлениями сохранена");
+    assert.equal(trace.content, "", "пробельный контент обрезается до пустой строки");
+    const meta = JSON.parse(trace.meta);
+    assert.equal(meta.trace, "error");
+    assert.equal(meta.thinking, "модель размышляла");
+    assert.equal(meta.model, "m4");
+    assert.match(meta.error, /Ответ не получен/);
+    // Повтор не создаёт дубль.
+    await finalizeJob({ jobId: "j4", tgId: 1, conversationId: 2 });
+    assert.equal(db.prepare("SELECT count(*) n FROM messages WHERE role='assistant'").get().n, 1);
   } finally { box.cleanup(); }
 });
 

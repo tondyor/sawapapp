@@ -18,13 +18,15 @@ WHERE id=:conversationId AND tg_id=:tgId AND deleting_at IS NULL`;
 export async function touchConversation({ tgId, conversationId, content = "", setTitle = false }) {
   if (!Number.isSafeInteger(tgId) || tgId <= 0 || !Number.isSafeInteger(conversationId) || conversationId <= 0)
     throw new Error("Некорректная активность диалога");
+  // Колонка updated_at — секунды (mode: "timestamp"), как пишут appendMessage
+  // и newConversationForRequest; миллисекунды сломали бы сортировку шторки.
   await db.run(TOUCH_CONVERSATION_SQL, { ":tgId": tgId, ":conversationId": conversationId,
-    ":content": String(content ?? ""), ":setTitle": setTitle ? 1 : 0, ":now": Date.now() });
+    ":content": String(content ?? ""), ":setTitle": setTitle ? 1 : 0, ":now": Math.floor(Date.now() / 1000) });
 }
 
 export async function touchTitleOnEdit({ tgId, conversationId, oldContent, content }) {
   if (!Number.isSafeInteger(tgId) || tgId <= 0 || !Number.isSafeInteger(conversationId) || conversationId <= 0)
     throw new Error("Некорректная правка названия диалога");
   await db.run(TOUCH_TITLE_ON_EDIT_SQL, { ":tgId": tgId, ":conversationId": conversationId,
-    ":oldContent": String(oldContent ?? ""), ":content": String(content ?? ""), ":now": Date.now() });
+    ":oldContent": String(oldContent ?? ""), ":content": String(content ?? ""), ":now": Math.floor(Date.now() / 1000) });
 }

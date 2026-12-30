@@ -23,7 +23,7 @@ test("неудачная отправка помечает сообщение fa
 
 test("повторная отправка не создаёт второй failed-копии", () => {
   const failed = { id: "tmp-r1", role: "user", content: "вопрос", meta: { failed: true, failReason: "нет связи" } };
-  const out = markFailedSend([failed], "tmp-r2", "снова сбой", { requestId: "r2" });
+  const out = markFailedSend([failed], "tmp-r2", "снова сбой");
   // Старое failed-сообщение убирается (повтор заменяет его новой tmp-записью).
   assert.equal(out.find(m => m.id === "tmp-r1"), undefined);
 });

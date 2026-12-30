@@ -33,6 +33,9 @@ test("первое сообщение очереди ставит автоназ
     const conv = conversation(db);
     assert.equal(conv.title, "Как приготовить борщ?");
     assert.ok(Number(conv.updated_at) > 100, "updated_at продвинут");
+    // Конвенция колонки — секунды (mode: "timestamp"); миллисекунды сломали бы
+    // сортировку шторки и отображение времени.
+    assert.ok(Number(conv.updated_at) < 1e10, "updated_at в секундах, не в миллисекундах");
   } finally { box.cleanup(); }
 });
 
@@ -68,6 +71,18 @@ test("правка сообщения двигает автоназвание з
     const conv = conversation(db);
     assert.equal(db.prepare("SELECT content FROM messages WHERE id=7").get().content, "новый текст");
     assert.equal(conv.title, "новый текст");
+  } finally { box.cleanup(); }
+});
+
+test("сообщение без текста (только вложения) получает название «(вложение)»", async () => {
+  const { box, db } = await setup(null);
+  try {
+    seedPreparingJob(db, "req-attach-1", { request: { text: "", attachments: [{ kind: "image", name: "фото.webp", mime: "image/webp", size: 100 }] }, delivery: "miniapp" });
+    const { resumePreparingJob } = await box.load("lib/jobPrepare.js");
+    await resumePreparingJob({ jobId: "job-1", tgId: 101, conversationId: 11 });
+    const conv = conversation(db);
+    assert.equal(conv.title, "(вложение)", "пустая строка не блокирует автоназвание навсегда");
+    assert.ok(Number(conv.updated_at) > 100);
   } finally { box.cleanup(); }
 });
 

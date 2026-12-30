@@ -76,7 +76,7 @@ export const PROJECT_FAILURE_SQL = `UPDATE turns SET status='error',
 // Пишется только при наличии содержимого — проверяет вызывающий код,
 // вставка идемпотентна по уникальной паре job_id/role.
 export const TRACE_FAILURE_SQL = `INSERT INTO messages(tg_id,conversation_id,role,content,meta,job_id,created_at)
-  SELECT j.tg_id, j.conversation_id, 'assistant', coalesce(j.answer_text,''), :meta, j.job_id, :now
+  SELECT j.tg_id, j.conversation_id, 'assistant', trim(coalesce(j.answer_text,'')), :meta, j.job_id, :now
   FROM jobs j JOIN conversations c ON c.id=j.conversation_id AND c.tg_id=j.tg_id
   WHERE j.job_id=:jobId AND j.tg_id=:tgId AND j.conversation_id=:conversationId AND j.status='error'
     AND c.deleting_at IS NULL AND c.history_version=j.history_version
@@ -102,19 +102,26 @@ export async function finalizeJob({ jobId, tgId, conversationId, meta = null }) 
   await db.run(MARK_FAILURE_SQL, params);
   await db.run(PROJECT_FAILURE_SQL, { ...params, ":humanError": humanizeResultError(job.error) });
   // Трасса ошибки: частичный текст, размышления и вопросы — в ленту.
-  if (job.error && (job.status === "result_ready" || job.status === "error")) {
-    const partial = String(job.answerText ?? "").trim();
-    const traceThinking = typeof job.result?.thinking === "string" ? job.result.thinking.trim() : "";
-    const traceAsk = job.question && Array.isArray(job.question.questions) && job.question.questions.length
-      ? job.question : null;
+  // Состояние ошибки перечитывается ПОСЛЕ EMPTY_ANSWER/MARK_FAILURE: у
+  // «финала с thinking, но без текста» ошибка появляется именно здесь,
+  // и размышления должны уйти в трассу, а не быть выброшены.
+  const failed = job.error || job.status === "error"
+    ? job
+    : await db.select().from(jobs).where(and(eq(jobs.jobId, jobId), eq(jobs.tgId, tgId),
+        eq(jobs.conversationId, conversationId))).get();
+  if (failed?.error && ["result_ready", "error"].includes(failed.status)) {
+    const partial = String(failed.answerText ?? "").trim();
+    const traceThinking = typeof failed.result?.thinking === "string" ? failed.result.thinking.trim() : "";
+    const traceAsk = failed.question && Array.isArray(failed.question.questions) && failed.question.questions.length
+      ? failed.question : null;
     if (partial || traceThinking || traceAsk) {
-      const payload = job.inputSnapshot && typeof job.inputSnapshot === "object" ? job.inputSnapshot.payload ?? null : null;
+      const payload = failed.inputSnapshot && typeof failed.inputSnapshot === "object" ? failed.inputSnapshot.payload ?? null : null;
       const traceMeta = buildMeta({
-        started: job.createdAt ? new Date(job.createdAt).getTime() : null,
+        started: failed.createdAt ? new Date(failed.createdAt).getTime() : null,
         model: payload?.model ?? null,
         reasoningEffort: payload?.opts?.reasoningEffort ?? null,
         thinking: traceThinking || null,
-        error: humanizeResultError(job.error),
+        error: humanizeResultError(failed.error),
         ask: traceAsk,
         trace: "error",
       });

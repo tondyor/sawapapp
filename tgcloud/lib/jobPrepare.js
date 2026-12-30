@@ -136,7 +136,9 @@ export async function resumePreparingJob({ jobId, tgId, conversationId }) {
     try { await touchTitleOnEdit({ tgId, conversationId, oldContent: original?.content, content }); } catch (_) {}
     await touchConversation({ tgId, conversationId, content });
   } else {
-    await touchConversation({ tgId, conversationId, content, setTitle: true });
+    // Автоназвание: без текста сообщение помечается «(вложение)» — пустая
+    // строка навсегда заблокировала бы гард «title IS NULL OR 'Новый диалог'».
+    await touchConversation({ tgId, conversationId, content: content || "(вложение)", setTitle: true });
   }
   for (let i=0; !fromMessageId && i<attachments.length; i++) {
     const a = attachments[i];
