@@ -71,6 +71,26 @@ export const PROJECT_FAILURE_SQL = `UPDATE turns SET status='error',
   AND turn_id=(SELECT j.turn_id FROM jobs j WHERE j.job_id=:jobId AND j.tg_id=:tgId
     AND j.conversation_id=:conversationId AND j.status='error')`;
 
+// Трасса ошибочного хода: частичный текст, размышления и вопросы модели
+// сохраняются сообщением в ленту (как saveTurnTrace старого потока).
+// Пишется только при наличии содержимого — проверяет вызывающий код,
+// вставка идемпотентна по уникальной паре job_id/role.
+export const TRACE_FAILURE_SQL = `INSERT INTO messages(tg_id,conversation_id,role,content,meta,job_id,created_at)
+  SELECT j.tg_id, j.conversation_id, 'assistant', coalesce(j.answer_text,''), :meta, j.job_id, :now
+  FROM jobs j JOIN conversations c ON c.id=j.conversation_id AND c.tg_id=j.tg_id
+  WHERE j.job_id=:jobId AND j.tg_id=:tgId AND j.conversation_id=:conversationId AND j.status='error'
+    AND c.deleting_at IS NULL AND c.history_version=j.history_version
+    AND EXISTS (SELECT 1 FROM messages m WHERE m.id=j.input_message_id AND m.tg_id=j.tg_id
+      AND m.conversation_id=j.conversation_id AND m.role='user')
+  ON CONFLICT(job_id,role) DO NOTHING`;
+
+export const LINK_TRACE_SQL = `UPDATE turns SET answer_message_id=(SELECT m.id FROM messages m
+    WHERE m.job_id=:jobId AND m.tg_id=:tgId AND m.conversation_id=:conversationId AND m.role='assistant'),
+  updated_at=:now
+  WHERE tg_id=:tgId AND conversation_id=:conversationId
+    AND turn_id=(SELECT j.turn_id FROM jobs j WHERE j.job_id=:jobId AND j.tg_id=:tgId
+      AND j.conversation_id=:conversationId AND j.status='error')`;
+
 export async function finalizeJob({ jobId, tgId, conversationId, meta = null }) {
   if (typeof jobId !== "string" || !jobId || !Number.isSafeInteger(tgId) || tgId <= 0 ||
       !Number.isSafeInteger(conversationId) || conversationId <= 0) throw new Error("Некорректное задание");
@@ -81,6 +101,28 @@ export async function finalizeJob({ jobId, tgId, conversationId, meta = null }) 
   await db.run(EMPTY_ANSWER_SQL, params);
   await db.run(MARK_FAILURE_SQL, params);
   await db.run(PROJECT_FAILURE_SQL, { ...params, ":humanError": humanizeResultError(job.error) });
+  // Трасса ошибки: частичный текст, размышления и вопросы — в ленту.
+  if (job.error && (job.status === "result_ready" || job.status === "error")) {
+    const partial = String(job.answerText ?? "").trim();
+    const traceThinking = typeof job.result?.thinking === "string" ? job.result.thinking.trim() : "";
+    const traceAsk = job.question && Array.isArray(job.question.questions) && job.question.questions.length
+      ? job.question : null;
+    if (partial || traceThinking || traceAsk) {
+      const payload = job.inputSnapshot && typeof job.inputSnapshot === "object" ? job.inputSnapshot.payload ?? null : null;
+      const traceMeta = buildMeta({
+        started: job.createdAt ? new Date(job.createdAt).getTime() : null,
+        model: payload?.model ?? null,
+        reasoningEffort: payload?.opts?.reasoningEffort ?? null,
+        thinking: traceThinking || null,
+        error: humanizeResultError(job.error),
+        ask: traceAsk,
+        trace: "error",
+      });
+      await db.run(TRACE_FAILURE_SQL, { ...params, ":meta": JSON.stringify(traceMeta) });
+      await db.run(LINK_TRACE_SQL, params);
+      if (partial) { try { await touchConversation({ tgId, conversationId, content: partial }); } catch (_) {} }
+    }
+  }
   const thinking = typeof job.result?.thinking === "string" ? job.result.thinking : null;
   const finalMeta = meta == null
     ? buildMeta({

@@ -149,9 +149,24 @@ async function donePayload(turn) {
 
 // Остановленное задание может иметь только размышления, без текста ответа.
 // Повтор после обрыва безопасен благодаря уникальной паре job_id/role.
-async function saveStoppedJobThinking(job, tgId) {
+// Опрос в sweepTurns идёт каждые 1.5–5 с: если meta уже записана (или её
+// записал SAVE_STOPPED_SQL), повторные записи в БД не нужны.
+export async function saveStoppedJobThinking(job, tgId) {
   const thinking = typeof job.result?.thinking === "string" ? job.result.thinking : "";
   if (job.status !== "stopped" || !thinking) return false;
+  const existing = await db
+    .select({ meta: messages.meta })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.jobId, job.jobId),
+        eq(messages.tgId, tgId),
+        eq(messages.conversationId, job.conversationId),
+        eq(messages.role, "assistant"),
+      ),
+    )
+    .get();
+  if (existing?.meta?.thinking || existing?.meta?.trace) return false;
   const meta = buildMeta({ thinking, error:"Ход остановлен.", trace:"stopped" });
   const p = { ":jobId":job.jobId, ":tgId":tgId, ":conversationId":job.conversationId };
   const guard = `EXISTS (SELECT 1 FROM jobs j JOIN conversations c ON c.id=j.conversation_id AND c.tg_id=j.tg_id

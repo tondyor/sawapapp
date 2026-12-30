@@ -8,7 +8,7 @@ test("остановка принадлежит владельцу и сохра
   try {
     const { STOP_JOB_SQL, SAVE_STOPPED_SQL, PROJECT_STOPPED_SQL } = await sandbox.import("lib/jobStop.js");
     db.exec(`CREATE TABLE conversations(id INTEGER,tg_id INTEGER,history_version INTEGER,deleting_at INTEGER);
-      CREATE TABLE messages(id INTEGER PRIMARY KEY,tg_id INTEGER,conversation_id INTEGER,role TEXT,content TEXT,job_id TEXT,created_at INTEGER);
+      CREATE TABLE messages(id INTEGER PRIMARY KEY,tg_id INTEGER,conversation_id INTEGER,role TEXT,content TEXT,meta TEXT,job_id TEXT,created_at INTEGER);
       CREATE UNIQUE INDEX message_job_role ON messages(job_id,role);
       CREATE TABLE jobs(job_id TEXT,tg_id INTEGER,conversation_id INTEGER,status TEXT,answer_text TEXT,
         history_version INTEGER,input_message_id INTEGER,turn_id TEXT,updated_at INTEGER,question TEXT,stop_requested INTEGER,input_snapshot TEXT);

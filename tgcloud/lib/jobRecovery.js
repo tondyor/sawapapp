@@ -2,7 +2,7 @@ import { db } from "sdk";
 import { and, eq, or, lte, isNull, sql } from "sdk/db";
 import { jobs, jobAttempts } from "../schema.js";
 import { reconcileJobAttempt, sendJobAnswer } from "./relay.js";
-import { SAVE_STOPPED_SQL, PROJECT_STOPPED_SQL } from "./jobStop.js";
+import { SAVE_STOPPED_SQL, PROJECT_STOPPED_SQL, stoppedMeta } from "./jobStop.js";
 import { ATTEMPT_LEASE_MS } from "./jobDispatch.js";
 
 // Один атомарный проход по просроченным попыткам, ожидающим pull. Целочисленные
@@ -107,13 +107,15 @@ export async function recoverStoppedCancellation(now = Date.now()) {
 }
 
 export async function recoverStoppedProjection() {
-  const rows = await db.all(sql`SELECT j.job_id AS jobId, j.tg_id AS tgId, j.conversation_id AS conversationId
+  const rows = await db.all(sql`SELECT j.job_id AS jobId, j.tg_id AS tgId, j.conversation_id AS conversationId,
+    j.input_snapshot AS inputSnapshot, j.result AS result, j.question AS question, j.created_at AS createdAt
     FROM jobs j JOIN turns t ON t.turn_id=j.turn_id AND t.tg_id=j.tg_id AND t.conversation_id=j.conversation_id
     WHERE j.status='stopped' AND (t.status != 'stopped' OR
       (length(trim(coalesce(j.answer_text,''))) > 0 AND t.answer_message_id IS NULL))
     ORDER BY j.updated_at LIMIT 20`);
   for (const row of rows) {
-    const params={":jobId":row.jobId, ":tgId":row.tgId, ":conversationId":row.conversationId, ":now":Date.now()};
+    const params={":jobId":row.jobId, ":tgId":row.tgId, ":conversationId":row.conversationId, ":now":Date.now(),
+      ":meta":JSON.stringify(stoppedMeta(row))};
     await db.run(SAVE_STOPPED_SQL, params); await db.run(PROJECT_STOPPED_SQL, params);
   }
 }
