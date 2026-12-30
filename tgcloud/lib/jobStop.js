@@ -2,6 +2,7 @@ import { db } from "sdk";
 import { and, eq, sql } from "sdk/db";
 import { jobs, jobAttempts, messages } from "../schema.js";
 import { sendCancel } from "./relay.js";
+import { touchConversation } from "./conversationActivity.js";
 
 export const STOP_JOB_SQL = `UPDATE jobs SET status=CASE WHEN status='preparing' AND coalesce(json_extract(input_snapshot,'$.waitingCapacity'),0)<>1 THEN status ELSE 'stopped' END,
   stop_requested=1, question=NULL, updated_at=:now
@@ -34,6 +35,7 @@ export async function stopJob({ turnId, tgId }) {
   if (!current || current.status !== "stopped") return { status: current?.status ?? "stopped" };
   await db.run(SAVE_STOPPED_SQL, params);
   await db.run(PROJECT_STOPPED_SQL, params);
+  if (current.answerText) { try { await touchConversation({ tgId, conversationId: current.conversationId, content: current.answerText }); } catch (_) {} }
   if (current.attemptId) {
     const owner = and(eq(jobAttempts.attemptId, current.attemptId), eq(jobAttempts.jobId, current.jobId),
       eq(jobAttempts.tgId, tgId), eq(jobAttempts.conversationId, current.conversationId));

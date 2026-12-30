@@ -4,6 +4,7 @@ import { jobs } from "../schema.js";
 import { draftIdFor } from "./chatDraft.js";
 import { humanizeResultError } from "./agentErrors.js";
 import { buildMeta } from "./chat.js";
+import { touchConversation } from "./conversationActivity.js";
 
 // Сообщение вставляется только для актуальной версии своего диалога.
 // Уникальная пара messages.job_id/role позволяет повторить незавершённую
@@ -76,6 +77,8 @@ export async function finalizeJob({ jobId, tgId, conversationId, meta = null }) 
   const thinking = typeof job.result?.thinking === "string" ? job.result.thinking : null;
   const finalMeta = thinking ? { ...(meta ?? {}), thinking: buildMeta({ thinking }).thinking } : meta;
   await db.run(INSERT_FINAL_SQL, { ...params, ":meta": finalMeta == null ? null : JSON.stringify(finalMeta) });
+  // Активность диалога двигает и финальный ответ (как appendMessage в старом потоке).
+  if (job.answerText) { try { await touchConversation({ tgId, conversationId, content: job.answerText }); } catch (_) {} }
   await db.run(ENSURE_DELIVERY_SQL, { ...params, ":draftId": draftIdFor(job.turnId) });
   const linked = await db.run(LINK_FINAL_SQL, params);
   await db.run(PROJECT_DONE_SQL, params);

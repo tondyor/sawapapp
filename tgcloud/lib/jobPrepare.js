@@ -2,6 +2,7 @@ import { db, tasks } from "sdk";
 import { and, eq } from "sdk/db";
 import { jobs, messages } from "../schema.js";
 import { getConversationById, getHistory } from "./chat.js";
+import { touchConversation, touchTitleOnEdit } from "./conversationActivity.js";
 import { resolveSelection } from "./nvidia.js";
 import { buildQueuedChatTask } from "./agent/chain.js";
 import { stopJob } from "./jobStop.js";
@@ -129,6 +130,14 @@ export async function resumePreparingJob({ jobId, tgId, conversationId }) {
       eq(messages.conversationId, conversationId), eq(messages.role,"user"))).get();
   }
   if (!msg) return { activated:false };
+  // Активность и автоназвание — как в старом потоке appendMessage:
+  // название следует за первым сообщением или за правкой своего текста.
+  if (fromMessageId) {
+    try { await touchTitleOnEdit({ tgId, conversationId, oldContent: original?.content, content }); } catch (_) {}
+    await touchConversation({ tgId, conversationId, content });
+  } else {
+    await touchConversation({ tgId, conversationId, content, setTitle: true });
+  }
   for (let i=0; !fromMessageId && i<attachments.length; i++) {
     const a = attachments[i];
     await db.run(INSERT_JOB_FILE_SQL, { ...params, ":messageId":msg.id, ":idx":i+1,
