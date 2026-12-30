@@ -3,6 +3,7 @@ import { and, eq } from "sdk/db";
 import { jobs } from "../schema.js";
 import { draftIdFor } from "./chatDraft.js";
 import { humanizeResultError } from "./agentErrors.js";
+import { buildMeta } from "./chat.js";
 
 // Сообщение вставляется только для актуальной версии своего диалога.
 // Уникальная пара messages.job_id/role позволяет повторить незавершённую
@@ -72,7 +73,9 @@ export async function finalizeJob({ jobId, tgId, conversationId, meta = null }) 
   if (!job) return { linked: false };
   await db.run(MARK_FAILURE_SQL, params);
   await db.run(PROJECT_FAILURE_SQL, { ...params, ":humanError": humanizeResultError(job.error) });
-  await db.run(INSERT_FINAL_SQL, { ...params, ":meta": meta == null ? null : JSON.stringify(meta) });
+  const thinking = typeof job.result?.thinking === "string" ? job.result.thinking : null;
+  const finalMeta = thinking ? { ...(meta ?? {}), thinking: buildMeta({ thinking }).thinking } : meta;
+  await db.run(INSERT_FINAL_SQL, { ...params, ":meta": finalMeta == null ? null : JSON.stringify(finalMeta) });
   await db.run(ENSURE_DELIVERY_SQL, { ...params, ":draftId": draftIdFor(job.turnId) });
   const linked = await db.run(LINK_FINAL_SQL, params);
   await db.run(PROJECT_DONE_SQL, params);

@@ -48,14 +48,16 @@ export default async function ingestJobEvents(input) {
     const patch = { eventSeq: seq, updatedAt: new Date() };
     const validText = event.text == null ||
       (typeof event.text === "string" && event.text.length <= 2_000_000);
+    const validThinking = event.thinking == null ||
+      (typeof event.thinking === "string" && event.thinking.length <= 2_000_000);
     const validAsk = event.type !== "ask" || (event.ask && typeof event.ask === "object" &&
       typeof event.ask.nonce === "string" && event.ask.nonce.length > 0 && Array.isArray(event.ask.questions));
     const validType = ["progress", "final", "error", "ask"].includes(event.type);
-    const eventBytes = new TextEncoder().encode(JSON.stringify({ text:event.text ?? "", result:event.result ?? null,
+    const eventBytes = new TextEncoder().encode(JSON.stringify({ text:event.text ?? "", thinking:event.thinking ?? "", result:event.result ?? null,
       ask:event.ask ?? null, error:event.error ?? null })).byteLength;
     const limit = row.finalReserveBytes == null ? 16 * 1024 * 1024 : Number(row.finalReserveBytes);
     const fitsReserve = Number.isSafeInteger(limit) && limit >= 0 && eventBytes <= limit;
-    if (!validText || !validAsk || !validType || !fitsReserve) {
+    if (!validText || !validThinking || !validAsk || !validType || !fitsReserve) {
       // Нельзя выбросить событие и оставить последующие seq навсегда без
       // подтверждения. Завершаем попытку с явной ошибкой в том же CAS.
       patch.status = "result_ready";
@@ -65,7 +67,11 @@ export default async function ingestJobEvents(input) {
       if (event.text != null) patch.answerText = event.text;
       patch.status = "result_ready";
       patch.question = null;
-      patch.result = event.result ?? null;
+      const finalResult = event.result ?? null;
+      const thinking = event.thinking ?? finalResult?.thinking ?? row.result?.thinking;
+      patch.result = typeof thinking === "string"
+        ? { ...(finalResult && typeof finalResult === "object" && !Array.isArray(finalResult) ? finalResult : {}), thinking }
+        : finalResult;
     } else if (event.type === "error") {
       if (event.text != null) patch.answerText = event.text;
       patch.status = "result_ready";
@@ -82,6 +88,10 @@ export default async function ingestJobEvents(input) {
         patch.status = "running";
         patch.question = null;
       }
+    }
+    if (validText && validThinking && validAsk && validType && fitsReserve && event.type !== "final" && event.thinking != null) {
+      patch.result = { ...(row.result && typeof row.result === "object" && !Array.isArray(row.result) ? row.result : {}),
+        thinking: event.thinking };
     }
     const result = await db.update(jobs).set(patch).where(and(owner,
       eq(jobs.attemptId, event.attemptId), eq(jobs.eventSeq, seq - 1),

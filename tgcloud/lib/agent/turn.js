@@ -147,6 +147,31 @@ async function donePayload(turn) {
   };
 }
 
+// Остановленное задание может иметь только размышления, без текста ответа.
+// Повтор после обрыва безопасен благодаря уникальной паре job_id/role.
+async function saveStoppedJobThinking(job, tgId) {
+  const thinking = typeof job.result?.thinking === "string" ? job.result.thinking : "";
+  if (job.status !== "stopped" || !thinking) return false;
+  const meta = buildMeta({ thinking, error:"Ход остановлен.", trace:"stopped" });
+  const p = { ":jobId":job.jobId, ":tgId":tgId, ":conversationId":job.conversationId };
+  const guard = `EXISTS (SELECT 1 FROM jobs j JOIN conversations c ON c.id=j.conversation_id AND c.tg_id=j.tg_id
+    WHERE j.job_id=:jobId AND j.tg_id=:tgId AND j.conversation_id=:conversationId AND j.status='stopped'
+      AND c.deleting_at IS NULL AND c.history_version=j.history_version
+      AND EXISTS (SELECT 1 FROM messages u WHERE u.id=j.input_message_id AND u.tg_id=j.tg_id
+        AND u.conversation_id=j.conversation_id AND u.role='user'))`;
+  await db.run(`INSERT INTO messages(tg_id,conversation_id,role,content,meta,job_id,created_at)
+    SELECT :tgId,:conversationId,'assistant','',:meta,:jobId,:now WHERE ${guard}
+    ON CONFLICT(job_id,role) DO NOTHING`, { ...p, ":meta":JSON.stringify(meta), ":now":Date.now() });
+  const updated = await db.run(`UPDATE messages SET meta=json_set(CASE WHEN json_valid(meta) THEN meta ELSE '{}' END,
+    '$.thinking',:thinking,'$.trace','stopped') WHERE job_id=:jobId AND tg_id=:tgId
+    AND conversation_id=:conversationId AND role='assistant' AND ${guard}`, { ...p, ":thinking":meta.thinking });
+  await db.run(`UPDATE turns SET answer_message_id=(SELECT m.id FROM messages m WHERE m.job_id=:jobId
+    AND m.tg_id=:tgId AND m.conversation_id=:conversationId AND m.role='assistant')
+    WHERE tg_id=:tgId AND conversation_id=:conversationId AND turn_id=(SELECT j.turn_id FROM jobs j
+      WHERE j.job_id=:jobId AND j.tg_id=:tgId AND j.conversation_id=:conversationId) AND ${guard}`, p);
+  return Number(updated?.rowsAffected ?? 0) === 1;
+}
+
 export async function startTurn({
   tgUser,
   text,
@@ -465,7 +490,7 @@ export async function sweepTurns({ tgId }) {
     .all();
   const ids = allTurns.map(r => r.turnId);
   const jobFields = { jobId:jobs.jobId,turnId:jobs.turnId,conversationId:jobs.conversationId,
-    status:jobs.status,answerText:jobs.answerText,answerMessageId:jobs.answerMessageId,
+    status:jobs.status,answerText:jobs.answerText,answerMessageId:jobs.answerMessageId,result:jobs.result,
     question:jobs.question,error:jobs.error,updatedAt:jobs.updatedAt,createdAt:jobs.createdAt };
   const ownedJobs = await db.select(jobFields).from(jobs).where(and(eq(jobs.tgId,tgId),
     sql`EXISTS (SELECT 1 FROM conversations c WHERE c.id=${jobs.conversationId} AND c.tg_id=${jobs.tgId} AND c.deleting_at IS NULL)`,
@@ -483,8 +508,10 @@ export async function sweepTurns({ tgId }) {
   for (const job of ownedJobs) {
     if (TERMINAL.includes(job.status) && (!job.updatedAt || new Date(job.updatedAt).getTime() < jobCutoff)) continue;
     const status = TERMINAL.includes(job.status) ? job.status : "generating";
+    if (job.status === "stopped") await saveStoppedJobThinking(job, tgId);
     const item = { turnId:job.turnId,conversationId:job.conversationId,status,jobStatus:job.status,
-      answerText:job.answerText ?? "",askUser:job.question ?? null };
+      answerText:job.answerText ?? "",thinking:typeof job.result?.thinking === "string" ? job.result.thinking : "",
+      askUser:job.question ?? null };
     if (job.status === "error") item.error = humanizeResultError(job.error);
     if (job.status === "done" && job.answerMessageId) {
       const m = await db.select().from(messages).where(and(eq(messages.id,job.answerMessageId),
@@ -797,7 +824,13 @@ export async function stopTurn({ turnId, tgId }) {
     throw e;
   }
   const queued = await stopJob({ turnId: tid, tgId });
-  if (queued) return queued;
+  if (queued) {
+    if (queued.status === "stopped") {
+      const job = await db.select().from(jobs).where(and(eq(jobs.turnId, tid), eq(jobs.tgId, tgId))).get();
+      if (job && await saveStoppedJobThinking(job, tgId)) queued.saved = true;
+    }
+    return queued;
+  }
   const turn = await loadOwnedTurn(tid, tgId);
   if (!turn) {
     const e = new Error("Не удалось остановить. Попробуйте ещё раз.");
