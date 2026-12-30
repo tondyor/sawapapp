@@ -1,7 +1,7 @@
 import { db, tasks } from "sdk";
 import { and, eq } from "sdk/db";
 import { jobs, messages } from "../schema.js";
-import { getConversationById, getHistory } from "./chat.js";
+import { getConversationById, getHistory, compactIfNeeded } from "./chat.js";
 import { touchConversation, touchTitleOnEdit } from "./conversationActivity.js";
 import { resolveSelection } from "./nvidia.js";
 import { buildQueuedChatTask } from "./agent/chain.js";
@@ -158,6 +158,9 @@ export async function resumePreparingJob({ jobId, tgId, conversationId }) {
   }
   const conv = await getConversationById(conversationId, tgId);
   if (!conv || Number(conv.historyVersion) !== Number(job.historyVersion)) return { activated:false };
+  // Автосжатие длинной истории (как в старом потоке prepareTurn): ставит
+  // checkpoint-задание телефону и не блокирует подготовку при сбое.
+  try { await compactIfNeeded(conv); } catch (_) {}
   const history = await getHistory(conversationId, tgId);
   const selection = await resolveSelection({ model:request.model, effort:request.effort });
   const task = await buildQueuedChatTask({ conv, history, inputMessageId:msg.id,
