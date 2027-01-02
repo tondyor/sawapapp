@@ -1038,27 +1038,29 @@ export function AskCard({ ask, mode, busy, onSubmit, onCancel }) {
       aria-label="Вопросы SAWAP"
     >
       <div className="ask-head">
-        <span className="ask-kicker">
-          {mode === "live" ? "SAWAP спрашивает" : "Вопрос без ответа"}
-        </span>
+        <div className="ask-head-left">
+          {mode === "idle" && (
+            <span className="ask-kicker">Вопрос без ответа</span>
+          )}
+          {questions.length > 1 && (
+            <div className="ask-dots" aria-hidden="true">
+              {questions.map((_, i) => (
+                <span
+                  key={i}
+                  className={
+                    "ask-dot" +
+                    (i === idx ? " on" : "") +
+                    (answered(answers[i]) ? " done" : "")
+                  }
+                />
+              ))}
+            </div>
+          )}
+        </div>
         <span className="ask-count">
           {idx + 1} из {questions.length}
         </span>
       </div>
-      {questions.length > 1 && (
-        <div className="ask-dots" aria-hidden="true">
-          {questions.map((_, i) => (
-            <span
-              key={i}
-              className={
-                "ask-dot" +
-                (i === idx ? " on" : "") +
-                (answered(answers[i]) ? " done" : "")
-              }
-            />
-          ))}
-        </div>
-      )}
       {q.header ? <div className="ask-topic">{q.header}</div> : null}
       <div className="ask-q">{q.question}</div>
       <div className="ask-options" role="radiogroup" aria-label={q.question}>
